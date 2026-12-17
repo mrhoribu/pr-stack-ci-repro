@@ -1,0 +1,11 @@
+name: PushControl
+on:
+  push:
+    branches-ignore: [main]
+permissions:
+  contents: read
+jobs:
+  noop:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "${{ github.ref }} ${{ github.sha }}"

@@ -1,0 +1,9 @@
+name: PRTControl
+on:
+  pull_request_target:
+permissions: {}
+jobs:
+  noop:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "PR ${{ github.event.pull_request.number }} head ${{ github.event.pull_request.head.sha }}"
