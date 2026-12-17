@@ -1,5 +1,5 @@
 # frozen_string_literal: true
 
 module Repro
-  VERSION = 19
+  VERSION = 20
 end
