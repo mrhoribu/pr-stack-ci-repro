@@ -1,0 +1,580 @@
+---
+hometown: Shard
+repair_town: Hibarnhvidar
+slack_username: 
+quit_on_status_warning: false
+status_monitor_no_window: true
+status_monitor_respond: false
+saferoom_health_threshold: 15
+depart_on_death: false  
+health_threshold: 65
+repair_withdrawal_amount: 30000
+repair_timer: 43600 # Repair once every 12 hours
+repair_every: .inf # Infinite
+dump_junk: true
+integrate_shit_list_with_textsubs: true
+bescort_hide: false
+sell_loot_money_on_hand: 3 silver
+default_stance: 100 0 87
+
+##################################################################
+#                                                                #
+############################################# Hunting Buddies ####
+find_empty_room_first: true
+hunting_buddies:
+
+##################################################################
+#                                                                #
+########################################################## T2 ####
+training_list:
+- skill: Athletics
+  start: 12
+  scripts:
+  - burgle start
+  - athletics undergondola
+- skill: Small Edged
+  start: 12
+  scripts:
+  - checkfavors
+  - burgle start
+  - get2 
+  - buff pre
+  - hunting-buddy setup
+  - get2 
+  - rem
+  - safe-room
+  - sell-loot
+  - restock
+- skill: Forging
+  start: 26
+  scripts:
+  - burgle start
+  - craft forging
+  - sell-loot
+- skill: First Aid
+  start: 2
+  scripts:
+  - burgle start
+  - get2 
+  - first-aid
+- skill: Outfitting
+  start: 35
+  scripts:
+  - burgle start
+  - craft outfitting
+  - sell-loot
+
+##################################################################
+#                                                                #
+################################################### Safe Room ####
+safe_room: &safe_room 
+repair_wait_room: 
+safe_room_empaths:
+- name: 
+  id: 
+- name: 
+  id: 
+gem_pouch_adjective: suede
+spare_gem_pouch_container: backpack
+full_pouch_container: haversack
+listen: true
+listen_observe: false
+
+##################################################################
+#                                                                #
+################################################### Athletics ####
+athletics_outdoorsmanship_rooms: 
+- 
+- 
+- 
+- 
+- 
+#- 
+- 
+held_athletics_items:
+  # - rocks
+  # - arrows
+
+##################################################################
+#                                                                #
+############################## Hunting Buddy & Combat Trainer ####
+priority_defense: Parry Ability
+hunting_info:
+- :zone:
+  #- bulls_plateau
+  - storm_bulls
+  - zombie_maulers 
+  args:
+  - d0
+  :duration: 60
+  stop_on_low:
+  #- Stealth
+  - Athletics
+
+buff_nonspells:
+  roar quiet wail: 60
+  barb_buffs:
+#forms
+  #- Turtle
+  #- Panther
+  #- Python
+  - Piranha
+  - Eagle
+  - Dragon
+  - Monkey
+  - Swan
+#berserks
+  - Avalanche
+  - Famine
+  - Tornado
+  - Landslide
+  #- Tsunami
+  #- Earthquake
+  #- Wildfire
+  #- Flashflood
+#meditations
+  #- Serenity
+  #- Contemplation
+  #- Tenacity
+
+training_abilities:
+  Charged Maneuver: 60
+  Hunt: 180
+  App Quick: 120
+  Tactics: 30
+  Recall: 1800
+
+dont_stalk: true
+ambush: false
+stealth_attack_aimed_action: poach
+use_stealth_attacks: false
+use_stealth_ranged: false
+skip_last_kill: true
+
+cycle_armors:
+  Brigandine:
+  - scale greaves
+  Plate Armor:
+  - light greaves
+  Chain Armor:
+  - ring greaves
+  # Light Armor:
+  # - quilted pants
+
+ignored_npcs:
+- student
+- leopard
+- owl
+- Taala
+- foal
+#- warrior
+- thrall # sanyu lyba
+- watchsoul # sanyu lyba
+- appraiser # Dwarven appraiser
+- shadowling
+- Servant # Shadow Servant
+- guard # Town guard
+- zombie # necromancer pet
+- lynx
+#- silverfish
+- panther
+
+##################################################################
+#                                                                #
+################################################ Barb Majicks ####
+waggle_sets:
+  default: &default
+  #- Contemplation
+  #- Tenacity
+  #- Python
+  - Swan
+  - Piranha
+  - Eagle
+  - Dragon
+  - Monkey
+  #- Tornado
+  pre: *default
+  stealth:
+  #- Panther
+  #- Tornado
+  #- Python
+  pick:
+  #- Focus
+  #- Owl
+  #- Wildfire
+
+##################################################################
+#                                                                #
+################################################### Barbarian ####
+meditation_pause_timer: 6
+use_barb_combos: true
+dual_load: true
+whirlwind_trainables:
+  - Twohanded Edged
+  - Twohanded Blunt
+  - Large Edged
+  - Small Edged
+  - Large Blunt
+  - Small Blunt
+  - Polearms
+  - Staves
+barb_famine_healing:
+  health_threshold: 75
+  inner_fire_threshold: 10
+
+##################################################################
+#                                                                #
+###################################################### Favors ####
+favor_god: Everild
+favor_goal: 40
+
+##################################################################
+#                                                                #
+##################################################### Weapons ####
+combat_trainer_target_increment: 3
+combat_trainer_action_count: 10
+use_weak_attacks: false
+weapon_training:
+  Brawling: ''
+  Small Edged: throwing axe
+  Light Thrown: throwing axe
+  Twohanded Edged: bastard sword
+  Large Edged: broadsword
+  Polearms: light spear
+  Heavy Thrown: throwing hammer
+  Staves: nightstick
+  Twohanded Blunt: lail
+  Large Blunt: throwing hammer
+  Small Blunt: bola
+  Crossbow: maple stonebow
+  Bow: cypress bow
+  Slings: sling
+dance_skill: Small Edged
+
+using_light_crossbow: true
+aiming_trainables:
+- Brawling
+- Small Edged
+- Large Edged
+- Small Blunt
+- Large Blunt
+- Light Thrown
+- Heavy Thrown
+- Staves
+- Polearms
+
+##################################################################
+#                                                                #
+##################################################### Looting ####
+storage_containers:
+- backpack
+- haversack
+
+loot_subtractions:
+- arrow
+- arrows
+- rock
+- rocks
+- bolt
+- bolts
+- coffer
+- strongbox
+- chest
+- caddy
+- trunk
+- casket
+- skippet
+- crate
+- box
+loot_additions:
+- smooth rock
+- smooth rocks
+- long arrow
+- long arrows
+- tooth
+loot_specials:
+- name: jadeite stones
+  bag: backpack
+- name: kyanite stones
+  bag: backpack
+- name: cigar
+  bag: backpack
+- name: cigarillo
+  bag: backpack
+#Sort scrolls into my haversack
+- name: scroll
+  bag: backpack
+- name: leaf
+  bag: backpack
+- name: tablet
+  bag: backpack
+- name: vellum
+  bag: backpack
+- name: roll
+  bag: backpack
+- name: parchment
+  bag: backpack
+- name: bark
+  bag: backpack
+- name: papyrus
+  bag: backpack
+- name: ostracon
+  bag: backpack
+skinning:
+  skin: true
+  arrange_all: false
+  arrange_count: 0
+  tie_bundle: true
+
+##################################################################
+#                                                                #
+################################################# Script Gear ####
+warhorn: #warhorn
+footwear: black boots
+#textbook: true
+#textbook_type: weathered textbook
+hand_armor: gloves
+
+##################################################################
+#                                                                #
+###################################################### Burgle ####
+burgle_settings:
+  room: 2622 # Shard
+  #room: 8257 # Crossing
+  entry_type: lockpick
+  use_lockpick_ring: true
+  lockpick_container: lockpick ring
+  loot_container: backpack
+  loot: pawn
+  max_search_count: 3
+  item_whitelist:
+  - memory orb
+  - keepsake box
+  #- liquor cabinet
+
+##################################################################
+#                                                                #
+################################################ Locksmithing ####
+lockpick_room_id: *safe_room
+use_lockpick_ring: true
+lockpick_container: lockpick ring
+skip_lockpick_ring_refill: false
+lockpick_ignore_diffi1culty: false
+stop_pick_on_mindlock: false
+harvest_traps: false
+box_loot_limit: 3
+box_hunt_minimum: 0
+picking_box_source: backpack
+picking_box_storage: #backpack
+lockpick_type: ordinary
+lockpick_dismantle: jump
+lockpick_buffs:
+
+## Locksmithing Settings ##
+# use ;pick and pick settings first
+pick_live_boxes: false
+# second option to a daily use lockbox trainer like a training box or harvest bag
+have_training_box: false
+picking_lockbox: training box
+picking_worn_lockbox: false
+# consumable boxes will be pulled from your burgle loot_container and should be kept separate from live boxes.
+# list as many as you want - though it will try from the top down.
+consumable_lockboxes:
+- keepsake box
+#- liquor cabinet
+
+##################################################################
+#                                                                #
+#################################################### Crafting ####
+engineering_room: *safe_room
+outfitting_room: *safe_room
+alchemy_room: *safe_room
+enchanting_room: *safe_room
+
+train_workorders:
+- Blacksmithing
+- Outfitting
+
+crafting_container: backpack
+
+forging_tools:
+- ball-peen hammer
+- box-jaw tongs
+- bellows
+- wide shovel
+- stirring rod
+outfitting_tools:
+- needles
+
+##################################################################
+#                                                                #
+######################################################## Gear ####
+gear_sets:
+  standard: &std
+  - target shield
+  - quilted hood
+  - quilted mask
+  - quilted gloves
+  - quilted shirt
+  - ring greaves
+  - knuckles
+  - parry stick
+  swimming:
+  - target shield
+  - knuckles
+  - parry stick
+  naked: []
+
+gear:
+#ARMOR
+- :adjective: target
+  :name: shield
+  :is_worn: true
+  :hinders_lockpicking: true
+  :is_worn: true
+- :adjective: quilted
+  :name: hood
+  :hinders_lockpicking: true
+  :is_worn: true
+- :adjective: quilted
+  :name: mask
+  :hinders_lockpicking: true
+  :is_worn: true
+- :adjective: quilted
+  :name: gloves
+  :hinders_lockpicking: true
+  :is_worn: true
+- :adjective: quilted
+  :name: shirt
+  :hinders_lockpicking: true
+  :is_worn: true
+# - :adjective: quilted
+#   :name: pants
+#   :is_worn: true
+- :adjective: scale
+  :name: greaves
+  :hinders_lockpicking: true
+  :is_worn: true
+- :adjective: ring
+  :name: greaves
+  :hinders_lockpicking: true
+  :is_worn: true
+- :adjective: light
+  :name: greaves
+  :hinders_lockpicking: true
+  :is_worn: true
+#BRAWLING
+- :name: stick
+  :hinders_lockpicking: true
+  :is_worn: true
+- :name: knuckles
+  :hinders_lockpicking: true
+  :is_worn: true
+#WEAPONS
+- :adjective: bastard
+  :name: sword
+  :wield: true
+  :swappable:
+- :name: flail
+  :wield: true
+- :adjective: light
+  :name: spear
+  :wield: true
+  :lodges: true
+- :adjective: throwing
+  :name: axe
+  :wield: true
+  :lodges: true
+- :adjective: throwing
+  :name: hammer
+  :wield: true
+  :lodges: false
+- :name: broadsword
+  :wield: true
+- :name: nightstick
+  :wield: true
+- :name: bola
+  :wield: true
+  :lodges: false
+- :name: sling
+  :wield: true
+- :adjective: cypress
+  :name: bow
+  :wield: true
+- :adjective: maple
+  :name: stonebow
+  :wield: true
+
+##################################################################
+#                                                                #
+##################################################### Scrolls ####
+stacker_container: backpack
+scroll_stackers:
+- brown booklet
+discard_scrolls:
+- Burden
+- Dispel
+- Ease Burden
+- Gauge Flow
+- Imbue
+- Lay Ward
+- Manifest Force
+- Seal Cambrinth
+- Strange Arrow
+- Acid Splash
+- Alkahest Edge
+- Blood Burst
+- Butcher's Eye
+- Calcified Hide
+- Call From Beyond
+- Chirurgia
+- Consume Flesh
+- Covetous Rebirth
+- Devour
+- Eyes of the Blind
+- Heighten Pain
+- Ivory Mask
+- Kura-Silma
+- Liturgy
+- Necrotic Reconstruction
+- Obfuscation
+- Petrifying Visions
+- Philosopher's Preservation
+- Quicken the Earth
+- Researcher's Insight
+- Reverse Putrefaction
+- Rite of Contrition
+- Rite of Grace
+- Siphon Vitality
+- Spiteful Rebirth
+- Universal Solvent
+- Viscous Solution
+- Visions of Darkness
+- Vivisection
+- Worm's Mist
+
+##################################################################
+#                                                                #
+##################################################### Restock ####
+restock:
+  arrow:
+  rock:
+    hometown: Hibarnhvidar
+    name: smooth rocks
+    room: 12172
+    price: 45
+    size: 30
+    stackable: true
+    quantity: 30
+
+##################################################################
+#                                                                #
+######################################################## Misc ####
+# Sorter
+sorter:
+  width: 25
+  mute_old_inventory: true
+  sort_inv_command: false
+  sort_look_others: false
+  sort_look_items_command: true
+  ignore_categories: lootables|trash

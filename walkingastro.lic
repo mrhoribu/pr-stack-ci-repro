@@ -1,0 +1,312 @@
+=begin
+  Documentation: https://elanthipedia.play.net/Lich_script_repository#walkingastro
+=end
+
+class WalkingAstro
+  def initialize
+    exit unless DRStats.moon_mage?
+
+    # Each matcher only matches the game's own line, not other players' speech,
+    # whispers or ESP: messages that start the line are anchored there (leading
+    # tags allowed); the creature's closing line can follow other text, but no
+    # quote before it (player text always has one).
+    Flags.add('ct-engaged', /^(?:<[^>]*>|[^"<])*?closes to pole weapon range on you/i, /^(?:<[^>]*>|[^"<])*?closes to melee range on you/i)
+    Flags.add('observation-ready', /^(?:<[^>]+>)*You feel you have sufficiently pondered your latest observation/i)
+    Flags.add('offense-full', /^(?:<[^>]+>)*You believe you've learned all that you can about offense/i, /^(?:<[^>]+>)*Too many futures cloud your mind/i, /^(?:<[^>]+>)*You have a complete understanding of the celestial influences over offensive combat/i)
+    Flags.add('defense-full', /^(?:<[^>]+>)*You believe you've learned all that you can about defense/i, /^(?:<[^>]+>)*Too many futures cloud your mind/i, /^(?:<[^>]+>)*You have a complete understanding of the celestial influences over defensive combat/i)
+    Flags.add('magic-full', /^(?:<[^>]+>)*You believe you've learned all that you can about magic/i, /^(?:<[^>]+>)*Too many futures cloud your mind/i, /^(?:<[^>]+>)*You have a complete understanding of the celestial influences over magic/i)
+    Flags.add('survival-full', /^(?:<[^>]+>)*You believe you've learned all that you can about survival/i, /^(?:<[^>]+>)*Too many futures cloud your mind/i, /^(?:<[^>]+>)*You have a complete understanding of the celestial influences over survival/i)
+    Flags.add('lore-full', /^(?:<[^>]+>)*You believe you've learned all that you can about lore/i, /^(?:<[^>]+>)*Too many futures cloud your mind/i, /^(?:<[^>]+>)*You have a complete understanding of the celestial influences over lore/i)
+
+    @settings = get_settings
+    arg_definitions = [
+      [
+        { name: 'debug', regex: /debug/i, optional: true, description: 'Enable debug output' },
+      ]
+    ]
+
+    args = parse_args(arg_definitions)
+    $debug_mode_walkingastro = UserVars.walkingastro_debug || args.debug || false
+
+    @equipment_manager = EquipmentManager.new
+    @constellations = get_data('constellations').constellations
+    @full_messages = get_data('constellations').observe_full_messages
+    @partial_messages = get_data('constellations').observe_partial_messages
+    @failed_messages = get_data('constellations').observe_failed_messages
+    @divination_tool = @settings.divination_tool
+    @divination_bones_storage = @settings.divination_bones_storage
+    @telescope_storage = @settings.telescope_storage
+    @telescope_name = @settings.telescope_name
+    @no_use_scripts = @settings.walkingastro_no_use_scripts
+    @use_tools = @settings.walkingastro['use_tools']
+    @use_partial_pools = @settings.walkingastro['use_partial_pools']
+    @predict_regardless_of_mindstate = @settings.walkingastro['predict_regardless_of_mindstate']
+
+    DRC.message("walkingastro: Confirming toggle states...") if $debug_mode_walkingastro
+    DRC.message("walkingastro: use_tools - #{@use_tools}") if $debug_mode_walkingastro
+    DRC.message("walkingastro: use_partial_pools - #{@use_partial_pools}") if $debug_mode_walkingastro
+    DRC.message("walkingastro: predict_regardless_of_mindstate - #{@predict_regardless_of_mindstate}") if $debug_mode_walkingastro
+
+    pause @settings.walkingastro['startup_delay']
+    main_loop
+  end
+
+  def do_prediction
+    # Pause scripts to prevent interference
+    until (scripts_to_unpause = DRC.safe_pause_list)
+      echo("Cannot pause, trying again in 30 seconds.")
+      pause 30
+    end
+
+    DRC.wait_for_script_to_complete('buff', ['walkingastro'])
+    finished = get_telescope
+
+    # Resume scripts
+    DRC.safe_unpause_list(scripts_to_unpause)
+    finished
+  end
+
+  # Returns false only when the hands aren't free for the telescope, so that
+  # main_loop tries again as soon as both hands are empty.
+  def get_telescope
+    if Flags['offense-full'] && Flags['defense-full'] && Flags['magic-full'] && Flags['survival-full'] && Flags['lore-full']
+      DRC.message("walkingastro: all pools full, skipping directly to prediction checks") if $debug_mode_walkingastro
+      check_predict
+      return true
+    end
+
+    if DRCMM.get_telescope?(@telescope_name, @telescope_storage)
+      determine_time
+      # should_observe? needs empty hands, so never leave the telescope out.
+      store_telescope
+      return true
+    end
+
+    # A timed-out or unrecognised reply can fail the get with the telescope
+    # already in hand. If it won't go away, store_telescope has said so.
+    return false unless store_telescope
+
+    if lefthand && righthand
+      DRC.message("walkingastro: No free hand to get your #{@telescope_name}. Trying again once your hands are empty.")
+      return false
+    end
+
+    DRC.message("walkingastro: Couldn't get your #{@telescope_name}. Check telescope_name and telescope_storage in your settings.")
+    true
+  end
+
+  # Returns false, after saying so, when the telescope is still in hand.
+  def store_telescope
+    return true if DRCMM.store_telescope?(@telescope_name, @telescope_storage)
+
+    DRC.message("walkingastro: Couldn't put your #{@telescope_name} away. Observing waits until your hands are empty.")
+    false
+  end
+
+  def determine_time
+    @pool = nil
+    # Only the game's own reply ("It is currently fall and it is night.") counts,
+    # not other players' speech or ESP; \K keeps the returned match to the word.
+    times = ['it is dawn', 'morning', 'midday', 'noon', 'afternoon', 'dusk', 'sunset', 'evening', 'midnight', 'night', 'almost dawn', 'approaching sunrise']
+    case DRC.bput('time', *times.map { |time| /^It is currently .*?\K#{time}/i })
+    when 'it is dawn', 'morning', 'midday', 'noon', 'afternoon', 'dusk'
+      @pool = 'survival' if @use_partial_pools == true
+      center('elanthian sun')
+    when 'sunset', 'evening', 'midnight', 'night', 'almost dawn', 'approaching sunrise'
+      constellation = 'heart' if DRStats.circle >= 1
+      constellation = %w[heart wolf].sample if DRStats.circle >= 2
+      constellation = %w[heart wolf raven].sample if DRStats.circle >= 4
+      constellation = %w[heart wolf raven cat].sample if DRStats.circle >= 12
+      constellation = %w[wolf raven cat ram].sample if DRStats.circle >= 13
+      constellation = %w[wolf raven cat ram magpie].sample if DRStats.circle >= 18
+      constellation = %w[wolf raven spider ram magpie].sample if DRStats.circle >= 40
+      constellation = %w[wolf raven spider ram giant].sample if DRStats.circle >= 41
+      constellation = %w[toad raven spider ram magpie].sample if DRStats.circle >= 44
+      if @use_partial_pools == true
+        case constellation
+        when 'cat', 'spider'
+          @pool = 'offense'
+        when 'magpie', 'giant'
+          @pool = 'defense'
+        when 'wolf', 'toad'
+          @pool = 'magic'
+        when 'heart', 'ram'
+          @pool = 'survival'
+        when 'raven'
+          @pool = 'lore'
+        end
+      end
+      center(constellation)
+    end
+  end
+
+  # center_telescope doesn't return the game's reply, so peer either way. Peering
+  # at a sky you can't see finds nothing to predict from, and observe puts the
+  # telescope away.
+  def center(target)
+    DRCMM.center_telescope(target)
+    observe
+  end
+
+  def observe
+    # peer_telescope returns every line of the observation as an Array.
+    result = DRCMM.peer_telescope
+    full_pool = result.any? { |line| line.match?(Regexp.union(@full_messages)) }
+    partial_pool = result.any? { |line| line.match?(Regexp.union(@partial_messages)) }
+    failed = result.any? { |line| line.match?(Regexp.union(@failed_messages)) }
+    DRC.message("result: #{result}") if $debug_mode_walkingastro
+    DRC.message("full_pool: #{full_pool}") if $debug_mode_walkingastro
+    DRC.message("partial_pool: #{partial_pool}") if $debug_mode_walkingastro
+    DRC.message("failed: #{failed}") if $debug_mode_walkingastro
+    case
+    when full_pool
+      DRC.message('walkingastro: Matched on a full pool.') if $debug_mode_walkingastro
+      waitrt?
+      store_telescope
+      check_predict
+    when partial_pool
+      DRC.message('walkingastro: Matched on partial pool but not on full pool. Only predicting if use_partial_pools is set to true') if $debug_mode_walkingastro
+      waitrt?
+      store_telescope
+      check_predict if @use_partial_pools == true
+    when failed
+      DRC.message('walkingastro: Failed observation. Not predicting.') if $debug_mode_walkingastro
+      waitrt?
+      store_telescope
+    else
+      DRC.message('walkingastro: Something went wrong. Not predicting.') if $debug_mode_walkingastro
+      waitrt?
+      store_telescope
+    end
+  end
+
+  def check_predict
+    DRC.message('walkingastro: Prediction called. Checking if going to follow through based on mindstate settings') if $debug_mode_walkingastro
+    DRC.message('walkingastro: Not predicting.') if $debug_mode_walkingastro && DRSkill.getxp('Astrology') > 25 && @predict_regardless_of_mindstate != true
+    return if DRSkill.getxp('Astrology') > 25 && @predict_regardless_of_mindstate != true
+
+    DRC.message('walkingastro: Predicting.') if $debug_mode_walkingastro
+
+    if @use_partial_pools != true
+      check_pools
+      if @pool.nil?
+        DRCMM.predict('all')
+        waitrt?
+        check_pools
+        return if @pool.nil?
+      end
+    end
+
+    DRCMM.align(@pool)
+    waitrt?
+    keep_away
+    if !@divination_bones_storage.nil? && !@divination_bones_storage.empty? && @use_tools == true
+      DRCMM.roll_bones(@divination_bones_storage)
+    elsif !@divination_tool.nil? && !@divination_tool.empty? && @use_tools == true
+      DRCMM.use_div_tool(@divination_tool)
+      unless @settings.walkingastro['analyze_divination_tool'] != true
+        if DRCMM.get_div_tool?(@divination_tool)
+          keep_away
+          DRC.bput("analyze my #{@divination_tool['name']}", 'Roundtime')
+          DRC.message("walkingastro: Couldn't put your #{@divination_tool['name']} away.") unless DRCMM.store_div_tool?(@divination_tool)
+        else
+          DRC.message("walkingastro: Couldn't get your #{@divination_tool['name']} to analyze it.")
+        end
+      end
+    else
+      DRCMM.predict('future')
+    end
+    waitrt?
+    Flags.reset("#{@pool}-full")
+  end
+
+  def check_pools
+    @pool = nil
+    @pool = 'offense' if Flags['offense-full']
+    @pool = 'defense' if Flags['defense-full']
+    @pool = 'magic' if Flags['magic-full']
+    @pool = 'survival' if Flags['survival-full']
+    @pool = 'lore' if Flags['lore-full']
+    DRC.message("Flags['offense-full'] #{Flags['offense-full']}") if $debug_mode_walkingastro
+    DRC.message("Flags['defense-full'] #{Flags['defense-full']}") if $debug_mode_walkingastro
+    DRC.message("Flags['magic-full'] #{Flags['magic-full']}") if $debug_mode_walkingastro
+    DRC.message("Flags['survival-full'] #{Flags['survival-full']}") if $debug_mode_walkingastro
+    DRC.message("Flags['lore-full'] #{Flags['lore-full']}") if $debug_mode_walkingastro
+    DRC.message("@pool: #{@pool}") if $debug_mode_walkingastro
+  end
+
+  def keep_away
+    return unless Flags['ct-engaged']
+
+    Flags.reset('ct-engaged')
+    DRC.retreat
+  end
+
+  def moved_rooms?
+    echo "Checking if you've moved rooms..." if $debug_mode_walkingastro
+    # Check if the room id or room title has changed.
+    # Not all rooms have ids, so we also check the titles.
+    # All rooms have titles, but they may be reused in multiple rooms.
+    # Checking both the ids and titles gives broadest coverage.
+    moved_rooms = false
+    if Room.current.id != nil
+      moved_rooms = @last_room_id != Room.current.id
+    else
+      moved_rooms = @last_room_title != DRRoom.title
+    end
+    if $debug_mode_walkingastro
+      echo "--- room_id=#{Room.current.id}"
+      echo "--- room_title=#{DRRoom.title}"
+      echo "--- last_room_id=#{@last_room_id}"
+      echo "--- last_room_title=#{@last_room_title}"
+      echo "--- moved_rooms=#{moved_rooms}"
+    end
+    return moved_rooms
+  end
+
+  def can_see_sky?
+    # If we didn't see the sky the last time we checked
+    # and we're in the same room then don't redundantly check
+    # so that we don't spam the game window with weather checks.
+    if moved_rooms?
+      echo "Moved rooms, checking if we can see sky in this room" if $debug_mode_walkingastro
+      @can_see_sky = DRC.can_see_sky?
+      @last_room_id = Room.current.id
+      @last_room_title = DRRoom.title
+    else
+      echo "In same room, returning previous answer if we can see the sky: #{@can_see_sky}" if $debug_mode_walkingastro
+    end
+    return @can_see_sky
+  end
+
+  def should_observe?
+    @no_use_scripts.none? { |name| Script.running?(name) } && (!lefthand && !righthand) && can_see_sky?
+  end
+
+  def main_loop
+    last_observe = Time.now
+    # No free hand for the telescope: keep the flag so it tries again as soon
+    # as should_observe? sees empty hands, instead of waiting for the timer.
+    Flags['observation-ready'] = true unless do_prediction
+    loop do
+      if Flags['observation-ready']
+        if should_observe? && do_prediction
+          Flags.reset("observation-ready")
+          last_observe = Time.now
+        end
+      end
+      pause 10
+      Flags['observation-ready'] = true if Time.now - last_observe > 205
+    end
+  end
+end
+
+before_dying do
+  settings = get_settings
+  telescope_name = settings.telescope_name
+  divination_tool = settings.divination_tool
+  DRCMM.store_telescope?(telescope_name, settings.telescope_storage) if DRCI.in_hands?(telescope_name)
+  DRCMM.store_div_tool?(divination_tool) if divination_tool && divination_tool['name'] && DRCI.in_hands?(divination_tool['name'])
+end
+
+WalkingAstro.new

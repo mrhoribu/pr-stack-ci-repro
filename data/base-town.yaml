@@ -1,0 +1,1644 @@
+---
+Arthe Dale:
+  currency: kronars
+  nexus: &crossing_nexus # Crossing
+    id: 19162
+  shipment_clerk:
+    id: 8999
+  trade_minister:
+    id: 8999
+  trader_outpost:
+    id: 1073
+Crossing:
+  currency: kronars
+  nexus: *crossing_nexus # Crossing
+  vault:
+    id: 8285
+  family_vault:
+    id: 15016
+  repairers:
+    - &catrox
+      id: 19093
+      name: Catrox
+  shipment_clerk:
+    id: 8916
+  stable:
+    id: 864
+  trade_minister:
+    id: 8915
+  trader_outpost:
+    id: 895
+  deposit: &crossing_deposit
+    id: 1900
+  exchange:
+    id: 1902
+    fee: 0.05
+  gemshop:
+    id: 4652
+    name: appraiser
+  premium_gemshop:
+    id: 12223
+    name: Jasmine
+  pawnshop:
+    id: 8261
+    name: Cormyn
+  tannery:
+    id: 8266
+    name: Falken
+  npc_empath:
+    id: 6870 # This is the Crossing npc healer room.  Martyr Saedelthorp and Apprentice Kaiva.
+    # id: 6218 # This is Dokt.  Dokt is no longer a healer.  Leaving in for posterity
+  locksmithing:
+    id: 19125
+    name: Ragge
+  theurgy_supplies:
+    id: 19073
+  favor_altar: &zoluren_favor_altar
+    id: 5865
+  favor_puzzle: &zoluren_favor_puzzle
+    id: 1420
+  debt_office:
+    id: 8282
+  guard_house:
+    id: 19216
+  thief_bin:
+    id: 9080
+  holy_weapon_altar:
+    id: 5844
+  attunement_rooms:
+    - 815
+    - 814
+    - 802
+    - 800
+    - 799
+    - 801
+    - 817
+    - 818
+    - 816
+    - 761
+    - 757
+    - 756
+    - 748
+    - 747
+    - 746
+    - 729
+  perceive_health_rooms:
+    - 8266
+    - 850
+    - 7902
+    - 19077
+    - 815
+    - 793
+    - 8265
+    - 4652
+    - 19093
+    - 19078
+  strength:
+    outer_room: 50984
+    inner_room:
+  agility:
+    outer_room: 50986
+    inner_room:
+  discipline:
+    outer_room: 50988
+    inner_room:
+  intelligence:
+    outer_room: 977
+    inner_room:
+  wisdom:
+    outer_room: 978
+    inner_room:
+  reflex:
+    outer_room: 50985
+    inner_room:
+  charisma:
+    outer_room: 50987
+    inner_room:
+  stamina:
+    outer_room: 50989
+    inner_room:
+  almsbox:
+    id: 741
+  guild_leaders: &zoluren_guild_leaders
+    Barbarian:
+      name: Agonar
+      id: 7892
+    Bard:
+      name: Silvyrfrost
+      id: 7898
+    Cleric:
+      name: Esuin
+      id: 7901
+    Empath:
+      name: Salvur
+      id: 5994
+    Moon Mage:
+      name: Kssarh
+      id: 656
+    Necromancer:
+      name: Book
+      id: 8944
+    Paladin:
+      name: Verika
+      id: 7891
+    Ranger:
+      name: Kalika
+      id: 7900
+    Thief:
+      name: Kalag
+      id: 9082
+    Trader:
+      name: Ansprahv
+      id: 8918
+    Warrior Mage:
+      name: Gauthus
+      id: 7887
+  wandering_npcs:
+    rooms:
+      - 732
+      - 741
+      - 739
+      - 734
+      - 733
+      - 753
+      - 792
+      - 791
+      - 785
+      - 783
+      - 779
+      - 775
+      - 776
+      - 777
+      - 778
+      - 738
+      - 737
+      - 736
+      - 735
+      - 784
+      - 782
+      - 780
+      - 774
+      - 773
+      - 771
+      - 770
+      - 769
+      - 781
+      - 810
+      - 819
+      - 822
+      - 7902
+      - 809
+      - 808
+      - 807
+      - 811
+      - 812
+      - 813
+      - 804
+      - 805
+      - 806
+      - 803
+      - 802
+      - 814
+      - 815
+      - 800
+      - 799
+      - 801
+      - 817
+      - 816
+      - 761
+      - 797
+      - 762
+      - 763
+      - 798
+      - 764
+      - 765
+      - 766
+      - 760
+      - 759
+      - 758
+      - 757
+      - 756
+      - 748
+      - 747
+      - 746
+      - 729
+      - 728
+      - 730
+      - 731
+      - 754
+      - 751
+      - 750
+      - 749
+      - 752
+      - 793
+      - 794
+      - 954
+      - 796
+      - 795
+      - 767
+      - 768
+      - 786
+      - 787
+      - 788
+      - 789
+    asemath_academy:
+      - 959
+      - 960
+      - 961
+      - 962
+      - 963
+      - 964
+      - 980
+      - 965
+      - 979
+      - 966
+      - 975
+      - 978
+      - 977
+      - 976
+      - 967
+      - 968
+      - 972
+      - 973
+      - 974
+      - 969
+      - 983
+      - 971
+      - 970
+Knife Clan:
+  currency: kronars
+  nexus: *crossing_nexus # Crossing
+  deposit: *crossing_deposit
+  # npc_empath:
+    # id: 6218 # This is Dokt.  He no longer heals.  Leaving this here for Posterity
+Darkling Wood:
+  currency: dokoras
+  nexus: &shard_nexus # Shard
+    id: 9459
+  shipment_clerk:
+    id: 14636
+  trade_minister:
+    id: 14636
+  trader_outpost:
+    id: 2702
+Dirge:
+  vault:
+    id: 14633
+  nexus: *crossing_nexus # Crossing
+  deposit:
+    id: 16655
+  exchange:
+    id: 16655
+    fee: 0.10
+  trade_minister:
+    id: 15175
+  currency: kronars
+  shipment_clerk:
+    id: 8919
+  trader_outpost:
+    id: 1307
+  wandering_npcs:
+    rooms:
+      - 1307
+      - 1308
+      - 1311
+      - 1315
+      - 1316
+      - 1309
+      - 1310
+      - 12109
+      - 1317
+      - 1318
+      - 1321
+      - 1314
+      - 1313
+      - 1319
+      - 1320
+Fayrin's Rest:
+  currency: dokoras
+  nexus: *shard_nexus # Shard
+  shipment_clerk:
+    id: 19278
+  trade_minister:
+    id: 19278
+  trader_outpost:
+    id: 2840
+Chyolvea:
+  currency: dokoras
+  nexus: *shard_nexus # Shard
+  npc_empath:
+    id: 8043
+  deposit:
+    id: 8049
+  exchange:
+    id: 8050
+    fee: 0.08
+Leth Deriel:
+  currency: kronars
+  nexus: *crossing_nexus # Crossing
+  vault:
+    id: 4488
+  repairers:
+    - &verrys
+      id: 51797
+      name: Verrys
+  gemshop:
+    id: 50268
+    name: Ghendil
+  pawnshop:
+    id: 13549
+    name: Denalis
+  shipment_clerk:
+    id: 9004
+  trade_minister:
+    id: 9004
+  trader_outpost:
+    id: 2039
+  tannery:
+    id: 9690
+    name: Morikai
+  exchange:
+    id: 7631
+    fee: 0.05
+  debt_office:
+    id: 14385
+  guard_house:
+    id: 2191
+  deposit:
+    id: 7630
+  npc_empath:
+    id: 9691
+    action: lie
+  favor_altar:
+    << : *zoluren_favor_altar
+  # safe room: 2189
+  attunement_rooms:
+    - 2082
+    - 2081
+    - 2080
+    - 2073
+    - 2072
+    - 2071
+    - 2070
+    - 2069
+    - 1979
+    - 1978
+    - 1977
+    - 1976
+    - 1975
+    - 1974
+    - 1972
+    - 1971
+    - 1970
+  guild_leaders:
+    << : *zoluren_guild_leaders
+Shard:
+  currency: dokoras
+  nexus: *shard_nexus # Shard
+  vault:
+    id: 19282
+  family_vault:
+    id: 15681
+  deposit: &shard_deposit
+    id: 19276
+  exchange:
+    id: 19280
+    fee: 0.05
+  gemshop:
+    id: 19309
+    name:
+    - Fatimi
+    - Veilex
+  pawnshop:
+    id: 9759
+    name: Aelik
+  tannery:
+    id: 19340
+    name: Tremagis
+  repairers:
+    - &ylono
+      id: 19270
+      name: Ylono
+  npc_empath:
+    id: 8908
+  locksmithing:
+    id: 9817
+    name: Kilam
+  debt_office:
+    id: 2477
+  guard_house:
+    id: 11601
+  thief_bin:
+    id: 12835
+  theurgy_supplies:
+    id: 13161
+  favor_altar: &southern_favor_altar
+    id: 11381
+  favor_puzzle: &southern_favor_puzzle
+    id: 12413
+  holy_weapon_altar:
+    id: 13430
+  attunement_rooms:
+    - 2780
+    - 2779
+    - 2778
+    - 2776
+    - 2775
+    - 2782
+    - 2783
+    - 2784
+    - 2785
+    - 2786
+    - 2787
+    - 2788
+    - 2789
+    - 2790
+    - 2791
+    - 2792
+    - 2793
+    - 2794
+    - 2795
+    - 2796
+    - 2797
+    - 2798
+    - 2799
+    - 2800
+    - 2801
+    - 2802
+    - 2803
+  perceive_health_rooms:
+    - 9575   # Engineering Society, clerk
+    - 8013   # Forging Society, clerk
+    - 10935  # Outfitting Society, clerk
+    - 8187   # Empath Guild Leader K'miriel Lystrandoniel
+    - 8222   # Paladin Guild Leader Snow
+    - 2608   # Halfling vendor
+    - 2506   # stick collector Twillan
+    - 8209   # sandy blonde Halfling bartender
+    - 10035  # Carousel Desk, Secretary Zables
+    - 2780   # uniformed representative (portal)
+    - 8908   # healer Quentin
+    - 2544   # Sentinel Neharon
+    - 2525   # Sentinel Esharis
+    - 2516   # Sentinel Kureta
+    - 2560   # Sentinel Janeros
+    - 2640   # Sentinel Lyle
+    - 9741   # surly clerk sitting behind a counter
+    - 2512   # outside bank, sly-eyed Elothean newsman
+  strength:
+    outer_room: 9573
+    inner_room:
+  agility:
+    outer_room: 8230
+    inner_room:
+  discipline:
+    outer_room: 8227
+    inner_room:
+  intelligence:
+    outer_room: 2494
+    inner_room:
+  wisdom:
+    outer_room: 8184
+    inner_room:
+  reflex:
+    outer_room: 8210
+    inner_room:
+  charisma:
+    outer_room: 8195
+    inner_room:
+  stamina:
+    outer_room: 8190
+    inner_room:
+  almsbox:
+    id: 13143
+  guild_leaders:
+    Barbarian:
+      name: T'Kiel
+      id: 13735
+    Bard:
+      name: Macfrae
+      id: 8211
+    Cleric:
+      name: Sothavi
+      id: 13737
+    Empath:
+      name: K'miriel
+      id: 8187
+    Moon Mage:
+      name: Mortom
+      id: 2491
+    Necromancer:
+      name: Kaluto
+      id: 9659
+    Paladin:
+      name: Snow
+      id: 8222
+    Ranger:
+      name: Tomma
+      id: 12701
+    Thief:
+      name: Saishla
+      id: 12835
+    Trader:
+      name: Cialen
+      id: 8196
+    Warrior Mage:
+      name: Melear
+      id: 11197
+  shipment_clerk:
+    id: 8193
+  trade_minister:
+    id: 8197
+  trader_outpost:
+    id: 8191
+  wandering_npcs:
+    rooms:
+      - 2544
+      - 2550
+      - 2556
+      - 2557
+      - 2558
+      - 2559
+      - 2560
+      - 2561
+      - 2562
+      - 2522
+      - 19287
+      - 2517
+      - 2516
+      - 2518
+      - 2520
+      - 2521
+      - 2523
+      - 2524
+      - 2525
+      - 2526
+      - 2527
+      - 2528
+      - 2529
+      - 2536
+      - 2537
+      - 2538
+      - 2611
+      - 2503
+      - 2502
+      - 2501
+      - 2496
+      - 2497
+      - 2498
+      - 2511
+      - 2512
+      - 2513
+      - 2514
+      - 2515
+      - 2499
+      - 2500
+      - 2581
+      - 2596
+      - 2575
+      - 2573
+      - 2570
+      - 2567
+      - 2565
+      - 2566
+      - 2564
+      - 2563
+      - 2582
+      - 2585
+      - 2586
+      - 2589
+      - 2597
+      - 2598
+      - 2599
+      - 2600
+      - 2601
+      - 2612
+      - 2607
+      - 2549
+      - 2548
+      - 2547
+      - 2545
+      - 2621
+      - 2544
+      - 2613
+      - 2608
+      - 2617
+      - 2633
+      - 2632
+      - 2631
+      - 2504
+      - 2505
+      - 2506
+      - 2507
+      - 2508
+      - 2509
+      - 2574
+      - 2540
+      - 2539
+      - 2541
+      - 2543
+      - 2603
+      - 2602
+      - 2583
+      - 2584
+      - 2592
+      - 2593
+      - 2594
+      - 2595
+      - 2567
+      - 2571
+      - 2572
+      - 2569
+      - 2568
+      - 2565
+      - 2566
+      - 2564
+      - 2563
+    sapphire_avenue:
+      - 2583
+      - 2584
+      - 2592
+      - 2593
+      - 2594
+      - 2595
+Steelclaw Clan:
+  currency: dokoras
+  nexus: *shard_nexus # Shard
+  shipment_clerk:
+    id: 19399
+  trade_minister:
+    id: 19399
+  trader_outpost:
+    id: 2874
+  repairers:
+    - &granzer
+      id: 9639
+      name: Granzer
+  deposit: *shard_deposit
+Stone Clan:
+  currency: kronars
+  nexus: *crossing_nexus # Crossing
+  shipment_clerk:
+    id: 8996
+  trade_minister:
+    id: 8996
+  trader_outpost:
+    id: 1169
+Tiger Clan:
+  currency: kronars
+  nexus: *crossing_nexus # Crossing
+  shipment_clerk:
+    id: 1889
+  trade_minister:
+    id: 1889
+  trader_outpost:
+    id: 1885
+Wolf Clan:
+  currency: kronars
+  nexus: *crossing_nexus # Crossing
+  shipment_clerk:
+    id: 8997
+  trade_minister:
+    id: 8997
+  trader_outpost:
+    id: 1533
+  repairers:
+    - &randal
+      id: 1544
+      name: Randal
+  deposit: *crossing_deposit
+  tannery:
+    id: 1542
+    name: Crolin
+Riverhaven:
+  currency: lirums
+  nexus: &riverhaven_nexus # Riverhaven
+    id: 365
+  vault:
+    id: 11476
+  shipment_clerk:
+    id: 13751
+  trade_minister:
+    id: 7876
+  trader_outpost:
+    id: 386
+  deposit:
+    id: 7953
+  gemshop:
+    id: 7955
+    name: Anthelorm
+  pawnshop:
+    id: 14337
+    name: Ioun
+  guard_house:
+    id: 7882
+  tannery:
+    id: 7956
+    name: Fara
+  repairers:
+    - &unspiek
+      id: 8737
+      name: Unspiek
+  locksmithing:
+    id: 19096
+    name: Ss'Thran
+  npc_empath:
+    id: 8720
+  exchange:
+    id: 7954
+    fee: 0.07
+  debt_office:
+    id: 13403
+  theurgy_supplies:
+    id: 12048
+  favor_altar: &northern_favor_altar
+    id: 445
+  favor_puzzle: &northern_favor_puzzle
+    id: 513
+  attunement_rooms:
+    - 352
+    - 353
+    - 354
+    - 355
+    - 356
+    - 357
+    - 358
+    - 359
+    - 360
+    - 361
+    - 417
+    - 416
+    - 415
+    - 414
+    - 413
+  strength:
+    outer_room: 7793
+    inner_room:
+  agility:
+    outer_room: 7796
+    inner_room:
+  discipline:
+    outer_room: 437
+    inner_room:
+  intelligence:
+    outer_room: 7799
+    inner_room:
+  wisdom:
+    outer_room: 7800
+    inner_room:
+  reflex:
+    outer_room: 7791
+    inner_room:
+  charisma:
+    outer_room: 7801
+    inner_room:
+  stamina:
+    outer_room: 578
+    inner_room:
+  guild_leaders:
+    Barbarian:
+      name: Mo
+      id: 7885
+    Bard:
+      name: Tasdrean
+      id: 7881
+    Cleric:
+      name: Jelna
+      id: 7883
+    Empath:
+      name: Nebela
+      id: 7861
+    Moon Mage:
+      name: Gylwyn
+      id: 656
+    Necromancer:
+      name: Nisheko
+      id: 11463
+    Paladin:
+      name: Remen
+      id: 7951
+    Ranger:
+      name: Ievia
+      id: 506
+    Thief:
+      name: Crow
+      id: # varies, guild leader moves around
+    Trader:
+      name: Willowbrook
+      id: 7875
+    Warrior Mage:
+      name: Karazhil
+      id: 427
+  wandering_npcs:
+    haven_thief_guild_leader:
+      - 51506
+      - 51513
+      - 51510
+      - 51517
+      - 51519
+      - 51541
+  # athletics (jant river): 7651, 7650, 7649, 7648, 7647, 7633
+Rossman's Landing:
+  tannery:
+    id: 7702
+    name: Drinak
+  currency: lirums
+  nexus: *riverhaven_nexus # Riverhaven
+  vault:
+    id: 51487
+  exchange:
+    id: 12418
+    fee: 0.09
+  deposit:
+    id: 12417
+  gemshop:
+    id: 12416
+    name: Barberry
+  repairers:
+    - *unspiek
+  perceive_health_rooms:
+    - 7670
+    - 7676
+    - 7683
+    - 7740
+    - 7737
+    - 7733
+    - 12416
+Therenborough:
+  currency: lirums
+  nexus: &therenborough_nexus # Therenborough
+    id: 3158
+  vault:
+    id: 8501
+  shipment_clerk:
+    id: 3232
+  trade_minister:
+    id: 3232
+  trader_outpost:
+    id: 3155
+  repairers:
+    - &dagul
+      id: 12218
+      name: Dagul
+    - &kamze
+      id: 12209
+      name: Kamze
+  deposit: &theren_deposit
+    id: 3226
+  exchange: &theren_exchange
+    id: 3224
+    fee: 0.05
+  debt_office: &theren_debt_office
+    id: 3225
+  gemshop: &theren_gemshop
+    id: 3231
+    name: Gruk
+  pawnshop:
+    id: 3227
+    name: Dorsot
+  tannery: &theren_tannery
+    id: 3229
+    name: Dartrise
+  npc_empath: &theren_empath
+    id: 10079
+  theurgy_supplies: &theren_theurgy
+    id: 11606
+  favor_altar:
+    << : *northern_favor_altar
+  favor_puzzle:
+    << : *northern_favor_puzzle
+  locksmithing:
+    id:
+  guard_house: &theren_guard_house
+    id: 7044
+  attunement_rooms: &theren_attunement
+    - 3353
+    - 3414
+    - 3412
+    - 3420
+    - 3404
+    - 3402
+    - 3342
+    - 3344
+    - 3346
+    - 3348
+  guild_leaders: &therengia_guild_leaders
+    Necromancer:
+      name:
+      id:
+    Paladin:
+      name: Cleworth
+      id:
+    Ranger:
+      name: Tolle
+      id: 13417
+Langenfirth:
+  currency: lirums
+  nexus: # Langenfirth
+    id: 3353
+  shipment_clerk:
+    id: 13414
+  trade_minister:
+    id: 13414
+  trader_outpost:
+    id: 3407
+  repairers:
+    - *kamze
+    - *dagul
+  deposit: *theren_deposit
+  exchange:
+    << : *theren_exchange
+  debt_office: *theren_debt_office
+  gemshop: *theren_gemshop
+  tannery: *theren_tannery
+  npc_empath: *theren_empath
+  theurgy_supplies: *theren_theurgy
+  favor_altar:
+    << : *northern_favor_altar
+  favor_puzzle:
+    << : *northern_favor_puzzle
+  locksmithing:
+    id:
+  pawnshop:
+    id: 12269
+    name: Bynari
+  guard_house: *theren_guard_house
+  attunement_rooms: *theren_attunement
+  perceive_health_rooms:
+    - 3353
+    - 12212
+    - 8666
+    - 12213
+    - 12265
+    - 12266
+    - 12267
+    - 3425
+    - 12268
+    - 12269
+    - 12215
+    - 12209
+  guild_leaders:
+    << : *therengia_guild_leaders
+Fornsted:
+  currency: lirums
+  nexus: *therenborough_nexus # Therenborough
+  shipment_clerk:
+    id: 14435
+  trade_minister:
+    id: 14435
+  trader_outpost:
+    id: 3693
+Hvaral:
+  currency: lirums
+  nexus: *therenborough_nexus # Therenborough
+  shipment_clerk:
+    id: 14651
+  trade_minister:
+    id: 14651
+  trader_outpost:
+    id: 3751
+Ratha:
+  currency: lirums
+  nexus: # Ratha
+    id: 4947
+  vault:
+    id: 14433
+  repairers:
+    - &raven
+      id: 10752
+      name: Raven
+  deposit:
+    id: 7207
+  exchange:
+    id: 7206
+    fee: 0.07
+  gemshop:
+    id: 7187
+    name: Magpie
+  pawnshop:
+    id: 7210
+    name: Paedraig
+  tannery:
+    id: 10753
+    name: Lysskava'an
+  locksmithing:
+    id: 51654
+  npc_empath:
+    id: 10741
+  debt_office:
+    id: 7160
+  guard_house:
+    id: 13106
+  thief_bin:
+    id: 13577
+  theurgy_supplies:
+    id: 13108
+  favor_altar:
+    id: 4737
+  attunement_rooms:
+    - 4690
+    - 4651
+    - 4650
+    - 4689
+    - 4642
+    - 4643
+    - 4641
+    - 4640
+    - 4639
+    - 4638
+    - 4637
+    - 4636
+  strength:
+    outer_room: 14431
+    inner_room:
+  agility:
+    outer_room: 7213
+    inner_room:
+  discipline:
+    outer_room: 7487
+    inner_room:
+  intelligence:
+    outer_room: 12369
+    inner_room:
+  wisdom:
+    outer_room: 12960
+    inner_room:
+  reflex:
+    outer_room: 4851
+    inner_room:
+  charisma:
+    outer_room: 5007
+    inner_room:
+  stamina:
+    outer_room: 12688
+    inner_room:
+  almsbox:
+    id: 12961
+  guild_leaders:
+    Barbarian:
+      name: Anhh'shre
+      id: 12670
+    Bard:
+      name: Lileyew
+      id: 12692
+    Cleric:
+      name: Kor'yvyn
+      id: 12700
+    Empath: #rotates between aesry and ratha
+      name: Alris
+      id: 11930
+    Necromancer:
+      name:
+      id:
+    Paladin:
+      name: Eamonn
+      id: 17049
+    Thief:
+      name: Dwillig
+      id: 13577
+    Trader:
+      name: Imaar
+      id: 12686
+    Warrior Mage:
+      name: Tyrsan
+      id: 12687
+Aesry:
+  currency: lirums
+  vault:
+    id: 14625
+  repairers:
+    - id: 96
+      name: Shh'yris
+    - id: 7229
+      name: Sefu
+  deposit:
+    id: 7224
+  exchange:
+    id: 7225
+    fee: 0.09
+  gemshop:
+    id: 67
+    name: woman
+  tannery:
+    id: 7227
+    name: Egani
+  npc_empath:
+    id: 105
+  locksmithing:
+    id:
+  theurgy_supplies:
+    id: 13469
+  debt_office:
+    id: 107
+  guard_house:
+    id: 129
+  pawnshop:
+    id: 14312
+    name: Ishh
+  attunement_rooms:
+    - 5377
+    - 5372
+    - 5371
+    - 5370
+    - 5369
+    - 5368
+    - 5367
+    - 5366
+    - 5365
+    - 5364
+    - 5363
+    - 5362
+    - 5361
+    - 5358
+    - 5357
+    - 5349
+  strength:
+    outer_room: 13390
+    inner_room:
+  agility:
+    outer_room: 13393
+    inner_room:
+  discipline:
+    outer_room: 13394
+    inner_room:
+  intelligence:
+    outer_room: 13355
+    inner_room:
+  wisdom:
+    outer_room: 13382
+    inner_room:
+  reflex:
+    outer_room: 13397
+    inner_room:
+  charisma:
+    outer_room: 13395
+    inner_room:
+  stamina:
+    outer_room: 102
+    inner_room:
+  guild_leaders:
+    Cleric:
+      name: Innu
+      id: 12868
+    Empath: #rotates between aesry and ratha
+      name: Alris
+      id:
+    Necromancer:
+      name:
+      id:
+    Ranger:
+      name: Marion
+      id: 14631
+    Thief:  # not sure where Dwillig is
+      name:
+      id:
+    Trader:
+      name: Seranda
+      id: 14379
+Mer'Kresh:
+  currency: lirums
+  vault:
+    id: 11833
+  deposit:
+    id: 8834
+  exchange:
+    id: 8832
+    fee: 0.09
+  gemshop: #M'riss
+    id: 11921
+    name: Zhendil
+  pawnshop:
+    id: 11832
+    name: Oweede
+  repairers:
+    - &diwitt
+      id: 11807
+      name: Diwitt
+  tannery:
+    id: 8827
+    name: Scupper
+  npc_empath:
+    id: 6579
+  debt_office:
+    id: 11922
+  guard_house:
+    id: 11816
+  attunement_rooms:
+    - 6578
+    - 6576
+    - 6577
+    - 6575
+    - 6574
+    - 6573
+    - 6572
+    - 6571
+    - 6569
+    - 6570
+    - 6568
+    - 6566
+    - 6565
+    - 6567
+    - 6564
+  guild_leaders:
+    Barbarian:
+      name: Tusfaov
+      id: 6592
+    Cleric:
+      name: Eydtha
+      id: 11811
+    Necromancer:
+      name:
+      id:
+    Paladin:
+      name: Avant
+      id:
+    Warrior Mage:
+      name: Margathe
+      id: 6580
+Throne City:
+  currency: lirums
+  deposit:
+    id: 3104
+  exchange:
+    id: 3101
+    fee: 0.07
+  gemshop:
+    id: 19208
+    name: appraiser
+  tannery:
+    id: 10029
+    name: Vermadian
+  npc_empath: # None
+Hibarnhvidar:
+  currency: dokoras
+  vault:
+    id: 13744
+  shipment_clerk:
+    id: 7412
+  trade_minister:
+    id: 7412
+  trader_outpost:
+    id: 3903
+  repairers:
+    - &ladar
+      id: 11206
+      name: Ladar
+  deposit: &hib_deposit
+    id: 8883
+  exchange: &hib_exchange
+    id: 8884
+    fee: 0.05
+  gemshop: &hib_gemshop
+    id: 8899
+    name: rasiya
+  pawnshop:
+    id: 11608
+    name: Relf
+  tannery:
+    id: 8885
+    name: Vandorf
+  npc_empath: &hib_empath
+    id: 8881
+  locksmithing: &sephina_locksmithing # Ain Ghazal
+    id: 13190
+    name: Sephina
+  theurgy_supplies:
+    id:
+  favor_altar:
+    << : *southern_favor_altar
+  favor_puzzle:
+    << : *southern_favor_puzzle
+  debt_office: &hib_debt_office
+    id: 11696
+  guard_house: &hib_guard_house
+    id: 11697
+  thief_bin:
+    id: 15151
+  attunement_rooms:
+    - 3855
+    - 3850
+    - 3844
+    - 3845
+    - 3828
+    - 3827
+    - 3826
+    - 3841
+    - 3847
+    - 3852
+    - 3853
+    - 3854
+    - 3856
+    - 3849
+    - 3843
+    - 3842
+    - 3848
+    - 3851
+    - 3846
+    - 3829
+    - 3830
+    - 3831
+    - 3832
+    - 3833
+  strength:
+    outer_room: 13880
+    inner_room:
+  agility:
+    outer_room: 12152
+    inner_room:
+  discipline:
+    outer_room: 12153
+    inner_room:
+  intelligence:
+    outer_room: 2494
+    inner_room:
+  wisdom:
+    outer_room: 12185
+    inner_room:
+  reflex:
+    outer_room: 13571
+    inner_room:
+  charisma:
+    outer_room: 13878
+    inner_room:
+  stamina:
+    outer_room: 13879
+    inner_room:
+  guild_leaders: &hib_guild_leaders
+    Barbarian:
+      name: Stumara
+      id: 7399
+    Bard:
+      name: Yaziyi
+      id: 13508
+    Cleric:
+      name: Vecuto
+      id: 4211
+    Empath:
+      name: Dagreth
+      id: 15157
+    Moon Mage:
+      name: Cherulisa
+      id: 3784
+    Necromancer:
+      name: Xerasyth
+      id: 11241
+    Paladin:
+      name: Darius
+      id: 13875
+    Ranger:
+      name: Paglar
+      id: 13682
+    Thief:
+      name: Ivitha
+      id: 13663
+    Trader:
+      name: Raelem
+      id: 7417
+    Warrior Mage:
+      name: Jorent
+      id: 11498
+Raven's Point:
+  currency: dokoras
+  nexus: *shard_nexus # Shard
+  shipment_clerk:
+    id: 14642
+  trade_minister:
+    id: 14642
+  trader_outpost:
+    id: 4440
+  deposit:
+    id: 9425
+  exchange:
+    id: 9426
+    fee: 0.05
+  gemshop:
+    id: 9430
+    name: Gimsta
+  tannery:
+    id: 9431
+    name: Stedh
+Boar Clan:
+  currency: dokoras
+  vault:
+    id: 13689
+  shipment_clerk:
+    id: 13675
+  trade_minister:
+    id: 13675
+  trader_outpost:
+    id: 4106
+  repairers:
+    - &tuzra
+      id: 12174
+      name: Tuzra
+  deposit: *hib_deposit
+  exchange:
+    << : *hib_exchange
+  gemshop: *hib_gemshop
+  tannery:
+    id: 12173
+    name: Gudthar
+  npc_empath: *hib_empath
+  locksmithing: *sephina_locksmithing
+  theurgy_supplies:
+    id:
+  favor_altar:
+    << : *southern_favor_altar
+  favor_puzzle:
+    << : *southern_favor_puzzle
+  debt_office: *hib_debt_office
+  guard_house: *hib_guard_house
+  attunement_rooms:
+    - 4111
+    - 4112
+    - 4113
+    - 4114
+    - 4115
+    - 4108
+    - 4107
+    - 4106
+    - 4109
+    - 4110
+  guild_leaders:
+    << : *hib_guild_leaders
+  wandering_npcs:
+    pilgrimage_trail:
+      - 4179
+      - 4180
+      - 4181
+      - 4182
+      - 4183
+      - 4184
+      - 4185
+      - 4186
+      - 4187
+      - 4188
+      - 4189
+      - 4190
+      - 4191
+      - 4192
+      - 4193
+      - 4194
+    split_log_path:
+      - 4113
+      - 4112
+      - 4111
+      - 4110
+      - 4109
+      - 4106
+      - 4107
+      - 4108
+      - 4115
+      - 4114
+Fang Cove:
+  currency: dokoras
+  vault:
+    id: 13507
+  family_vault:
+    id: 15875
+  exchange:
+    id: 8389
+    fee: 0.03
+  deposit:
+    id: 8390
+  gemshop:
+    id: 8386
+    name:
+      - Wickett
+      - attendant
+      - gemsmith
+      - gembuyer
+  tannery:
+    id: 8394
+    name: Gorund
+  repairers:
+    - id: 8392
+      name: Osmandikar
+    - id: 8391
+      name: Lakyan
+  npc_empath:
+    id: 8393
+Muspar'i:
+  currency: lirums
+  nexus: *therenborough_nexus # Therenborough
+  vault:
+    id: 15110
+  shipment_clerk:
+    id: 14289
+  trade_minister:
+    id: 14288
+  trader_outpost:
+    id: 14282
+  repairers:
+    - &fekoeti
+      id: 11124
+      name: Fekoeti
+  deposit:
+    id: 305
+  exchange:
+    id: 6875
+    fee: 0.07
+  gemshop:
+    id: 6877
+    name: Mhasulri
+  tannery:
+    id: 11097
+    name: Ushikhh
+  npc_empath:
+    id: 10063
+  favor_altar:
+    << : *northern_favor_altar
+  favor_puzzle:
+    << : *northern_favor_puzzle
+  locksmithing:
+    id: 7613
+    name: Hekipe
+  debt_office:
+    id: 54
+  guard_house:
+    id: 11212
+  thief_bin:
+    id: 12283
+    #Needs theurgy_supplies, attunement_rooms, and perceive_health_rooms
+  guild_leaders:
+    Bard:
+      name: Selinthesa
+      id:
+    Cleric:
+      name: Anctarcarim
+      id: 7611
+    Necromancer:
+      name:
+      id:
+    Trader:
+      name: Kworlin
+      id: 14287
+    Warrior Mage:
+      name: Jharlan
+      id:
+Ain Ghazal:
+  currency: dokoras
+  shipment_clerk:
+    id: 14638
+  trade_minister:
+    id: 14638
+  trader_outpost:
+    id: 11033
+  deposit:
+    id: 14640
+  exchange:
+    << : *hib_exchange
+  locksmithing: *sephina_locksmithing
+  guild_leaders:
+    Thief:
+      name: Ivitha
+      id: 13663
+  #Needs attunement_rooms
+Hara'jaal:
+  currency: lirums
+  repairers:
+    - &ushei
+      id: 15313
+      name: Ushei
+  deposit:
+    id: 15314
+  exchange:
+    id: 15315
+    fee: 0.05
+  gemshop:
+    id: 15293
+    name: Abira
+  pawnshop:
+    id: 15278
+    name: Dumi
+  tannery:
+    id: 15307
+    name: assistant
+  npc_empath:
+    id: 15283
+  debt_office:
+    id: 15291
+  attunement_rooms:
+    - 15263
+    - 15262
+    - 15261
+    - 15281
+    - 15279
+    - 15271
+    - 15257
+    - 15280
+    - 15267
+    - 15266
+    - 15265
+    - 15264
+  perceive_health_rooms:
+    - 15313
+    - 15283
+    - 15264
+    - 15293
+    - 15294
+    - 15297
+    - 15311
+    - 15272
+    - 15307
+    - 15298

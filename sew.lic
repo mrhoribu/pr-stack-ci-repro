@@ -1,0 +1,1429 @@
+=begin
+  Documentation: https://elanthipedia.play.net/Lich_script_repository#sew
+=end
+
+require 'time'
+
+class Sew
+  CLOTH = [
+    'silk', 'wool', 'burlap', 'cotton', 'felt', 'linen',
+    'electroweave', 'steelsilk', 'arzumodine', 'bourde',
+    'dergatine', 'dragonar', 'faeweave', 'farandine',
+    'imperial', 'imperial weave', 'jaspe', 'khaddar', 'ruazin',
+    'titanese', 'zenganne'
+  ].freeze
+
+  # Flags see every server line, other players' speech, whispers and ESP
+  # included, and those always have a double quote before the spoken text.
+  # LINE_START: the game's message starts the line (leading tags allowed).
+  # NO_QUOTE: the message may follow other text, but no double quote outside
+  # a tag. NO_QUOTE_RUN stands in for '.*' inside a message.
+  LINE_START = '^(?:<[^>]+>)*'
+  NO_QUOTE = '^(?:<[^>]*>|[^"<])*?'
+  NO_QUOTE_RUN = '(?:<[^>]*>|[^"<])*'
+
+  # Rental lines the game brackets on their own line after the sentry's
+  # speech. The sentry's speech has a quote before its text, so these are
+  # what to match; anchoring at line start keeps player text from faking them.
+  RENTAL_RENEWED = /#{LINE_START}\[Your [^\]]*rental has been extended until/
+  RENTAL_WARNING = /#{LINE_START}\[You have less than \d+ minutes remaining\.\s+If you wish to renew your rental/
+
+  # Unrecognized replies before #work gives up: the crafting command's own
+  # miss, then the ANALYZEs sent in its place (#work). A recognized reply to
+  # a crafting command starts the count again; one to an ANALYZE does not,
+  # so a command whose replies sew never knows cannot cycle through ANALYZE
+  # forever.
+  MAX_UNMATCHED = 3
+
+  # Seconds #work waits for an ANALYZE's reply after a crafting command got
+  # none. A lag on 2026-11-06 held every reply for about 100 seconds; ANALYZE
+  # is sent once and waited on, not resent every 15 seconds, so no more
+  # commands pile up behind the lag.
+  ANALYZE_TIMEOUT = 90
+
+  # Times in a row #work takes the same reply to the same command with no
+  # roundtime before it stops. A step that does something starts a
+  # roundtime: the game's <roundTime> tag comes on the first line of its
+  # reply, so by the time bput returns XMLData.roundtime_end has moved (and
+  # checkrt usually shows time left). A command answered the same way with
+  # neither, again and again, is going nowhere. The moved roundtime_end
+  # counts even when the reply was held up past its own roundtime, so a
+  # late reply to a real step is never taken for one that did nothing. On
+  # 2026-11-12 Byd sent 'knit my needles' about 165 times a minute for five
+  # hours, every one answered "You need a free hand to do that." with no
+  # roundtime.
+  NO_ROUNDTIME_REPEATS = 3
+
+  # Replies in a row with no roundtime, whatever they are, before #work
+  # stops: two replies taking turns, neither a step done, would get past
+  # NO_ROUNDTIME_REPEATS. The longest run of such replies an item needs is
+  # far shorter (a pull, its confirmation and the discard; a missing
+  # thread, the threading and the reply).
+  NO_ROUNDTIME_STREAK = 8
+
+  # "You cannot do that while engaged!": #work retreats and waits, and the
+  # refusal starts no roundtime. Neither guard counts it, so the retreats go
+  # on as long as the fight does.
+  ENGAGED = /^You cannot do that while engaged!/
+
+  # A crafting command with no design in mind: no study took, or the one
+  # that did has faded ("You struggle to recall the crafting instructions
+  # you last studied as they fade from your mind."). Byd, 2026-11-12
+  # 01:03:32, after a lag: "You cannot figure out how to do that.  Perhaps
+  # finding suitable ingredients and studying some instructions would
+  # help." Nothing #work can send fixes it. Matched with its second
+  # sentence: other scripts take a bare "You cannot figure out how to do
+  # that" as the item being done (taskmaster.lic, carve.lic).
+  NO_DESIGN = /^You cannot figure out how to do that\.\s+Perhaps finding suitable ingredients and studying some instructions/
+
+  # 'knit my needles' with no knitting on the needles (Fidon, 2026-11-12
+  # 06:50:45, bare needles in hand): "You can only knit with the needles after
+  # knitting has already begun.  Instead, try studying some instructions
+  # and knitting some yarn with the needles to begin." There is nothing
+  # for #work to go on with.
+  NOTHING_ON_NEEDLES = /^You can only knit with the needles after knitting has already begun/
+
+  # The study's own first line when it completes: "You scan the <x>
+  # instructions with a glance and" then, by skill, "completely understand
+  # all facets of the design.", "comprehend all but several minor details in
+  # the text." or "confidently discern most of the design's minutiae." (the
+  # only three endings in about 940,000 studies, Novembers 2023-2026). A
+  # bare Roundtime is not enough: in a backlog a late Roundtime from an
+  # earlier command can arrive while the study waits.
+  STUDY_DONE = /^You scan the .+ instructions with a glance and /
+
+  # A knit started while the needles hold work: "You are already knitting
+  # an unfinished knitted wool outfit on the yarn.  You must finish this
+  # before starting another project." (Fidon, 2026-11-12 06:44:20). The
+  # match runs to "on the", so it names the work and not the yarn.
+  ALREADY_KNITTING = /^You are already knitting [^.]*? on the/
+  # "[These instructions have only 5 uses remaining.  Study them again to
+  # proceed.]" before the study that uses one. No double quote may come
+  # before it, so a player saying it doesn't count.
+  STUDY_AGAIN = /^[^"]*Study them again/
+  # "You must be holding the instructions to study them." (Byd, 2026-11-12
+  # 01:03:32); lich-5 DRCC.study_instructions also expects "But you're not
+  # holding".
+  STUDY_NOT_HOLDING = /^(?:But you're not holding|You must be holding the instructions)/
+  STUDY_NOT_FOUND = /^What were you referring to/
+  # Studies sent per item: the game asks for a second once.
+  MAX_STUDIES = 3
+  # Seconds to wait for a study's reply. Long, like ANALYZE_TIMEOUT: a lag
+  # only delays the reply, and every resend would be done once it clears.
+  STUDY_TIMEOUT = 90
+
+  # Seconds wait_for_backlog waits for the game to answer before a run
+  # starts. The 2026-11-12 outage held replies for about 3.5 minutes (about
+  # 01:00 to 01:03:31 NZDT); a silence much longer usually ends in a
+  # disconnect (Nelis dropped after about 2 minutes), and the run has sent
+  # only the one GLANCE meanwhile.
+  BACKLOG_TIMEOUT = 300
+
+  # The thread the needles take, as the stock room sells it ("100 yards of
+  # cotton thread", order 6). Spun spools are thread too ("some heavy silk
+  # thread") and spin keeps them in the crafting container, so the thread
+  # is always named by its material, never by the bare noun.
+  SEWING_THREAD = 'cotton thread'
+
+  def initialize
+    @settings = get_settings
+    @hometown = @settings.force_crafting_town || @settings.hometown
+    @worn_trashcan = @settings.worn_trashcan
+    @worn_trashcan_verb = @settings.worn_trashcan_verb
+    @bag = @settings.crafting_container
+    @bag_items = @settings.crafting_items_in_container
+    @belt = @settings.outfitting_belt
+    @stamp = @settings.mark_crafted_goods
+
+    arg_definitions = [
+      [
+        { name: 'finish', options: %w[hold log stow trash], description: 'What to do with the finished item.' },
+        { name: 'type', options: %w[knitting sewing leather], description: 'What tailoring type is this item.' },
+        { name: 'chapter', regex: /\d+/i, variable: true, description: 'Chapter containing the item.' },
+        { name: 'recipe_name', display: 'recipe name', regex: /^[A-z\s\-']+$/i, variable: true, description: 'Name of the recipe, wrap in double quotes if this is multiple words.' },
+        { name: 'material', regex: /\w+/i, variable: true, description: 'Type of material to use.' },
+        { name: 'noun', regex: /\w+/i, variable: true, description: 'Noun of item being crafted' },
+        { name: 'skip', regex: /skip/i, optional: true, description: 'Optional setting to skip restocking consumables if low (wax/pins/thread)' }
+      ],
+      [
+        { name: 'finish', options: %w[hold stow], description: 'What to do with the finished item.' },
+        { name: 'instructions', regex: /instructions/i, description: 'Instructions if using instructions' },
+        { name: 'material', regex: /\w+/i, variable: true, description: 'Type of material to use.' },
+        { name: 'noun', regex: /\w+/i, variable: true, description: 'Noun of item being crafted' },
+        { name: 'knit', regex: /^knit/i, optional: true, description: 'tells sew to do knitting routine' },
+        { name: 'skip', regex: /skip/i, optional: true, description: 'Optional setting to skip restocking consumables if low (glue/stain)' }
+      ],
+      [
+        { name: 'recipe_name', display: 'enhancement', options: %w[seal reinforce lighten], description: 'Enhancements to crafted armor/shields' },
+        { name: 'noun', regex: /\w+/i, variable: true, description: 'Noun of item being enhanced.' }
+      ],
+      [
+        { name: 'resume', regex: /resume/i },
+        { name: 'noun', regex: /\w+/i, variable: true, description: 'Noun of item to resume.' }
+      ]
+    ]
+
+    args = parse_args(arg_definitions)
+
+    @finish = args.finish || 'hold'
+    args.recipe_name.sub!('lighten', 'tailored armor lightening')
+    args.recipe_name.sub!('seal', 'tailored armor sealing')
+    args.recipe_name.sub!('reinforce', 'tailored armor reinforcing')
+    @recipe_name = args.recipe_name
+    @cube = @settings.cube_armor_piece
+    @noun = args.noun
+    @knit = args.knit
+    @mat_type = args.material
+    @chapter = args.chapter.nil? ? 1 : args.chapter.to_i
+    @info = get_data('crafting')['tailoring'][@hometown]
+    @instructions = args.instructions
+    @cloth = CLOTH
+    @pin_pokes = 0
+
+    wait_for_backlog
+    DRC.wait_for_script_to_complete('buff', ['sew'])
+
+    Flags.add('sew-assembly',
+              /#{NO_QUOTE}ready to be #{NO_QUOTE_RUN} with some (small|large) cloth (padding)/i,
+              /#{NO_QUOTE}another finished (\S+) shield (handle)/i,
+              /#{NO_QUOTE}another finished wooden (hilt|haft)/i,
+              /#{NO_QUOTE}another finished (long|short|small|large) leather (cord|backing)/i,
+              /#{NO_QUOTE}another finished (small|large) cloth (padding)/i,
+              /#{NO_QUOTE}another finished (long|short) wooden (pole)/i)
+    Flags.add('sew-done',
+              /#{NO_QUOTE}The #{NO_QUOTE_RUN} shows improved/i,
+              /#{LINE_START}Applying the final touches/i,
+              /#{NO_QUOTE}The #{NO_QUOTE_RUN} shows a slightly reduced weight/i,
+              /#{LINE_START}You realize that cannot be repaired, and stop/)
+    Flags.add('sew-rental-warning', RENTAL_WARNING)
+
+    if args.resume
+      Lich::Messaging.msg('plain', "Resuming work on #{@noun} (finish mode: #{@finish}).")
+      if knitting?
+        @home_command = 'knit my needles'
+      else
+        check_hand(@noun) unless DRCI.in_left_hand?(@noun)
+        @home_command = "analyze my #{@noun}"
+      end
+      work(analyze_command)
+    end
+    # Before the consumables check: its get needs a free hand too.
+    clear_hands
+    if @recipe_name.include?('seal')
+      DRCC.check_consumables('wax', @info['tool-room'], 10, @bag, @bag_items, @belt) unless args.skip
+    elsif @chapter != 5
+      DRCC.check_consumables('pins', @info['tool-room'], 5, @bag, @bag_items, @belt) unless args.skip
+      DRCC.check_consumables(SEWING_THREAD, @info['stock-room'], 6, @bag, @bag_items, @belt) unless args.skip
+    end
+
+    check_rental_status
+    start_item
+  end
+
+  # Waits, before sew sends anything else, until the game has answered
+  # every command sent before this run: one GLANCE, and its reply. The game
+  # runs commands in the order they arrive, so once a GLANCE is answered
+  # nothing sent before it is still queued, and the hands GameObj shows are
+  # the real ones. Any GLANCE reply counts, so one to another script's
+  # GLANCE sent just before (taskmaster glances at the hands before it
+  # starts sew) can answer it; that still means everything sent before that
+  # GLANCE is done, and sew has sent nothing else meanwhile.
+  #
+  # On 2026-11-12 the game went quiet from about 01:00 to 01:03:31 NZDT.
+  # A sew that gave up in it (Byd) left its put-backs queued; taskmaster
+  # started the next sew ten seconds later, which saw the yarn and the
+  # instructions still in hand, took timed-out gets and a timed-out study as
+  # done, and had its untie answered by the first run's. The queued
+  # commands all ran at 01:03:31 and left the hands in a state neither run
+  # expected.
+  #
+  # When the game says nothing for BACKLOG_TIMEOUT seconds, the run stops
+  # without sending more; whoever started it starts it again.
+  #
+  # @return [void]
+  # @raise [SystemExit] when the GLANCE gets no reply
+  def wait_for_backlog
+    return unless DRC.bput('glance', { 'timeout' => BACKLOG_TIMEOUT }, /^You glance/).empty?
+
+    Lich::Messaging.msg('bold', "sew: The game has not answered for #{BACKLOG_TIMEOUT} seconds. Stopping before sending anything else.")
+    exit
+  end
+
+  # Readies a new item (prep) and works it. A completion line still on its
+  # way from an earlier run sets sew-done while this run starts: on
+  # 2026-11-06 a 100-second lag stopped a sew mid-netting, taskmaster started
+  # another, and the stopped run's backlogged commands then finished the old
+  # netting ("Applying the final touches") during the new run's setup. The
+  # new run's first cut then ended in finish, which stowed a netting cut
+  # once as done; the unfinished netting rode in the bag for days, and
+  # Zasele turned it down at each hand-in. So the flag is cleared once prep
+  # is done, right before the first crafting command.
+  def start_item
+    command = prep
+    Flags.reset('sew-done')
+    work(command)
+  end
+
+  def check_hand(item)
+    if DRCI.in_right_hand?(item)
+      DRC.bput('swap', 'You move', 'You have nothing')
+    else
+      Lich::Messaging.msg('bold', "Please hold the item or material you wish to work on. Expected '#{item}' in right hand.")
+      magic_cleanup
+      exit
+    end
+  end
+
+  def list_at_feet
+    atfeet = Lich::Util.issue_command('inv atfeet', /All of your items lying at your feet/, /Use INVENTORY HELP for more options/, usexml: false)
+    Lich::Messaging.msg('plain', "Items at feet: #{atfeet.join(', ')}") if atfeet&.any?
+  end
+
+  # A new item starts with empty hands. Anything still held, such as the
+  # item a previous run finished with 'hold', blocks every later get.
+  # Enhancements work on the held item, so that one stays. DRC.right_hand
+  # and DRC.left_hand shorten names of three or more words to the first and
+  # last word ("quilted cloth shirt" becomes "quilted shirt"), so the keep
+  # matches the noun's last word, the one the shortening leaves in place.
+  def clear_hands
+    keep = @noun.tr('.', ' ').split.last if @recipe_name.include?('tailored armor')
+    [DRC.right_hand, DRC.left_hand].each do |item|
+      next if item.nil? || (keep && item.include?(keep))
+
+      DRCC.stow_crafting_item(item, @bag, @belt)
+    end
+  end
+
+  # The material comes first: each study of the instructions uses one of
+  # their uses, so a missing material, or one too small for the item
+  # (ensure_enough_material), must stop the run before the study.
+  def prep
+    DRCA.crafting_magic_routine(@settings)
+    if @knit || @chapter == 5 # knitting
+      # Instructions runs (taskmaster passes "wool") get the run's yarn by
+      # its material ("wool yarn"), so another yarn the player carries
+      # (silk) is never taken. Book runs keep bare "yarn" as before:
+      # craft.lic passes the material "yarn" itself, and "yarn yarn" would
+      # match nothing.
+      yarn = @instructions && @mat_type && !@mat_type.casecmp?('yarn') ? "#{@mat_type} yarn" : 'yarn'
+      hold_material(yarn, 'yarn')
+      read_recipe(yarn)
+      swap_tool('knitting needles')
+      @home_tool = 'knitting needles'
+      @home_command = 'knit my needles'
+      'knit my yarn with my knitting needles'
+    elsif @recipe_name.include?('tailored armor') # enhancements
+      @stamp = false
+      check_hand(@noun) unless DRCI.in_left_hand?(@noun)
+      read_recipe(nil)
+      if @recipe_name.include?('seal')
+        swap_tool('sealing wax')
+        @home_tool = 'sealing wax'
+        @home_command = "apply my wax to my #{@noun}"
+        "apply my wax to my #{@noun}"
+      else
+        swap_tool('scissors')
+        @home_tool = 'scissors'
+        @home_command = "cut my #{@noun} with my scissors"
+        "cut my #{@noun} with my scissors"
+      end
+    elsif @cloth.include?(@mat_type) # any cloth products
+      hold_material("#{@mat_type} cloth", 'cloth')
+      read_recipe("#{@mat_type} cloth")
+      swap_tool('scissors')
+      @home_tool = 'sewing needles'
+      @home_command = "push my #{@noun} with my needles"
+      @offcut = 'cloth'
+      "cut my #{@mat_type} cloth with my scissors"
+    else # any leather products
+      hold_material("#{@mat_type} leather", 'leather')
+      read_recipe("#{@mat_type} leather")
+      swap_tool('scissors')
+      @home_tool = 'sewing needles'
+      @home_command = "push my #{@noun} with my needles"
+      @offcut = 'leather'
+      "cut my #{@mat_type} leather with my scissors"
+    end
+  end
+
+  # Gets the material into the left hand, or stops the run when the get
+  # fails (missing, or no free hand), before check_hand can blame the hand.
+  def hold_material(name, noun)
+    unless DRCC.get_crafting_item(name, @bag, @bag_items, @belt, true)
+      Lich::Messaging.msg('bold', "sew: Could not get '#{name}'. Stopping before the recipe is studied.")
+      magic_cleanup
+      exit
+    end
+    check_hand(noun) unless DRCI.in_left_hand?(noun)
+    @material_id = GameObj.left_hand.id
+    @material_name = name
+    @material_noun = noun
+  end
+
+  # Reads the recipe once +material+ is in the left hand. +material+ is
+  # nil for an enhancement, whose piece was in hand before the run.
+  def read_recipe(material)
+    if @instructions
+      get_recipe_item("#{@noun} instructions", material)
+      ensure_enough_material(material) if material
+      study_instructions
+    elsif @settings.master_crafting_book
+      DRCC.find_recipe2(@chapter, @recipe_name, @settings.master_crafting_book, 'tailoring')
+    else
+      get_recipe_item('tailoring book', material)
+      Lich::Messaging.msg('bold', 'You will need to upgrade to a journeyman or master book before 176 ranks!') if DRSkill.getrank('Outfitting') == 175
+      DRCC.find_recipe2(@chapter, @recipe_name)
+      DRCC.stow_crafting_item('tailoring book', @bag, @belt)
+    end
+  end
+
+  # Studies the instructions held in the right hand, sending the study again
+  # on "Study them again" (up to MAX_STUDIES in all). Only the study's own
+  # line counts as done (STUDY_DONE); anything else stops the run before a
+  # crafting command goes out with no design in mind: the instructions are
+  # put away, then the material (stop_with_hands_put_away).
+  #
+  # On 2026-11-12 a sew started during a lag sent its study into the
+  # backlog, took the timeout as done, and crafted on; the study's reply,
+  # when it came, was "You must be holding the instructions to study them."
+  # (Byd, 01:02:48 sent, 01:03:32 answered).
+  #
+  # The replies are those lich-5 DRCC.study_instructions waits for (its
+  # STUDY_INSTRUCTIONS_* patterns; a lich-5 change moves its success match
+  # from Roundtime to the same study line). sew keeps its own study because
+  # ensure_enough_material reads the instructions between the GET and the
+  # study, and DRCC.study_instructions gets, studies and puts away in one
+  # call.
+  #
+  # @return [void]
+  # @raise [SystemExit] when the study does not complete
+  def study_instructions
+    reply = ''
+    MAX_STUDIES.times do
+      reply = DRC.bput(by_id('study my instructions'), { 'timeout' => STUDY_TIMEOUT }, STUDY_AGAIN, STUDY_DONE, STUDY_NOT_HOLDING, STUDY_NOT_FOUND)
+      return if reply.match?(STUDY_DONE)
+      break unless reply.match?(STUDY_AGAIN)
+    end
+
+    why = case reply
+          when STUDY_AGAIN then "still told to study them again after #{MAX_STUDIES} studies"
+          when STUDY_NOT_HOLDING then 'the game says they are not in hand'
+          when STUDY_NOT_FOUND then 'the game cannot find them'
+          else "no reply sew knows within #{STUDY_TIMEOUT} seconds"
+          end
+    DRCC.stow_crafting_item("#{@noun} instructions", @bag, @belt)
+    stop_with_hands_put_away("sew: Could not study the #{@noun} instructions: #{why}. Stopping before crafting with no design in mind.")
+  end
+
+  # Gets the instructions or the tailoring book. When the get fails (the
+  # item is missing, or the reply times out with no free hand), puts the
+  # material back and stops before any study, so the run leaves neither the
+  # material in hand nor a study sent with nothing to study.
+  #
+  # A failed put-back names the hand only while the piece is still in the
+  # left hand (material_in_left_hand?): put_away_item? returns false on
+  # every failure reply, including "Perhaps you should be holding that
+  # first.", which means the piece is no longer held.
+  def get_recipe_item(name, material)
+    return if DRCC.get_crafting_item(name, @bag, @bag_items, @belt, true)
+
+    message = "sew: Could not get '#{name}'. Stopping before the recipe is studied."
+    message += " The #{material} is still in your left hand." if material && !put_back_material(material) && material_in_left_hand?(material)
+    Lich::Messaging.msg('bold', message)
+    magic_cleanup
+    exit
+  end
+
+  # Most pieces of material a top-up (ensure_enough_material, or
+  # top_up_material in a book run) looks at for one item, the one in hand
+  # included, so the top-up always ends. Bags hold more scraps of one
+  # material than 5: on 2026-11-25 Jazriel's heavy silk duffel bag held 10
+  # pieces of burlap cloth and 9 of wool yarn (data/inventory.yaml). Six
+  # 15-yard scraps need five added for a 90-yard knitted blanket. 20 is the
+  # count of $ORDINALS, the most pieces workorders counts in the bag.
+  MAX_MATERIAL_PIECES = 20
+
+  # The ingredient line of READ INSTRUCTIONS, for the material's noun:
+  # "(1) finished fabric cloth (10 yards)" (netting), "(1) refined fabric
+  # yarn (12 yards)" (knitted outfit), "(1) refined leather material (5
+  # yards)" (Lilwea and Defileous, Hollow Eve 2026). READ, unlike STUDY,
+  # uses none of the instructions' uses.
+  #
+  # @param noun [String] 'cloth', 'yarn' or 'leather'
+  # @return [Regexp] capturing the yards
+  def self.instruction_yards_line(noun)
+    /^\s*\(\d+\) [^()]*\b#{Regexp.escape(noun)}\b[^()]* \((\d+) yards?\)/
+  end
+
+  # Replies to COUNT of the material: the yards counted; the last two catch
+  # any other answer in full, so it is told apart from no answer at all.
+  MATERIAL_COUNT_YARDS = /^You count out (\d+) yards/
+  MATERIAL_COUNT_REPLIES = [MATERIAL_COUNT_YARDS, /^I could not find/, /^You count.*/, /^That doesn't tell you much.*/].freeze
+
+  # Replies to COMBINE of two pieces held. "You must be holding both" and
+  # "Those items cannot be combined." are refusals (taskmaster, Hollow Eve
+  # 2026-11-04). A combine leaves one stack under a new id: Defileous held
+  # burlap cloth #27484547 (left) and #27484586 (right); after "You combine
+  # the bolts of cloth together." the right hand was empty and the left held
+  # #27484597 (2026-11-11 08:52:14). Yarn and leather pieces combine and
+  # count in yards the same way as cloth.
+  #
+  # A spool of yarn holds at most 400 yards. A COMBINE that would pass that
+  # is refused with SPOOL_FULL, leaving both pieces in hand (workorders,
+  # 2026-11-24: "[workorders]>combine wool yarn with wool yarn" / "The spool
+  # is not large enough to combine both threads.  Perhaps you could break
+  # them apart and combine smaller portions to a maximum of 400 yards of
+  # thread."). Unlisted, it cost a 15 second timeout.
+  SPOOL_FULL = /^The spool is not large enough to combine both threads.*/
+  COMBINE_REPLIES = [/^You combine/, /^You must be holding both.*/, /^Those items cannot be combined.*/, SPOOL_FULL].freeze
+
+  # The tool a crafting command names last: 'knitting needles' in "knit my
+  # yarn with my knitting needles", 'scissors' in "cut my burlap cloth with
+  # my scissors".
+  TOOL_IN_COMMAND = / with my (.+)\z/
+
+  # Makes sure the material in hand is enough for one item before the
+  # instructions are studied, since every study uses one of their uses.
+  # A piece too small used to get as far as the first cut or knit, then
+  # "You need a larger amount of material to continue crafting." stopped
+  # the run with the study spent. Hollow Eve 2026-11-11, Lilwea 08:32:01:
+  # "[sew]>get #25917288" / "You get some burlap cloth from inside your
+  # traveler's pack." (a scrap from an earlier stop), the study, then at
+  # 08:32:12 "You need a larger amount of material to continue crafting."
+  # (Defileous, 2026-11-10 22:14:36-44, the same with a scrap of yarn.)
+  # Each rerun spent another study, until the instructions ran out.
+  #
+  # So READ (no use spent) gives the yards one item needs, and COUNT the
+  # yards in hand. Short, the instructions go back in the bag and the next
+  # piece is got from the bag (never the one held) and combined into it,
+  # up to MAX_MATERIAL_PIECES pieces. Nothing is ever thrown away. When it
+  # stays short (no more in the bag, no new piece in hand, a refused
+  # COMBINE, the cap), every piece of the material held goes back in the
+  # bag by its id and the run stops, saying which, with no study sent. A
+  # READ with no yards line, or a COUNT with no yards, says so and goes
+  # ahead as before.
+  #
+  # @param material [String] e.g. 'burlap cloth', 'wool yarn'
+  # @return [void]
+  # @raise [SystemExit] when not enough material can be had
+  def ensure_enough_material(material)
+    needed = instruction_yards(material)
+    return unless needed
+
+    have = count_material(material)
+    return if have.nil? || have >= needed
+
+    DRCC.stow_crafting_item("#{@noun} instructions", @bag, @belt)
+    combined = 0
+    stop = nil
+    while have && have < needed
+      if combined + 1 >= MAX_MATERIAL_PIECES
+        stop = [:cap]
+        break
+      end
+      stop = add_material_piece(material)
+      break unless MATERIAL_ADDED.include?(stop.first)
+
+      stop = nil
+      combined += 1
+      have = count_material(material)
+    end
+    if have.nil? || have >= needed
+      get_recipe_item("#{@noun} instructions", material)
+      return
+    end
+
+    stop_with_hands_put_away(short_material_message(stop, material, have, needed, combined))
+  end
+
+  # What ensure_enough_material says when it stops short.
+  #
+  # @param stop [Array(Symbol, String)] the reason, and for a refused
+  #   COMBINE its reply
+  # @param material [String]
+  # @param have [Integer] yards in hand
+  # @param needed [Integer] yards one item needs
+  # @param combined [Integer] pieces combined in
+  # @return [String]
+  def short_material_message(stop, material, have, needed, combined)
+    reason, reply = stop
+    tail = 'Stopping before the instructions are studied.'
+    if reason == :combine_refused
+      return "sew: Could not combine the #{material} pieces (#{reply.to_s.empty? ? 'no reply' : reply}); " \
+             "the one in hand is #{have} yards and the #{@noun} needs #{needed}. #{tail}"
+    end
+
+    why = case reason
+          when :cap then "Combined #{combined} more piece#{combined == 1 ? '' : 's'} of #{material} and the #{material} in hand is still only #{have} yards"
+          when :none_in_bag then "The #{material} in hand is #{have} yards and there is no more #{material} in your #{@bag} to add to it"
+          when :no_new_piece then "The #{material} in hand is #{have} yards; getting more from your #{@bag} said it worked, but no new piece of it is in hand"
+          when :no_free_hand then "The #{material} in hand is #{have} yards, and with both hands full no more could be got from your #{@bag}"
+          when :swap_failed then "The #{material} could not be moved to your left hand to work it"
+          else "No piece of #{material} is in hand after combining"
+          end
+    "sew: Not enough #{material} for the #{@noun}, which needs #{needed} yards. #{why}. #{tail}"
+  end
+
+  # The yards of the material one item needs, from READ of the instructions
+  # in hand (instruction_yards_line). nil, after saying so, when the reply
+  # names none; nil without a READ when the material's noun is unknown.
+  #
+  # @param material [String]
+  # @return [Integer, nil]
+  def instruction_yards(material)
+    # hold_material sets the noun with the material; without it there is
+    # no ingredient line to look for.
+    return nil unless @material_noun
+
+    line = Sew.instruction_yards_line(@material_noun)
+    reply = DRC.bput(by_id("read my #{@noun} instructions"), line)
+    yards = reply[line, 1]
+    return yards.to_i if yards
+
+    Lich::Messaging.msg('bold', "sew: The #{@noun} instructions name no yards of #{material}; going ahead without checking how much is in hand.")
+    nil
+  end
+
+  # The yards in the material held, by its id when hold_material saw one.
+  # nil, after saying so, when COUNT gives no yards.
+  #
+  # @param material [String]
+  # @return [Integer, nil]
+  def count_material(material)
+    ref = @material_id ? "##{@material_id}" : "my #{material}"
+    reply = DRC.bput("count #{ref}", *MATERIAL_COUNT_REPLIES)
+    yards = reply[MATERIAL_COUNT_YARDS, 1]
+    return yards.to_i if yards
+
+    Lich::Messaging.msg('bold', "sew: Could not count the #{material} (#{reply.empty? ? 'no reply' : reply}); going ahead without checking it is enough.")
+    nil
+  end
+
+  # Adds a piece of the material from the crafting bag to the short one in
+  # hand. The next piece is got first (from the bag, never a held id). Then
+  # COMBINE, judged by the hands rather than its reply (which a lag can
+  # hold back, as taskmaster's combine_stock does): one held piece of the
+  # material with a new id is the combined stack, which ends in the left
+  # hand, its id in @material_id. Nothing is thrown away: on a refusal both
+  # pieces stay in hand for the stop to put back.
+  #
+  # Except a full spool (SPOOL_FULL): the two together pass 400 yards, so
+  # the larger is worked on its own. When the piece got is the larger (by
+  # COUNT of each), the short one goes back in the bag by its id and the
+  # one got becomes the material, in the left hand. A short piece is under
+  # one item's yards, so a piece that cannot join it is over 300 yards,
+  # enough for any item.
+  #
+  # @param material [String]
+  # @return [Array(Symbol, String)] [:added], [:swapped, reply] (the piece
+  #   got replaced the short one) or the reason it stopped: :no_free_hand,
+  #   :none_in_bag, :no_new_piece (a GET that said it worked, "You are
+  #   already holding that", with no new piece in hand), :combine_refused
+  #   (with COMBINE's reply), :swap_failed, :lost
+  def add_material_piece(material)
+    return [:no_free_hand] if DRC.right_hand && DRC.left_hand
+    return [:none_in_bag] unless DRCC.get_crafting_item(material, @bag, [material], @belt, true)
+
+    piece = material_pieces.find { |obj| obj.id.to_s != @material_id.to_s }
+    return [:no_new_piece] unless piece
+
+    short = @material_id.to_s
+    added = piece.id.to_s
+    reply = DRC.bput("combine #{@material_noun}", *COMBINE_REPLIES)
+    held = material_pieces
+    return work_larger_piece(short, added, reply) if held.map { |obj| obj.id.to_s }.sort == [short, added].sort
+    return [:lost] if held.empty?
+
+    # The combined stack (a new id), or the one original piece left.
+    keep_material_in_left_hand(held.first.id) ? [:added] : [:swap_failed]
+  end
+
+  # What add_material_piece reports as more material in hand.
+  MATERIAL_ADDED = %i[added swapped].freeze
+
+  # After a refused COMBINE, with both pieces still in hand: on a full
+  # spool, works the piece got (+added+) instead of the short one when it
+  # is the larger, putting the short one back in the bag by its id. Any
+  # other refusal, a COUNT with no yards, or a short piece that is the
+  # larger, stays refused.
+  #
+  # @param short [String] id of the piece being worked
+  # @param added [String] id of the piece got from the bag
+  # @param reply [String] COMBINE's reply
+  # @return [Array(Symbol, String)] [:swapped, reply], [:combine_refused,
+  #   reply] or [:swap_failed]
+  def work_larger_piece(short, added, reply)
+    return [:combine_refused, reply] unless reply.match?(SPOOL_FULL)
+
+    short_yards = piece_yards(short)
+    added_yards = piece_yards(added)
+    return [:combine_refused, reply] unless short_yards && added_yards && added_yards > short_yards
+    return [:combine_refused, reply] unless DRCI.put_away_item?("##{short}", @bag)
+
+    keep_material_in_left_hand(added) ? [:swapped, reply] : [:swap_failed]
+  end
+
+  # The yards COUNT gives for the held piece with this id, or nil.
+  #
+  # @param id [String]
+  # @return [Integer, nil]
+  def piece_yards(id)
+    DRC.bput("count ##{id}", *MATERIAL_COUNT_REPLIES)[MATERIAL_COUNT_YARDS, 1]&.to_i
+  end
+
+  # Answers "You need a larger amount of material to continue crafting."
+  # while the raw material is still in the left hand (the first cut or knit
+  # of a book run, which has no READ of instructions to check the yards
+  # with first): puts the tool in the right hand away in the bag by its id,
+  # adds a piece from the bag (add_material_piece), and gets the tool back
+  # (swap_tool), so #work can send the command again. Several pieces of
+  # material in the bag used to stop the run whenever the one got was too
+  # small for the item; a full spool (SPOOL_FULL) can leave yarn in several
+  # pieces. At most MAX_MATERIAL_PIECES - 1 pieces are added in a run. On a
+  # stop every piece but the one being worked goes back in the bag by its
+  # id and the tool comes back to hand, as before the top-up.
+  #
+  # @param command [String] the crafting command that got the reply
+  # @return [Array(Symbol, String)] a MATERIAL_ADDED result, or the reason
+  #   no more material is in hand: :not_raw (no raw material in the left
+  #   hand: the item is under way), :cap, :tool_stuck (with the tool's
+  #   name), or an add_material_piece stop
+  def top_up_material(command)
+    left = GameObj.left_hand
+    return [:not_raw] unless @material_noun && @material_id && left&.id.to_s == @material_id.to_s && left.noun == @material_noun
+
+    @top_ups = @top_ups.to_i
+    return [:cap] if @top_ups + 1 >= MAX_MATERIAL_PIECES
+
+    tool = command[TOOL_IN_COMMAND, 1]
+    right = GameObj.right_hand
+    return [:tool_stuck, right.name] if tool && right&.id && right.noun != @material_noun && !DRCI.put_away_item?("##{right.id}", @bag)
+
+    stop = add_material_piece(@material_name)
+    if MATERIAL_ADDED.include?(stop.first)
+      @top_ups += 1
+    else
+      material_pieces.each { |obj| DRCI.put_away_item?("##{obj.id}", @bag) unless obj.id.to_s == @material_id.to_s }
+    end
+    swap_tool(tool) if tool
+    stop
+  end
+
+  # What #work says when it stops on "You need a larger amount of material"
+  # with no more added (top_up_material's reason).
+  #
+  # @param stop [Array(Symbol, String)]
+  # @return [String]
+  def not_enough_material_message(stop)
+    reason, detail = stop
+    why = case reason
+          when :not_raw then nil
+          when :cap then "Already added #{MAX_MATERIAL_PIECES - 1} more pieces of #{@material_name}"
+          when :tool_stuck then "Could not put the #{detail} away to free a hand for more #{@material_name}"
+          when :none_in_bag then "There is no more #{@material_name} in your #{@bag} to add"
+          when :no_free_hand then "With both hands full no more #{@material_name} could be got from your #{@bag}"
+          when :no_new_piece then "Getting more #{@material_name} from your #{@bag} said it worked, but no new piece of it is in hand"
+          when :combine_refused then "Could not combine more #{@material_name} into it (#{detail.to_s.empty? ? 'no reply' : detail})"
+          when :swap_failed then "The #{@material_name} could not be moved to your left hand to work it"
+          else "No piece of #{@material_name} is in hand after combining"
+          end
+    ["sew: Not enough material to continue crafting #{@noun}.", why && "#{why}.", 'Exiting.'].compact.join(' ')
+  end
+
+  # The pieces of the material held: hand objects with an id and the
+  # material's noun.
+  #
+  # @return [Array<OpenStruct, GameObj>]
+  def material_pieces
+    [GameObj.left_hand, GameObj.right_hand].select { |obj| obj&.id && obj.noun == @material_noun }
+  end
+
+  # Makes the piece with this id the material, in the left hand.
+  #
+  # @param id [String, Integer]
+  # @return [Boolean] true once it is in the left hand
+  def keep_material_in_left_hand(id)
+    DRC.bput('swap', 'You move', 'You have nothing') unless GameObj.left_hand&.id.to_s == id.to_s
+    return false unless GameObj.left_hand&.id.to_s == id.to_s
+
+    @material_id = id
+    true
+  end
+
+  # Stops the run, first putting away what is in hand so a caller's STOW
+  # doesn't send it to the default container (taskmaster's stow after a
+  # stopped sew put scraps of material and the knitting needles in the
+  # pack, Hollow Eve 2026-11-10): the material back in the crafting bag by
+  # its id while it is still raw material in the left hand (a piece already
+  # being worked stays in hand), and the tool in the right hand back on the
+  # belt or in the bag. While knitting the needles stay in hand: the work is
+  # on them, and ";sew resume" picks it up from there.
+  #
+  # @param message [String] said first
+  # @return [void]
+  # @raise [SystemExit] always
+  def stop_with_hands_put_away(message)
+    Lich::Messaging.msg('bold', message)
+    put_away_raw_material
+    right = DRC.right_hand
+    DRCC.stow_crafting_item(right, @bag, @belt) if right && !right.include?(@noun.tr('.', ' ')) && !knitting?
+    magic_cleanup
+    exit
+  end
+
+  # Puts every piece of the material held back in the crafting bag by its
+  # id: raw material, a hand object with an id and the material's noun (a
+  # piece already being worked has the item's noun and stays in hand).
+  # Says so when a put fails.
+  #
+  # @return [void]
+  def put_away_raw_material
+    return unless @material_noun
+
+    material_pieces.each do |obj|
+      next if DRCI.put_away_item?("##{obj.id}", @bag)
+
+      Lich::Messaging.msg('bold', "sew: Could not put the #{@material_name} (##{obj.id}) back in your #{@bag}; it is still in your hand.")
+    end
+  end
+
+  # Puts the held material back in the bag. By id when hold_material saw
+  # one, so the put reaches the piece in hand and a full bag fails at once
+  # instead of after a 15 second timeout. Returns false when the put
+  # failed; the caller checks the hand to see whether the piece is still
+  # held. By name, the stow's result says nothing (it returns true even
+  # after its "stow" fallback fails), so the left hand decides.
+  def put_back_material(material)
+    return DRCI.put_away_item?("##{@material_id}", @bag) if @material_id
+
+    DRCC.stow_crafting_item(material, @bag, @belt)
+    !material_in_left_hand?(material)
+  end
+
+  # Whether the material is still in the left hand: by the id hold_material
+  # saw, or by name when it saw none.
+  def material_in_left_hand?(material)
+    DRCI.in_left_hand?(@material_id ? "##{@material_id}" : material)
+  end
+
+  # Replies to ASSEMBLE when the part goes on.
+  ASSEMBLE_SUCCESS = [
+    'affix it securely in place',
+    'and tighten the pommel to secure it',
+    'carefully mark where it will attach when you continue crafting'
+  ].freeze
+
+  # The game refuses the part in hand: it asked for another one. Saelia,
+  # 2026-11-12, an iron shield handle for a leather shield: "The shield
+  # handle is not required to continue crafting an unfinished ordinary
+  # rat-pelt shield, so you stop assembling them."
+  ASSEMBLE_NOT_REQUIRED = 'is not required to continue crafting'
+
+  # The item being crafted is not held. Saelia, 2026-11-12, after the
+  # unfinished shield had been stowed: "The shield must be in your hands or
+  # on the ground to continue assembly."
+  ASSEMBLE_NOT_HELD = 'must be in your hands or on the ground to continue assembly'
+
+  # Gets each part the game asks for and assembles it. The part is the one
+  # the prompt names, material included ("another finished leather shield
+  # handle" gets "leather handle", so an iron shield handle in the bag is
+  # not taken). The right hand's tool is put away and taken back after;
+  # ASSEMBLE leaves the item in the left hand. A refusal, or no reply, stops
+  # sew with a message instead of asking for the part again. Afterwards the
+  # item must still be in hand (another script can stow it): sew works on it
+  # as "my <noun>", which would reach a worn item of the same noun. Without
+  # the flag it does nothing (#work calls it every pass).
+  #
+  # @return [void]
+  # @raise [SystemExit] when the game refuses the part, gives no reply, or
+  #   the item is no longer in hand
+  def assemble_part
+    return unless Flags['sew-assembly']
+
+    while Flags['sew-assembly']
+      tool = DRC.right_hand
+      DRCC.stow_crafting_item(tool, @bag, @belt) if tool
+      match = Flags['sew-assembly']
+      part = match.to_a[1..-1].join(' ')
+      Flags.reset('sew-assembly')
+      DRCC.get_crafting_item(part, @bag, @bag_items, @belt)
+      reply = DRC.bput(by_id("assemble my #{@noun} with my #{part}"), *ASSEMBLE_SUCCESS, ASSEMBLE_NOT_REQUIRED, ASSEMBLE_NOT_HELD)
+      stop_assembly(part, asked_part(match, part), reply) unless ASSEMBLE_SUCCESS.include?(reply)
+      swap_tool(tool) if tool
+    end
+    return if knitting? || DRCI.in_hands?(@noun)
+
+    stop_with_hands_put_away("sew: The #{@noun} being crafted is not in your hands. Stopping, so that commands on 'my #{@noun}' cannot reach a worn #{@noun}.")
+  end
+
+  # The part as the game's prompt names it ("leather shield handle"), for
+  # messages; +part+ when the prompt has no such words.
+  #
+  # @param match [MatchData, Array] the 'sew-assembly' flag
+  # @param part [String] the part sew gets
+  # @return [String]
+  def asked_part(match, part)
+    match.to_a.first.to_s[/(?:another finished|with some) (.+?)\s*\z/i, 1] || part
+  end
+
+  # Stops with the reason. A refused part goes back in the bag first. With
+  # no reply sew could act on, nothing is put or stowed, as in #work: in a
+  # lag the ASSEMBLE may still be queued, and every command waits behind it.
+  #
+  # @param part [String] the part sew got
+  # @param asked [String] the part the game asked for
+  # @param reply [String] ASSEMBLE's reply, empty when no matcher fit
+  # @return [void]
+  # @raise [SystemExit] always
+  def stop_assembly(part, asked, reply)
+    if reply.empty?
+      Lich::Messaging.msg('bold', "sew: No reply sew could act on to assembling the #{part} with the #{@noun}. Stopping instead of trying again; your hands are left as they are.")
+      magic_cleanup
+      exit
+    end
+
+    DRCI.put_away_item?(part, @bag)
+    if reply == ASSEMBLE_NOT_REQUIRED
+      stop_with_hands_put_away("sew: The game would not take your #{part} for the #{@noun}; it asks for a finished #{asked}. Put one in your #{@bag}, then ;sew resume #{@noun}.")
+    else
+      stop_with_hands_put_away("sew: The #{@noun} is not in your hands, so the #{part} cannot go on. Stopping.")
+    end
+  end
+
+  # Cutting cloth or leather leaves the excess at your feet, and prep sets
+  # @offcut to its noun. Lift it by that noun so it goes back to the
+  # crafting bag: DRCI.lift? sends nothing without one, and 'stow feet'
+  # puts the offcut in the default stow container instead.
+  def lift_or_stow_feet
+    if @offcut && DRCI.lift?(@offcut)
+      right = DRC.right_hand
+      left = DRC.left_hand
+      DRCC.stow_crafting_item(right, @bag, @belt) if right && !right.include?(@noun.tr('.', ' '))
+      DRCC.stow_crafting_item(left, @bag, @belt) if left && !left.include?(@noun.tr('.', ' '))
+    else
+      DRC.bput('stow feet', 'You put', 'Stow what')
+    end
+  end
+
+  # ANALYZE of the piece being worked: the knitting needles while knitting,
+  # else the item. Its reply names the next step in words #work already
+  # matches: "The fabric appears ready for more sewing by pushing it with a
+  # needle and thread." (Catheroine, 2026-11-02), "The fabric is in need of
+  # pinning to help arrange the material for further sewing." (Mahtra,
+  # 2026-11-04), and it ends with a Roundtime.
+  def analyze_command
+    knitting? ? 'analyze my knitting needles' : "analyze my #{@noun}"
+  end
+
+  # Whether the run is knitting: prep set the knitting needles as the home
+  # tool, or (on a resume, before any prep) a hand holds knitting needles,
+  # by their whole name. DRCI.in_hands? reads the shortened hand names, where
+  # crafted "smooth knitting needles" (data/base-recipes.yaml) become
+  # "smooth needles" and no longer match.
+  def knitting?
+    return true if @home_tool == 'knitting needles'
+
+    [GameObj.right_hand, GameObj.left_hand].any? { |obj| obj&.name&.include?('knitting needles') }
+  end
+
+  # Replies to a command that names something the game can't find.
+  NOT_FOUND_REPLIES = ['What were you referring', 'I could not find what you were'].freeze
+
+  # Works the item, one command at a time, until a reply ends the run. A
+  # crafting command that gets no reply #work knows is not sent again: it
+  # may only be held up by a lag, and every resend would be done once the
+  # lag clears (on 2026-11-06 three pushes sent into a 100-second lag
+  # finished a netting after sew had given up on it). Instead the run
+  # finishes if the item was finished meanwhile (sew-done), or else sends
+  # ANALYZE, as a resume does, and waits up to ANALYZE_TIMEOUT for it to say
+  # what the item needs next. After MAX_UNMATCHED misses it gives up.
+  #
+  # A reply it knows can loop too, when it changes nothing: the same reply
+  # to the same command NO_ROUNDTIME_REPEATS times in a row, or any
+  # NO_ROUNDTIME_STREAK replies in a row, with no roundtime, stops the run
+  # with the hands put away (ENGAGED, which has its own recovery, aside).
+  def work(command)
+    DRC.bput("touch #{cube_ref}", /^Warm vapor swirls around your head in a misty halo/, /^A thin cloud of vapor manifests with no particular effect./, /^Touch what/, /^You reach out and touch/) if @cube
+    unmatched = 0
+    stalled = nil
+    repeats = 0
+    streak = 0
+    last_reply = nil
+    free_hand_replies = 0
+    loop do
+      DRCA.crafting_magic_routine(@settings)
+      renew_rental if Flags['sew-rental-warning']
+      assemble_part
+      roundtime_before = XMLData.roundtime_end
+      result = DRC.bput(by_id(command),
+                        *(stalled ? [{ 'timeout' => ANALYZE_TIMEOUT }] : []),
+                        'a slip knot in your yarn',
+                        'A sufficient quantity of wax exists',
+                        'A buildup of wax on .* must now be rubbed',
+                        'and could use some pins to',
+                        'cutting with some scissors',
+                        'deep crease develops along',
+                        'Deep creases and wrinkles in the fabric',
+                        'dimensions appear to have shifted and could benefit from some remeasuring',
+                        'dimensions changed while working on it',
+                        'Do you really want to discard',
+                        'I could not find what you were',
+                        'Ingredients can be added',
+                        'is in need of pinning to help arrange the material for further sewing',
+                        'need to be turned',
+                        'needs holes punched',
+                        'New seams must now be sewn to properly fit the lightened material together',
+                        'Next the needles must be pushed',
+                        'Nothing obstructs the fabric from continued sewing',
+                        'now needs some sealing wax applied',
+                        'Now the needles must be turned',
+                        'pushing it with a needle and thread',
+                        'ready to be pushed',
+                        'requires some holes punched',
+                        'scissor cuts',
+                        'Sealing wax now encases the material',
+                        'Some purl stitching is',
+                        'Some ribbing should be added',
+                        'The garment is nearly complete and now must be cast off',
+                        'The needles need to have thread put on them before they can be used for sewing',
+                        'What were you referring',
+                        'With the measuring complete',
+                        'wrinkles from all the handling and could use',
+                        ALREADY_KNITTING,
+                        'You carefully thread some cotton thread',
+                        'is already threaded with',
+                        'You must assemble',
+                        'You need another',
+                        'You untie and discard',
+                        /^The .* needles must be cast to finish binding the knit yarn\.$/,
+                        /You need a larger amount of material to continue crafting/,
+                        /^Roundtime/,
+                        /^You need a free hand to do that/,
+                        /^You realize that cannot be repaired, and stop/,
+                        /^You must be holding the .* to do that/,
+                        ENGAGED,
+                        NO_DESIGN,
+                        NOTHING_ON_NEEDLES)
+      # An ANALYZE that finds nothing to analyze (no item yet, or the wrong
+      # one named) says nothing about the item: it counts as a miss, not as
+      # the missing tool the not-found branch below fetches, which would send
+      # the same ANALYZE again with the count started over.
+      result = '' if command.start_with?('analyze ') && NOT_FOUND_REPLIES.include?(result)
+      # bput returns an empty string when no matcher fits.
+      if result.empty?
+        unmatched += 1
+        stalled ||= command
+        waitrt?
+        finish if Flags['sew-done']
+        if unmatched >= MAX_UNMATCHED
+          # No put or stow here: in a lag every command waits behind the
+          # ones already sent, so the hands are left as they are.
+          Lich::Messaging.msg('bold', "sew: No reply sew could act on to '#{stalled}', or to ANALYZE after it, in #{MAX_UNMATCHED} tries. Cannot continue crafting.")
+          magic_cleanup
+          exit
+        end
+        command = analyze_command
+        next
+      end
+      unmatched = 0 unless stalled
+      stalled = nil
+      unless result.match?(ENGAGED)
+        roundtime = checkrt.positive? || XMLData.roundtime_end != roundtime_before
+        repeats = if roundtime
+                    0
+                  elsif last_reply == [command, result]
+                    repeats + 1
+                  else
+                    1
+                  end
+        streak = roundtime ? 0 : streak + 1
+        last_reply = [command, result]
+        stop_going_nowhere("sew: '#{command}' got the same reply #{repeats} times in a row with no roundtime (#{result}). Cannot continue crafting #{@noun}.") if repeats >= NO_ROUNDTIME_REPEATS
+        stop_going_nowhere("sew: #{streak} replies in a row with no roundtime, the last to '#{command}' (#{result}). Cannot continue crafting #{@noun}.") if streak >= NO_ROUNDTIME_STREAK
+      end
+      free_hand_replies = result.match?(/^You need a free hand to do that/) ? free_hand_replies + 1 : 0
+
+      case result
+      when /You need a larger amount of material to continue crafting/
+        stop = top_up_material(command)
+        stop_with_hands_put_away(not_enough_material_message(stop)) unless MATERIAL_ADDED.include?(stop.first)
+        # More material in hand changes what the same command gets back.
+        last_reply = nil
+        repeats = 0
+        streak = 0
+      when /^You must be holding the .* to do that/
+        stop_with_hands_put_away("sew: Required tool not in hand. Cannot continue crafting #{@noun}.")
+      when NO_DESIGN
+        finish if Flags['sew-done']
+        stop_with_hands_put_away("sew: The game says no design is in mind for #{@noun}: the study did not take, or it has faded. Cannot continue crafting.")
+      when NOTHING_ON_NEEDLES
+        finish if Flags['sew-done']
+        stop_with_hands_put_away("sew: There is no knitting on the needles to go on with. Cannot continue crafting #{@noun}.")
+      when 'dimensions appear to have shifted and could benefit from some remeasuring', 'dimensions changed while working on it'
+        swap_tool('yardstick')
+        @home_tool = 'sewing needles'
+        @home_command = "push my #{@noun} with my sewing needles"
+        command = "measure my #{@noun} with my yardstick"
+      when 'With the measuring complete', 'cutting with some scissors', 'scissor cuts'
+        swap_tool('scissors')
+        command = "cut my #{@noun} with my scissors"
+      when 'and could use some pins to', 'is in need of pinning to help arrange the material for further sewing'
+        @pin_pokes += 1
+        swap_tool('pins', true)
+        command = "poke my #{@noun} with my pins"
+      when 'deep crease develops along', 'wrinkles from all the handling and could use', 'Deep creases and wrinkles in the fabric'
+        swap_tool('slickstone')
+        command = "scrape my #{@noun} with my slickstone"
+      when 'The needles need to have thread put on them before they can be used for sewing'
+        # Take the id while the needles are still in hand. Once they are tied
+        # or stowed, "my sewing needles" can pick a spare pair instead.
+        needles_id = GameObj.right_hand&.id
+        stop_with_hands_put_away('sew: Could not identify the sewing needles to thread. Cannot continue crafting.') unless needles_id
+        swap_tool(SEWING_THREAD, true)
+        command = "put my thread on ##{needles_id}"
+      when 'You carefully thread some cotton thread', 'is already threaded with'
+        swap_tool('sewing needles')
+        command = "push my #{@noun} with my sewing needles"
+      when 'What were you referring', 'I could not find what you were'
+        list_at_feet
+        lift_or_stow_feet
+        if command.include?('wax')
+          DRCC.check_consumables('wax', @info['tool-room'], 10, @bag, @bag_items, @belt)
+          swap_tool('wax')
+        elsif command.include?('pins')
+          DRCC.check_consumables('pins', @info['tool-room'], 5, @bag, @bag_items, @belt)
+          swap_tool('pins')
+        elsif command.include?('thread')
+          DRCC.check_consumables(SEWING_THREAD, @info['stock-room'], 6, @bag, @bag_items, @belt)
+          swap_tool(SEWING_THREAD)
+        end
+      when 'needs holes punched', 'requires some holes punched'
+        @home_tool = 'sewing needles'
+        @home_command = "push my #{@noun} with my sewing needles"
+        swap_tool('awl')
+        command = "poke my #{@noun} with my awl"
+      when 'New seams must now be sewn to properly fit the lightened material together'
+        @stamp = false
+        @home_tool = 'scissors'
+        @home_command = "cut my #{@noun} with my scissors"
+        swap_tool('sewing needles')
+        command = "push my #{@noun} with my sewing needles"
+      when 'A sufficient quantity of wax exists', 'Sealing wax now encases the material', 'A buildup of wax on .* must now be rubbed'
+        @stamp = false
+        @home_tool = 'sealing wax'
+        @home_command = "apply my wax to my #{@noun}"
+        swap_tool('slickstone')
+        command = "scrape my #{@noun} with my slickstone"
+      when 'now needs some sealing wax applied'
+        @home_tool = 'sealing wax'
+        @home_command = "apply my wax to my #{@noun}"
+        swap_tool('sealing wax', true)
+        command = "apply my wax to my #{@noun}"
+      when 'Nothing obstructs the fabric from continued sewing', 'pushing it with a needle and thread'
+        @home_tool = 'sewing needles'
+        @home_command = "push my #{@noun} with my sewing needles"
+        swap_tool('sewing needles')
+        command = "push my #{@noun} with my sewing needles"
+      when 'Ingredients can be added', 'You must assemble', 'You need another'
+        assemble_part
+      when 'a slip knot in your yarn'
+        DRCC.stow_crafting_item('yarn', @bag, @belt)
+        command = 'knit my needles'
+      when 'Now the needles must be turned', 'Some ribbing should be added', 'need to be turned'
+        command = 'turn my needles'
+      when 'Next the needles must be pushed', 'ready to be pushed', 'Some purl stitching is'
+        command = 'push my needles'
+      when 'The garment is nearly complete and now must be cast off', /^The .* needles must be cast to finish binding the knit yarn\.$/
+        command = 'cast my needles'
+      when ALREADY_KNITTING
+        command = keep_or_discard_knitting(result)
+      when 'Do you really want to discard'
+        command = 'pull my needles'
+      when 'You untie and discard'
+        command = 'knit my yarn with my knitting needles'
+      when /^Roundtime/, /^You realize that cannot be repaired, and stop/
+        waitrt?
+        finish if Flags['sew-done']
+        swap_tool(@home_tool) unless @home_tool.nil?
+        command = @home_command.nil? ? command : @home_command
+      when /^You need a free hand to do that/
+        # Not a step done: the same command goes again once a hand is free.
+        finish if Flags['sew-done']
+        free_a_hand(command, free_hand_replies)
+      when ENGAGED
+        DRC.retreat
+        pause 10
+      end
+    end
+  end
+
+  # Stops a run whose replies are going nowhere (#work's no-roundtime
+  # guards), unless the item was finished meanwhile: a completion that
+  # arrived late still gets its finish.
+  #
+  # @param message [String]
+  # @return [void]
+  # @raise [SystemExit] always (finish exits too)
+  def stop_going_nowhere(message)
+    finish if Flags['sew-done']
+    stop_with_hands_put_away(message)
+  end
+
+  # What to send after "You are already knitting ...": a new knit can't
+  # start while the needles hold work. When the work is this run's own item
+  # (its noun, and its material when the run names one other than bare
+  # yarn), the yarn is put away and the run goes on with it: ANALYZE says
+  # where it stands, as a resume does. Anything else is pulled off and
+  # discarded, as before.
+  #
+  # taskmaster never resumes knitting (the work doesn't show in the hand),
+  # so after a crash in the middle of an outfit the next sew got here and
+  # threw the outfit away. Fidon, 2026-11-12 06:44:20: "You are already
+  # knitting an unfinished knitted wool outfit on the yarn.  You must finish
+  # this before starting another project.", then two pulls discarded an
+  # outfit ready to be cast off.
+  #
+  # @param reply [String] the matched text, "You are already knitting an
+  #   unfinished knitted wool outfit on the"
+  # @return [String] the next command
+  def keep_or_discard_knitting(reply)
+    return 'pull my needles' unless own_knitting?(reply)
+
+    Lich::Messaging.msg('plain', "sew: The needles already hold an unfinished #{@noun}; going on with it.")
+    put_away_raw_material
+    analyze_command
+  end
+
+  # Whether +reply+ names this run's item: its noun (the last part of a
+  # dotted one, as clear_hands takes it), its material when the run names
+  # one other than bare yarn (craft.lic passes "yarn", which the reply never
+  # names), and, when the run names a recipe (book and work-order runs),
+  # every word of the recipe's name. The noun alone can't tell "a knitted
+  # hat" from "a lacework hat" (both chapter 5, noun hat); the unfinished
+  # work keeps the recipe's words ("an unfinished knitted wool outfit" for
+  # "a knitted outfit", Fidon 2026-11-12 06:44:20). Taskmaster's
+  # instructions runs name no recipe.
+  #
+  # @param reply [String]
+  # @return [Boolean]
+  def own_knitting?(reply)
+    text = reply.downcase
+    word = ->(w) { text.match?(/\b#{Regexp.escape(w.downcase)}\b/) }
+    return false unless word.call(@noun.split('.').last)
+    return false unless recipe_words.all?(&word)
+    return true if @mat_type.nil? || @mat_type.casecmp?('yarn')
+
+    word.call(@mat_type)
+  end
+
+  # The words of the run's recipe name, without a leading article; none
+  # when the run names no recipe.
+  #
+  # @return [Array<String>]
+  def recipe_words
+    @recipe_name.to_s.downcase.sub(/\A(?:a|an|some)\s+/, '').scan(/[a-z'-]+/)
+  end
+
+  # Frees a hand for +command+ after "You need a free hand to do that.", so
+  # #work can send it again: puts away, by id, whatever is held that the
+  # command does not name. On 2026-11-12 a lag left Byd's wool yarn in the
+  # left hand beside the knitting needles; 'knit my needles' needs that
+  # hand, and sew, which took the reply as a Roundtime and sent the command
+  # again, did so about 165 times a minute for five hours. Stops the run
+  # when nothing held is spare, or when the command was refused a free hand
+  # once already.
+  #
+  # @param command [String] the command that got the reply
+  # @param replies [Integer] free-hand replies in a row, this one included
+  # @return [void]
+  # @raise [SystemExit] when no hand can be freed
+  def free_a_hand(command, replies)
+    stop_with_hands_put_away("sew: Still no free hand for '#{command}' after putting away what was held. Cannot continue crafting #{@noun}.") if replies > 1
+
+    spare = spare_held_objects(command)
+    stop_with_hands_put_away("sew: No free hand for '#{command}', and everything held is needed. Cannot continue crafting #{@noun}.") if spare.empty?
+
+    spare.each do |obj|
+      next if DRCI.put_away_item?("##{obj.id}", @bag)
+
+      stop_with_hands_put_away("sew: Could not put the #{obj.name} (##{obj.id}) in your #{@bag} to free a hand. Cannot continue crafting #{@noun}.")
+    end
+  end
+
+  # What is held that +command+ does not name: a hand object with an id
+  # whose noun is not a word of the command and whose id the command does
+  # not give, other than the item being worked. 'knit my needles' names the
+  # needles, not the yarn; 'cut my duffel.bag with my scissors' names the
+  # bag (its noun is the last part of 'duffel.bag') and the scissors; 'put
+  # my thread on #63049908' names the needles by id, and the piece being
+  # sewn is never spare.
+  #
+  # A spare tool goes to the crafting bag by id, not back on the belt;
+  # get_crafting_item finds it there when it is wanted again.
+  #
+  # @param command [String]
+  # @return [Array<GameObj>] zero, one or two hand objects
+  def spare_held_objects(command)
+    words = command.downcase.scan(/[a-z']+/)
+    item = @noun.to_s.split('.').last.to_s.downcase
+    [GameObj.right_hand, GameObj.left_hand].select do |obj|
+      next false unless obj&.id && obj.noun
+
+      noun = obj.noun.downcase
+      !words.include?(noun) && !command.include?("##{obj.id}") && noun != item
+    end
+  end
+
+  # A "my <words>" reference in a sew command: the words run to the next
+  # " with ", " to ", " on " or " in ", or to the end of the command.
+  MY_REFERENCE = /\bmy ([a-z][a-z.' -]*?)(?= (?:with|to|on|in) |\z)/i
+
+  # +command+ with each "my <words>" that names something held changed to
+  # that item's id. The game reads "my" as a word that can match a name:
+  # with Myya in the room, "[sew]>push my needles" got "Myya is not here!"
+  # (2026-11-30) and the knitting stalled. An id reaches only the item.
+  #
+  # The words are those sew writes ("needles", "sewing needles",
+  # "rucksack", "duffel.bag"), always as DR's reference form, adjectives
+  # then the noun, so the held item matches when its GameObj noun is that
+  # noun and each adjective starts a word of its name, as the game's own
+  # parser takes them. A reference that matches no held item, or both, is
+  # left as written; tools on the belt and items in the bag still go by
+  # name.
+  #
+  # @param command [String] e.g. "push my rucksack with my sewing needles"
+  # @return [String] e.g. "push #61234567 with #24321517"
+  def by_id(command)
+    held = [GameObj.right_hand, GameObj.left_hand].select { |obj| obj&.id && obj.noun }
+    return command if held.empty?
+
+    command.gsub(MY_REFERENCE) do |reference|
+      matches = held.select { |obj| reference_matches?(Regexp.last_match(1), obj) }
+      matches.size == 1 ? "##{matches.first.id}" : reference
+    end
+  end
+
+  # The cube as TOUCH names it: the "#<id>" of the one worn item the
+  # cube_armor_piece setting names, by by_id's rule (reference_matches?),
+  # so "pugilist armguard" is the worn "pugilist's armguard of layered
+  # black steel plates". TOUCH takes a player too, so "touch my <cube>" can
+  # reach one whose name starts with "My" (see by_id). With no worn list
+  # yet, no match or two, it is "my <setting>" as before.
+  #
+  # @return [String] e.g. "#110632789", or "my pugilist armguard"
+  def cube_ref
+    matches = Array(GameObj.inv).select { |obj| obj&.id && obj.noun && reference_matches?(@cube, obj) }
+    matches.size == 1 ? "##{matches.first.id}" : "my #{@cube}"
+  end
+
+  # Whether the reference words name +obj+: its noun is the reference's
+  # noun, and each adjective starts a word of its name.
+  #
+  # @param words [String] e.g. "sewing needles", "duffel.bag"
+  # @param obj [GameObj, OpenStruct] a hand object
+  # @return [Boolean]
+  def reference_matches?(words, obj)
+    *adjectives, noun = words.downcase.split(/[ .]+/)
+    return false unless noun && obj.noun.to_s.casecmp?(noun)
+
+    name_words = obj.name.to_s.downcase.scan(/[a-z'-]+/)
+    adjectives.all? { |adjective| name_words.any? { |word| word.start_with?(adjective) } }
+  end
+
+  def swap_tool(next_tool, skip = false)
+    return if next_tool.nil? || DRC.right_hand&.include?(next_tool)
+
+    DRCC.stow_crafting_item(DRC.right_hand, @bag, @belt)
+    DRCC.get_crafting_item(next_tool, @bag, @bag_items, @belt, skip)
+
+    return if DRCI.in_hands?(next_tool)
+
+    stop_with_hands_put_away("sew: Failed to get '#{next_tool}'. Cannot continue crafting.")
+  end
+
+  def finish
+    if @stamp
+      swap_tool('stamp', true)
+      DRC.bput(by_id("mark my #{@noun} with my stamp"), 'Roundtime')
+      DRCC.stow_crafting_item('stamp', @bag, @belt)
+    end
+
+    right = DRC.right_hand
+    left = DRC.left_hand
+    DRCC.stow_crafting_item(right, @bag, @belt) if right && !right.include?(@noun.tr('.', ' '))
+    DRCC.stow_crafting_item(left, @bag, @belt) if left && !left.include?(@noun.tr('.', ' '))
+
+    case @finish
+    when /log/
+      DRCC.logbook_item('outfitting', @noun, @bag)
+    when /stow/
+      DRCC.stow_crafting_item(@noun, @bag, @belt)
+    when /trash/
+      DRCI.dispose_trash(@noun, @worn_trashcan, @worn_trashcan_verb)
+    when /hold/
+      Lich::Messaging.msg('bold', "#{@noun} complete -- holding in hand.")
+    end
+
+    lift_or_stow_feet
+    magic_cleanup
+
+    Lich::Messaging.msg('plain', "sew: Completed #{@recipe_name} (chapter #{@chapter}, #{@noun}) - #{@pin_pokes} pin pokes, finish: #{@finish}")
+    exit
+  end
+
+  def magic_cleanup
+    return if @settings.crafting_training_spells.empty?
+
+    DRC.bput('release spell', 'You let your concentration lapse', "You aren't preparing a spell")
+    DRC.bput('release mana', 'You release all', "You aren't harnessing any mana")
+    DRC.bput('release symb', "But you haven't", 'You release', 'Repeat this command')
+  end
+
+  def check_rental_status
+    result = DRC.bput('read notice',
+                      /It will expire (.+)\./,
+                      'I could not find',
+                      'What were you referring to')
+    return unless result =~ /It will expire (.+)\./
+
+    expire_str = Regexp.last_match(1)
+    expire_str_normalized = expire_str.sub(' ET ', ' -0500 ')
+    expire_time = Time.parse(expire_str_normalized)
+    minutes_remaining = ((expire_time - Time.now) / 60).to_i
+
+    if minutes_remaining < 10
+      Lich::Messaging.msg('bold', "*** RENTAL LOW (#{minutes_remaining} min) -- AUTO-RENEWING ***")
+      renew_rental
+    elsif minutes_remaining < 20
+      Lich::Messaging.msg('bold', "*** Rental has #{minutes_remaining} minutes remaining ***")
+    end
+  rescue ArgumentError
+    Lich::Messaging.msg('bold', "Could not parse rental expiry time: #{expire_str}")
+  end
+
+  def renew_rental
+    Lich::Messaging.msg('bold', '*** RENTAL EXPIRING -- AUTO-RENEWING ***')
+    Flags.reset('sew-rental-warning')
+    case DRC.bput('mark notice',
+                  RENTAL_RENEWED,
+                  "You don't have enough",
+                  'I could not find')
+    when RENTAL_RENEWED
+      Lich::Messaging.msg('bold', '*** RENTAL RENEWED ***')
+    when "You don't have enough"
+      Lich::Messaging.msg('bold', '*** INSUFFICIENT FUNDS TO RENEW RENTAL ***')
+    when 'I could not find'
+      Lich::Messaging.msg('bold', '*** COULD NOT FIND NOTICE -- CHECK LOCATION ***')
+    else
+      Lich::Messaging.msg('bold', '*** RENTAL RENEWAL NOT CONFIRMED -- CHECK THE NOTICE ***')
+    end
+  end
+end
+
+before_dying do
+  Flags.delete('sew-assembly')
+  Flags.delete('sew-done')
+  Flags.delete('sew-rental-warning')
+end
+
+Sew.new

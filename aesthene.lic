@@ -1,0 +1,1016 @@
+=begin
+  Documentation: https://elanthipedia.play.net/Lich_script_repository#aesthene
+
+  Solves the Aesthene's Close time-lock word puzzle: a five-letter word, six
+  guesses, with Wordle-style feedback on every row.
+
+  Usage:
+    ;aesthene full   - walk to the apprentice Timekeeper, ask for access,
+                       attune to the lock you are shown and solve it. It uses
+                       a charge you already have (slips you redeemed earlier,
+                       shown in INFO as "Aesthene's Close, charges remaining")
+                       and redeems one time slip only when you have none.
+    ;aesthene full 5 - do that five times in a row, one lock at a time.
+    ;aesthene full all - keep going until your charges and time slips run out.
+                       A run of several locks stops early at a lock it can't
+                       solve, so no more charges or slips are spent on it.
+                     When a full run ends, the script walks you back to the
+                     room you started it in. It stays put after a lock it
+                     couldn't solve, so you can finish that lock by hand.
+    ;aesthene solve  - attune to (or resume) the time lock in your room and
+                       solve it. Use this when you already have a redeemed pass.
+    ;aesthene check  - read the lock in your room and list the answers that are
+                       still possible. Whispers nothing.
+
+  When a lock's answer is missing from the built-in list, the script says so
+  and asks you to post it in the lich discord so it can be added for everyone.
+
+  Settings:
+    aesthene_lock_answers: words to add to the built-in answer list in
+      data/base-aesthene.yaml, for answers the list does not have yet.
+      Case-insensitive. Example:
+        aesthene_lock_answers:
+          - cloak
+          - patch
+=end
+
+require 'digest'
+
+# Loads and normalizes the word lists the solver works from.
+module AestheneWords
+  # Every lock answer and guess is exactly five ASCII letters.
+  VALID_WORD = /\A[A-Z]{5}\z/
+
+  # Upcases and validates raw word-list entries.
+  #
+  # Entries are run through +to_s+ first, so YAML scalars that Psych loads as
+  # other types (a bare +false+ for the word FALSE) still come back as words.
+  #
+  # @param entries [Array, String, nil] raw entries from YAML
+  # @return [Array(Array<String>, Array<String>)] unique valid words, and the
+  #   entries that were rejected, as written
+  # @example
+  #   AestheneWords.normalize(['cloak', ' Patch ', 'yo-yo'])
+  #   # => [["CLOAK", "PATCH"], ["yo-yo"]]
+  def self.normalize(entries)
+    valid = []
+    rejected = []
+    Array(entries).each do |entry|
+      word = entry.to_s.strip.upcase
+      if word.match?(VALID_WORD)
+        valid << word
+      else
+        rejected << entry.to_s
+      end
+    end
+    [valid.uniq, rejected]
+  end
+
+  # Merges the built-in answers with a character's additions.
+  #
+  # @param builtin [Array<String>] answers from data/base-aesthene.yaml
+  # @param additions [Array, String, nil] the aesthene_lock_answers setting
+  # @return [Array(Array<String>, Array<String>)] the merged answer list, and
+  #   the rejected additions
+  def self.answers(builtin, additions)
+    known, = normalize(builtin)
+    extra, rejected = normalize(additions)
+    [(known + extra).uniq, rejected]
+  end
+
+  # Normalizes the fallback dictionary, leaving out words already in the answer
+  # list so they are never considered twice.
+  #
+  # @param dictionary [Array, nil] dictionary from data/base-aesthene.yaml
+  # @param answers [Array<String>] normalized answer list
+  # @return [Array<String>] fallback words
+  def self.dictionary(dictionary, answers)
+    words, = normalize(dictionary)
+    words - answers
+  end
+end
+
+# Parses the time-lock grid the game prints after every whisper and look.
+#
+# A grid looks like this, one row per guess, followed by status lines:
+#
+#    +-----+-----+-----+-----+-----+
+#    |  1  |  2  |  3  |  4  |  5  |
+#    +-----+-----+-----+-----+-----+
+#    | _A_ | *E* | *I* | _O_ | *U* |
+#    | ___ | ___ | ___ | ___ | ___ |
+#    +-----+-----+-----+-----+-----+
+#   [1 of the 6 rows are locked into place.]
+#
+# Other game lines (room traffic, spell messages, other scripts' echoes) can be
+# interleaved with the grid, so a line only counts if it is a complete
+# five-cell row.
+module AestheneGrid
+  # Rows on every lock; used until a status line says otherwise.
+  DEFAULT_ROWS = 6
+
+  # Tile marks: + right place, _ wrong place but in the word, * not in the word.
+  MARKS = { '+' => :hit, '_' => :present, '*' => :absent }.freeze
+
+  # A tile such as "_A_". The two marks must match, which parse_row checks:
+  # a backreference here would always point at the first cell's group.
+  CELL = /\s*([+_*][A-Za-z][+_*])\s*\|/
+  ROW_PATTERN = /\A\s*\|#{CELL}#{CELL}#{CELL}#{CELL}#{CELL}\s*\z/
+  HEADER_PATTERN = /\|\s*1\s*\|\s*2\s*\|\s*3\s*\|\s*4\s*\|\s*5\s*\|/
+  LOCKED_PATTERN = /\[(\d+) of the (\d+) rows are locked into place\.\]/
+  LEGEND_END_PATTERN = /\* indicates a wrong letter that isn't used in the final word/
+  PROMPT_PATTERN = /LOOK at the lock for an update on your progress/
+  SOLVED_PATTERN = /pulse with blue light and lock in place|for your assistance in locking away unstable temporal magics/
+  WHISPERED_PATTERN = /You quietly whisper '(\w+)' to the lock/
+  NOT_TASKED_PATTERN = /You are not currently tasked with solving the puzzle/
+  NO_PASS_PATTERN = /To interact with the lock, you must redeem a pass for the event/
+
+  # One guess and the mark on each of its five tiles.
+  Row = Struct.new(:guess, :marks) do
+    # @return [Array<Array(String, Symbol)>] [letter, mark] pairs in order
+    def cells
+      guess.chars.zip(marks)
+    end
+
+    # @return [Boolean] true when every tile is in the right place
+    def solved?
+      marks.all?(:hit)
+    end
+  end
+
+  # Parses one game line as a grid row.
+  #
+  # @param line [String, nil] a game line
+  # @return [Row, nil] the row, or nil when the line is not a filled row
+  # @example
+  #   AestheneGrid.parse_row(' | +P+ | _O_ | *A* | *C* | *H* |')
+  #   # => #<struct Row guess="POACH", marks=[:hit, :present, :absent, :absent, :absent]>
+  def self.parse_row(line)
+    match = ROW_PATTERN.match(line.to_s)
+    return nil unless match
+
+    tiles = match.captures
+    return nil unless tiles.all? { |tile| tile[0] == tile[2] }
+
+    Row.new(tiles.map { |tile| tile[1].upcase }.join, tiles.map { |tile| MARKS.fetch(tile[0]) })
+  end
+
+  # Accumulates the game's response to one lock command.
+  class Reading
+    # @return [Array<Row>] rows of the most recent grid
+    attr_reader :rows
+    # @return [String, nil] the guess the game echoed back, upcased
+    attr_reader :whispered
+
+    # Starts an empty reading: no rows, and the default six rows free.
+    def initialize
+      @rows = []
+      @locked = nil
+      @total = DEFAULT_ROWS
+      @whispered = nil
+      @status = nil
+      @legend_done = false
+    end
+
+    # Feeds one game line into the reading.
+    #
+    # @param line [String, nil] a game line
+    # @return [void]
+    def feed(line)
+      line = line.to_s
+      if (row = AestheneGrid.parse_row(line))
+        @rows << row
+      elsif line.match?(HEADER_PATTERN)
+        # A new grid starts; drop rows from any earlier grid in the buffer.
+        @rows = []
+      elsif (match = LOCKED_PATTERN.match(line))
+        @locked = match[1].to_i
+        @total = match[2].to_i
+      elsif (match = WHISPERED_PATTERN.match(line))
+        @whispered = match[1].upcase
+      elsif line.match?(LEGEND_END_PATTERN)
+        @legend_done = true
+      else
+        @status ||= status_for(line)
+      end
+    end
+
+    # @return [Symbol, nil] :solved, :prompt (ready for another guess),
+    #   :not_tasked or :no_pass; nil while nothing decisive has been seen
+    attr_reader :status
+
+    # @return [Boolean] true once the full grid and its legend have arrived
+    def grid_complete?
+      !@locked.nil? && @legend_done
+    end
+
+    # @return [Boolean] true when the game reports every row used
+    def out_of_rows?
+      !@locked.nil? && @locked >= @total
+    end
+
+    # @return [Integer] rows still free for guesses
+    def rows_left
+      [@total - (@locked || @rows.size), 0].max
+    end
+
+    # @return [Boolean] true when the lock was solved
+    def solved?
+      @status == :solved || @rows.last&.solved? || false
+    end
+
+    # @return [Boolean] true when the row count in the status line matches the
+    #   rows that were parsed (false means some rows were missed)
+    def consistent?
+      @locked.nil? || @locked == @rows.size
+    end
+
+    private
+
+    # @param line [String] a game line
+    # @return [Symbol, nil] the status the line signals, if any
+    def status_for(line)
+      case line
+      when SOLVED_PATTERN then :solved
+      when PROMPT_PATTERN then :prompt
+      when NOT_TASKED_PATTERN then :not_tasked
+      when NO_PASS_PATTERN then :no_pass
+      end
+    end
+  end
+end
+
+# Narrows the possible answers from lock feedback and picks the next guess.
+#
+# Known answers come first: the solver only treats a dictionary word as a
+# possible answer once feedback rules out every known answer. Guesses are
+# hedged, though. While known answers remain, unlisted dictionary words still
+# count at {HEDGE_WEIGHT} when scoring a guess, so the early rows also narrow
+# the rare lock whose answer is not on the list yet. In simulation this left
+# known answers unchanged (all solved, at most four guesses) and raised
+# unlisted answers from 97.5% to 99.8% solved.
+#
+# Narrowing never depends on how the game marks a repeated letter. A guess with
+# a repeated letter only rules out what both possible rules agree on: every
+# tile's own position, plus an exact letter count when the same letter is both
+# confirmed and starred in one row.
+class AestheneSolver
+  # Opening probes: twenty distinct common letters across four guesses. They
+  # are only guessed when they split the candidates better than a real word.
+  PROBES = %w[AEIOU TPMRS BCDGN FHKLW].freeze
+
+  # Feedback code for five right-place tiles (2 in every base-3 digit).
+  ALL_HIT = 242
+
+  # How much an unlisted dictionary word counts, relative to a known answer,
+  # when scoring a guess while known answers remain.
+  HEDGE_WEIGHT = 0.02
+
+  # Most candidates, and separately most unlisted dictionary words, scored
+  # against each guess. Bigger sets are sampled evenly to bound the work.
+  SCORING_LIMIT = 600
+
+  # Dictionary words offered as guesses even though they cannot be the answer,
+  # sampled evenly from the dictionary.
+  PROBE_WORD_LIMIT = 2000
+
+  # Bump when a change to the scoring would change the guesses without
+  # changing the word lists, the constants above or feedback_code's marks
+  # (the digest samples those itself). That changes the digest, so a guess
+  # table built by the old code is no longer used.
+  SCORING_VERSION = 1
+
+  # Guesses whose feedback against every known answer goes into the digest,
+  # so changing how feedback_code marks a guess retires a guess table built
+  # by the old code even when SCORING_VERSION is not bumped. Repeated letters
+  # are where marking rules differ: doubles, triples, and a letter that is
+  # both right and misplaced.
+  FINGERPRINT_GUESSES = %w[TRALE EERIE LLAMA SASSY ABBEY HAMAR SMALL].freeze
+
+  # Marks as written in a state key: hit, present, absent.
+  KEY_MARKS = { hit: 'h', present: 'p', absent: 'a' }.freeze
+
+  # @return [Array<String>] answers still consistent with the feedback
+  attr_reader :candidates
+
+  # @param answers [Array<String>] normalized known lock answers
+  # @param dictionary [Array<String>] normalized fallback words
+  # @param opening [String, nil] first guess for an empty lock. Precomputed,
+  #   because scoring the empty lock takes several seconds; nil computes it.
+  # @param table [Hash{String => String}, nil] precomputed guesses by state
+  #   key (see .state_key), from the data file. Only pass a table whose digest
+  #   matches these lists (see .digest).
+  def initialize(answers, dictionary, opening: nil, table: nil)
+    @answers = answers
+    @dictionary = dictionary
+    @opening = opening
+    @rows = []
+    @known = answers
+    @unlisted = dictionary
+    @candidates = answers.empty? ? dictionary : answers
+    @guess_cache = table ? table.dup : {}
+  end
+
+  # Fingerprint of everything that decides the guesses: the lists in order,
+  # the opening, the scoring constants, SCORING_VERSION and how feedback_code
+  # marks {FINGERPRINT_GUESSES} against every answer. A guess table is only
+  # valid for the digest it was built for.
+  #
+  # @param answers [Array<String>] normalized known answers, in order
+  # @param dictionary [Array<String>] normalized dictionary words, in order
+  # @param opening [String, nil]
+  # @return [String] hex SHA-256
+  def self.digest(answers, dictionary, opening)
+    feedback = FINGERPRINT_GUESSES.map { |guess| answers.map { |answer| feedback_code(guess, answer) } }
+    inputs = [SCORING_VERSION, PROBES, HEDGE_WEIGHT, SCORING_LIMIT, PROBE_WORD_LIMIT, opening, answers, dictionary, feedback]
+    Digest::SHA256.hexdigest(inputs.inspect)
+  end
+
+  # The key a lock state is remembered by, e.g. "TRALE:aahaa|5".
+  #
+  # @param rows [Array<AestheneGrid::Row>] every row on the lock
+  # @param rows_left [Integer]
+  # @return [String]
+  def self.state_key(rows, rows_left)
+    (rows.map { |row| "#{row.guess}:#{row.marks.map { |mark| KEY_MARKS.fetch(mark) }.join}" } << rows_left).join('|')
+  end
+
+  # Solves every known answer once and returns each guess that had to be
+  # scored, by state key. That is the guess table: with it, no known answer
+  # needs scoring. Slow: tens of seconds.
+  #
+  # @param answers [Array<String>]
+  # @param dictionary [Array<String>]
+  # @param opening [String, nil]
+  # @return [Hash{String => String}] guesses in key order
+  def self.build_table(answers, dictionary, opening)
+    solver = new(answers, dictionary, opening: opening)
+    answers.each { |answer| solver.solve_offline(answer) }
+    solver.instance_variable_get(:@guess_cache).sort.to_h
+  end
+
+  # The marks the game puts on a guess. Unlike Wordle it does not count
+  # letters: a tile that is not a hit is present whenever its letter is
+  # anywhere in the answer. Live logs: HAMAR against FAIRY marks both A's
+  # (+A+ then _A_), and SMALL against PSALM marks both L's (+L+ then _L_).
+  # feedback_code, which scores guesses, still counts letters.
+  #
+  # @param guess [String]
+  # @param answer [String]
+  # @return [Array<Symbol>] :hit, :present or :absent per tile
+  def self.lock_marks(guess, answer)
+    guess.chars.each_with_index.map do |letter, index|
+      if answer[index] == letter then :hit
+      elsif answer.include?(letter) then :present
+      else :absent
+      end
+    end
+  end
+
+  # Plays a lock with a known answer against this solver, as the game would.
+  #
+  # @param answer [String]
+  # @return [Array<String>] the guesses, ending with the answer when solved
+  def solve_offline(answer)
+    rows = []
+    6.times do
+      observe(rows)
+      guess = next_guess(6 - rows.size)
+      break unless guess
+
+      rows += [AestheneGrid::Row.new(guess, AestheneSolver.lock_marks(guess, answer))]
+      break if guess == answer
+    end
+    rows.map(&:guess)
+  end
+
+  # Re-derives the candidates from every row on the lock.
+  #
+  # Always works from the full grid rather than the newest row, so a missed or
+  # repeated reading cannot leave stale state behind.
+  #
+  # @param rows [Array<AestheneGrid::Row>] every row on the lock
+  # @return [Array<String>] the candidates
+  def observe(rows)
+    @rows = rows
+    @known = @answers.select { |word| fits_all?(word) }
+    @unlisted = @dictionary.select { |word| fits_all?(word) }
+    @candidates = @known.empty? ? @unlisted : @known
+  end
+
+  # @return [Boolean] true when no known answer fits and the candidates come
+  #   from the dictionary
+  def fallback?
+    @known.empty?
+  end
+
+  # Picks the guess most likely to solve the lock in the rows left.
+  #
+  # With one row left, it guesses a candidate. With two left, it maximizes the
+  # chance that the final row is forced. Otherwise it minimizes the expected
+  # weight of candidates left. Ties go to a guess that could itself be the
+  # answer.
+  #
+  # The second row is the slow one: it scores about 3,000 guesses against
+  # several hundred candidates, which takes a second or more (up to 13 seconds
+  # in a live run with other scripts busy). Later rows have few candidates left
+  # and are near-instant.
+  #
+  # The same rows always give the same guess, so each result is remembered
+  # for the life of the solver. In a run of slips, a lock whose first row
+  # repeats an earlier lock's gets its second guess at once; in two 50-lock
+  # runs about 40% of first rows repeated. The cache holds one short entry per
+  # lock state actually scored, a few per lock. A guess table from the data
+  # file seeds it, so known answers need no scoring at all.
+  #
+  # @param rows_left [Integer] rows still free on the lock
+  # @return [String, nil] the guess, or nil when nothing fits
+  def next_guess(rows_left)
+    return nil if @candidates.empty?
+    return @candidates.first if @candidates.size == 1 || rows_left <= 1
+    return @opening if @opening && @rows.empty?
+
+    @guess_cache[AestheneSolver.state_key(@rows, rows_left)] ||= best_guess(rows_left)
+  end
+
+  # Whether a word could still be the answer given one row of feedback.
+  #
+  # @param word [String] a candidate answer
+  # @param row [AestheneGrid::Row] one guess and its marks
+  # @return [Boolean]
+  def self.fits?(word, row)
+    row.cells.each_with_index do |(letter, mark), index|
+      case mark
+      when :hit then return false unless word[index] == letter
+      when :present then return false if word[index] == letter || !word.include?(letter)
+      when :absent then return false if word[index] == letter
+      end
+    end
+    row.cells.group_by(&:first).all? do |letter, cells|
+      marks = cells.map(&:last)
+      next true unless marks.include?(:absent)
+
+      word.count(letter) == marks.count { |mark| mark != :absent }
+    end
+  end
+
+  # Wordle feedback for a guess against an answer, as a base-3 integer
+  # (0 absent, 1 present, 2 hit per tile). Used only to score guesses.
+  #
+  # @param guess [String] five letters A-Z
+  # @param answer [String] five letters A-Z
+  # @return [Integer] 0..242; {ALL_HIT} when the guess is the answer
+  def self.feedback_code(guess, answer)
+    marks = Array.new(5, 0)
+    # Unmatched answer letters, counted by A..Z. Compares bytes, not
+    # one-letter strings: this runs millions of times per guess.
+    spare = Array.new(26, 0)
+    5.times do |i|
+      if guess.getbyte(i) == answer.getbyte(i)
+        marks[i] = 2
+      else
+        spare[answer.getbyte(i) - 65] += 1
+      end
+    end
+    5.times do |i|
+      letter = guess.getbyte(i) - 65
+      next if marks[i] == 2 || spare[letter].zero?
+
+      marks[i] = 1
+      spare[letter] -= 1
+    end
+    marks.reduce(0) { |code, mark| (code * 3) + mark }
+  end
+
+  private
+
+  # Scores the guess pool against the candidates; the slow part of next_guess.
+  #
+  # @param rows_left [Integer] rows still free on the lock
+  # @return [String] the best guess
+  def best_guess(rows_left)
+    targets = weighted_targets
+    pool = (unused_probes + sample(@candidates, SCORING_LIMIT) + @answers + probe_words).uniq
+    candidate_set = @candidates.to_h { |word| [word, true] }
+    pool.min_by.with_index do |guess, index|
+      [score(guess, targets, rows_left), candidate_set[guess] ? 0 : 1, index]
+    end
+  end
+
+  # @param word [String]
+  # @return [Boolean] true when the word fits every row seen so far
+  def fits_all?(word)
+    @rows.all? { |row| self.class.fits?(word, row) }
+  end
+
+  # @return [Array<String>] probes not yet guessed on this lock
+  def unused_probes
+    PROBES - @rows.map(&:guess)
+  end
+
+  # Known answers count fully; unlisted dictionary words count at
+  # {HEDGE_WEIGHT} while known answers remain, and fully once none do.
+  #
+  # @return [Array<Array(String, Float)>] [word, weight] pairs to score against
+  def weighted_targets
+    unlisted_weight = @known.empty? ? 1.0 : HEDGE_WEIGHT
+    @known.map { |word| [word, 1.0] } + sample(@unlisted, SCORING_LIMIT).map { |word| [word, unlisted_weight] }
+  end
+
+  # @return [Array<String>] evenly spaced dictionary words to try as guesses
+  def probe_words
+    @probe_words ||= sample(@dictionary, PROBE_WORD_LIMIT)
+  end
+
+  # @param words [Array<String>]
+  # @param limit [Integer]
+  # @return [Array<String>] up to limit words, evenly spaced
+  def sample(words, limit)
+    return words if words.size <= limit
+
+    step = words.size.fdiv(limit)
+    Array.new(limit) { |i| words[(i * step).floor] }
+  end
+
+  # Lower is better.
+  #
+  # @param guess [String]
+  # @param targets [Array<Array(String, Float)>] weighted words to score against
+  # @param rows_left [Integer]
+  # @return [Float]
+  def score(guess, targets, rows_left)
+    # Per feedback: [total weight, heaviest single word].
+    buckets = Hash.new { |hash, code| hash[code] = [0.0, 0.0] }
+    targets.each do |word, weight|
+      bucket = buckets[self.class.feedback_code(guess, word)]
+      bucket[0] += weight
+      bucket[1] = weight if weight > bucket[1]
+    end
+    # Two rows left: the final row guesses the likeliest word in its bucket,
+    # so the chance of solving is the sum of each bucket's heaviest word.
+    return -buckets.each_value.sum { |_total, heaviest| heaviest } if rows_left == 2
+
+    buckets.sum { |code, (total, _heaviest)| code == ALL_HIT ? 0 : total * total }
+  end
+end
+
+# Runs the Aesthene's Close time-lock event: uses a stored charge or redeems a
+# slip, attunes to a lock and solves it.
+#
+# @note Optional setting: `aesthene_lock_answers` [Array<String>] answers to
+#   add to the built-in list in data/base-aesthene.yaml.
+#
+# @example Use a charge (or redeem a slip) and solve one lock
+#   ;aesthene full
+# @example Solve the lock in your room with a pass you already redeemed
+#   ;aesthene solve
+# @example See which answers are still possible
+#   ;aesthene check
+class Aesthene
+  # Room with the apprentice Timekeeper, where slips are redeemed.
+  TIMEKEEPER_ROOM = 16_958
+
+  # How commands name the lock. A bare "lock" also matches anything the
+  # character carries whose noun starts with "lock", such as a lockpick, and
+  # the game picks that first ("You reach out and touch a stout lockpick.").
+  LOCK = 'time lock'
+
+  # Seconds to wait for the grid after a whisper or look.
+  READ_TIMEOUT = 10
+  # Seconds to wait for the solved message once every row is used.
+  SOLVE_GRACE = 3
+  # Most candidates listed in a status message.
+  LIST_LIMIT = 40
+  # Whispers in a row that may add no row before the script gives up.
+  STALL_LIMIT = 2
+  # Extra sends of a confirming REDEEM or TOUCH when the game asks to confirm
+  # again. That happens when the confirm window (10 seconds for REDEEM, 15 for
+  # TOUCH) ran out while the script was held up, for example paused by another
+  # script; nothing is spent until a confirm lands inside the window.
+  CONFIRM_RETRIES = 2
+  # Seconds to wait for INFO to arrive in full.
+  INFO_TIMEOUT = 5
+
+  # INFO starts with this line; it ends at the next prompt.
+  INFO_START_PATTERN = /Name: .+ Race: /
+  # Passes already redeemed and not yet used, in INFO's purchases list. The
+  # line is left out when there are none. INFO is read as raw XML, which
+  # could carry the apostrophe as an entity.
+  CHARGES_PATTERN = /Aesthene(?:'|&apos;)s Close, charges remaining: (\d+)/
+  REDEEM_CONFIRM_PATTERN = /Once you redeem this, you'll have 1 instance access/
+  REDEEMED_PATTERN = /You have just redeemed 1 instance of access/
+  NO_REPRESENTATIVE_PATTERN = /isn't here!/
+  ESCORTED_PATTERN = /The apprentice Timekeeper shows you to a time lock/
+  # The Timekeeper's answer to ASK ABOUT ACCESS with no charge: a welcome and
+  # a note about the store pass, and no escort.
+  NO_ACCESS_PATTERN = /requires an active pass from the Simucoins store/
+  TOUCH_CONFIRM_PATTERN = /This will consume a pass for Aesthene's Close/
+  ATTUNED_PATTERN = /alarming pulse of energy surges from it and through you/
+  ALREADY_ATTUNED_PATTERN = /already connected to the lock/
+
+  # Parses arguments, loads the word lists and runs the chosen mode.
+  #
+  # @return [void]
+  def initialize
+    args = parse_args(arg_definitions)
+    data = get_data('aesthene')
+    @builtin_answers, = AestheneWords.normalize(data&.lock_answers)
+    @solver = build_solver(data, get_settings)
+
+    if args.check
+      check_lock
+    elsif args.solve
+      attune_and_solve
+    else
+      start_room = Room.current.id
+      return_to(start_room) if run_slips(slip_limit(args.count))
+    end
+  end
+
+  # @return [Array<Array<Hash>>] argument definitions for parse_args
+  def arg_definitions
+    [
+      [{ name: 'full', regex: /^full$/i, description: 'Use a charge, or redeem a time slip when you have none, then attune to the lock you are shown and solve it.' },
+       { name: 'count', regex: /^([1-9]\d*|all)$/i, optional: true, description: 'How many locks to run, one after another, or all. Default 1.' }],
+      [{ name: 'solve', regex: /^solve$/i, description: 'Attune to (or resume) the lock in this room and solve it.' }],
+      [{ name: 'check', regex: /^check$/i, description: 'List the answers still possible for the lock in this room.' }]
+    ]
+  end
+
+  # Builds the solver from the shipped data and the character's additions.
+  #
+  # @param data [OpenStruct, nil] contents of data/base-aesthene.yaml
+  # @param settings [OpenStruct] character settings
+  # @return [AestheneSolver]
+  def build_solver(data, settings)
+    answers, rejected = AestheneWords.answers(data&.lock_answers, settings&.aesthene_lock_answers)
+    unless rejected.empty?
+      DRC.message("aesthene: ignoring aesthene_lock_answers entries that are not five letters: #{rejected.join(', ')}")
+    end
+    dictionary = AestheneWords.dictionary(data&.dictionary, answers)
+    opening, = AestheneWords.normalize(data&.opening)
+    abort_with('aesthene: no word lists found. Is data/base-aesthene.yaml installed?') if answers.empty? && dictionary.empty?
+
+    AestheneSolver.new(answers, dictionary, opening: opening.first, table: guess_table(data, answers, dictionary, opening.first))
+  end
+
+  # The data file's guess table, when it was built for exactly these lists.
+  # A character's aesthene_lock_answers, or data changed without regenerating
+  # the table (util/aesthene_guess_table.rb), changes the digest; the table is
+  # then ignored and guesses are computed as before.
+  #
+  # @return [Hash{String => String}, nil]
+  def guess_table(data, answers, dictionary, opening)
+    table = data&.guess_table
+    return nil unless table.is_a?(Hash) && table['guesses'].is_a?(Hash)
+    return nil unless table['digest'] == AestheneSolver.digest(answers, dictionary, opening)
+
+    table['guesses']
+  end
+
+  # @param count [String, nil] the count argument: digits, 'all' or nil
+  # @return [Integer, Float] locks to run; Float::INFINITY for all
+  def slip_limit(count)
+    return 1 if count.nil?
+    return Float::INFINITY if count == 'all'
+
+    count.to_i
+  end
+
+  # Gets shown to a lock and solves it, again and again, until `limit` locks
+  # are solved, the charges and slips run out, or a lock is not solved.
+  #
+  # Charges the character already has (slips redeemed earlier) are used
+  # first, counted from INFO once at the start; a time slip is redeemed only
+  # when none are left. Each lock touched uses one charge.
+  #
+  # Stopping at an unsolved lock matters. The character may still be attuned
+  # to it, and the next lock touched would then resume it, fail again and
+  # spend another charge each time round.
+  #
+  # @param limit [Integer, Float] locks to run; Float::INFINITY for all
+  # @return [Boolean] false when the run stopped at a lock it could not solve
+  def run_slips(limit)
+    solved = 0
+    stop = nil
+    unsolved = false
+    charges = stored_charges
+    DRC.message("aesthene: using your #{charges} Aesthene's Close #{charges == 1 ? 'charge' : 'charges'} before any time slips.") if charges.positive?
+    begin
+      while solved < limit
+        if charges.positive?
+          charges -= 1
+          walk_and_ask_for_access
+        elsif !redeem_slip(first: solved.zero?)
+          stop = 'no charges or time slips left'
+          break
+        end
+        unless attune_and_solve
+          unsolved = true
+          stop = "stopped at a lock it couldn't solve, so no more charges or slips are spent"
+          break
+        end
+        solved += 1
+      end
+      !unsolved
+    ensure
+      # Also runs when a step aborts part-way, so the count is not lost.
+      report_run(solved, stop) if limit > 1 && (solved.positive? || stop)
+    end
+  end
+
+  # Walks back to the room the run started in.
+  #
+  # @param room [Integer, nil] the starting room's id; nil when it was not a
+  #   mapped room
+  # @return [void]
+  def return_to(room)
+    if room.nil?
+      DRC.message("aesthene: the room you started in isn't mapped, so you're staying here.")
+      return
+    end
+    return if Room.current.id == room
+
+    DRC.message("aesthene: couldn't walk back to room #{room}, where you started.") unless DRCT.walk_to(room)
+  end
+
+  # Reads the Aesthene's Close charges the character already has from INFO,
+  # without showing the INFO output.
+  #
+  # The charges line is used whenever it was captured. Lich versions differ
+  # in what else a capture holds: from 5.25.1 a text-mode capture leaves out
+  # the closing prompt, so INFO is read as XML, where every version keeps it,
+  # and the prompt only decides whether a missing charges line means none.
+  #
+  # @return [Integer] charges left; 0 when INFO lists none, and when INFO did
+  #   not arrive in full (then the run redeems slips, as it always did)
+  def stored_charges
+    waitrt?
+    lines = Lich::Util.issue_command('info', INFO_START_PATTERN, timeout: INFO_TIMEOUT, usexml: true, silent: true, quiet: true)
+    lines.each { |line| return Regexp.last_match(1).to_i if line =~ CHARGES_PATTERN }
+    DRC.message("aesthene: couldn't read INFO, so only time slips are used.") unless lines.any? { |line| line.include?('<prompt') }
+    0
+  end
+
+  # Walks to the Timekeeper, redeems one time slip and asks to be shown to a
+  # lock. Stops the script if any step fails, except when a later slip of a
+  # run finds none left.
+  #
+  # @param first [Boolean] false once a run has solved a lock
+  # @return [Boolean] true once shown to a lock; false when a later slip
+  #   finds no time slip
+  def redeem_slip(first: true)
+    unless DRCI.in_hands?('time slip') || DRCI.get_item?('time slip')
+      return false unless first
+
+      abort_with("aesthene: no time slip found, and INFO shows no Aesthene's Close charges.")
+    end
+    walk_to_timekeeper
+
+    # The first REDEEM asks for confirmation; the second spends the slip.
+    response = confirmed('redeem my slip', REDEEM_CONFIRM_PATTERN, REDEEMED_PATTERN, NO_REPRESENTATIVE_PATTERN)
+    unless response.match?(REDEEMED_PATTERN)
+      DRCI.stow_item?('time slip')
+      abort_with('aesthene: the Timekeeper did not take the slip.')
+    end
+
+    ask_for_access
+  end
+
+  # Walks to the Timekeeper and asks to be shown to a lock, using a charge the
+  # character already has.
+  #
+  # @return [true] once shown to a lock; stops the script otherwise
+  def walk_and_ask_for_access
+    walk_to_timekeeper
+    ask_for_access
+  end
+
+  # @return [void] stops the script when the walk fails
+  def walk_to_timekeeper
+    abort_with("aesthene: couldn't reach the apprentice Timekeeper (room #{TIMEKEEPER_ROOM}).") unless DRCT.walk_to(TIMEKEEPER_ROOM)
+  end
+
+  # @return [true] once shown to a lock; stops the script otherwise
+  def ask_for_access
+    response = DRC.bput('ask timekeeper about access', ESCORTED_PATTERN, NO_ACCESS_PATTERN)
+    return true if response.match?(ESCORTED_PATTERN)
+
+    abort_with("aesthene: the Timekeeper says you have no Aesthene's Close charge to use.") if response.match?(NO_ACCESS_PATTERN)
+    abort_with('aesthene: the Timekeeper did not take you to a lock.')
+  end
+
+  # Sends a command the game makes you repeat to confirm (REDEEM, TOUCH), then
+  # the confirming repeat. When the repeat is asked to confirm again, its
+  # window ran out before it landed, so nothing was spent; it is sent again,
+  # up to {CONFIRM_RETRIES} more times.
+  #
+  # @param command [String] the command to send
+  # @param confirm_pattern [Regexp] the game asking you to repeat the command
+  # @param outcomes [Array<Regexp>] every other reply to wait for
+  # @return [String] the last reply; still the confirm prompt when every
+  #   repeat was asked to confirm again
+  def confirmed(command, confirm_pattern, *outcomes)
+    response = DRC.bput(command, confirm_pattern, *outcomes)
+    (CONFIRM_RETRIES + 1).times do
+      break unless response.match?(confirm_pattern)
+
+      response = DRC.bput(command, confirm_pattern, *outcomes)
+    end
+    response
+  end
+
+  # Attunes to the lock in this room, then guesses until it is solved.
+  #
+  # @return [Boolean] true when the lock was solved
+  def attune_and_solve
+    reading = attune_to_lock
+    solve(reading)
+  end
+
+  # Touches the lock to attune to it. Touching costs a pass, so the game asks
+  # for a second touch to confirm.
+  #
+  # @return [AestheneGrid::Reading] the lock's state: empty for a fresh lock,
+  #   the current grid when resuming one
+  def attune_to_lock
+    response = confirmed("touch #{LOCK}", TOUCH_CONFIRM_PATTERN, ATTUNED_PATTERN, ALREADY_ATTUNED_PATTERN, AestheneGrid::NO_PASS_PATTERN)
+
+    case response
+    when ATTUNED_PATTERN then AestheneGrid::Reading.new
+    when ALREADY_ATTUNED_PATTERN then look_at_lock
+    when AestheneGrid::NO_PASS_PATTERN then abort_with('aesthene: you need a redeemed pass. Try ;aesthene full.')
+    else abort_with("aesthene: couldn't attune to a time lock here.")
+    end
+  end
+
+  # Guesses until the lock is solved, it runs out of rows, nothing fits, or
+  # the lock stops taking guesses.
+  #
+  # A whisper that adds no row is sent again once, since a reply such as
+  # "...wait" drops it. The same state always picks the same guess, so
+  # without a limit a lock that never takes it would be whispered forever.
+  #
+  # @param reading [AestheneGrid::Reading] the lock's current state
+  # @return [Boolean] true when the lock was solved
+  def solve(reading)
+    stalled = 0
+    loop do
+      @solver.observe(reading.rows)
+      if reading.solved?
+        report_solved(reading.rows.last&.guess || reading.whispered)
+        return true
+      end
+      return report_failure('the lock has no rows left.') if reading.rows_left.zero?
+      return report_failure("#{STALL_LIMIT} whispers in a row added no row to the lock.") if stalled >= STALL_LIMIT
+
+      guess = @solver.next_guess(reading.rows_left)
+      return report_failure('no word in the lists fits the feedback.') unless guess
+
+      rows_left = reading.rows_left
+      reading = whisper(guess)
+      stalled = reading.rows_left < rows_left ? 0 : stalled + 1
+    end
+  end
+
+  # Reads the lock and lists the answers still possible.
+  #
+  # @return [void]
+  def check_lock
+    reading = look_at_lock
+    @solver.observe(reading.rows)
+    report_candidates
+    return if reading.solved? || reading.rows_left.zero?
+
+    guess = @solver.next_guess(reading.rows_left)
+    DRC.message("aesthene: suggested guess: #{guess}") if guess
+  end
+
+  # Whispers a guess and reads back the grid.
+  #
+  # @param guess [String]
+  # @return [AestheneGrid::Reading]
+  def whisper(guess)
+    respond("aesthene: whispering #{guess} (#{@solver.candidates.size} possible)")
+    reading = read_lock("whisper #{LOCK} #{guess.downcase}")
+    abort_with('aesthene: you are no longer attuned to the lock.') if %i[not_tasked no_pass].include?(reading.status)
+    reading = look_at_lock unless reading.grid_complete? && reading.consistent?
+    if reading.rows.last&.guess != guess
+      DRC.message("aesthene: expected the last row to be #{guess} but read #{reading.rows.last&.guess || 'nothing'}.")
+    end
+    reading
+  end
+
+  # Looks at the lock and reads its grid.
+  #
+  # @return [AestheneGrid::Reading]
+  def look_at_lock
+    reading = read_lock("look #{LOCK}")
+    abort_with("aesthene: couldn't read the time lock.") unless reading.grid_complete?
+    reading
+  end
+
+  # Sends a command and collects the game's lock output until it is settled
+  # or the read times out.
+  #
+  # Lines already in the buffer are read even past the deadline: another
+  # script can pause this one while the reply arrives (almanac, for 12
+  # seconds), and the reply is then waiting, complete, once it is unpaused.
+  #
+  # @param command [String]
+  # @return [AestheneGrid::Reading]
+  def read_lock(command)
+    reading = AestheneGrid::Reading.new
+    waitrt?
+    clear
+    put(command)
+    deadline = Time.now + READ_TIMEOUT
+    loop do
+      line = get?
+      if line.nil?
+        break if Time.now >= deadline
+
+        pause 0.1
+        next
+      end
+      reading.feed(line)
+      break if reading.status
+      next unless reading.grid_complete?
+      break if command.start_with?('look')
+
+      # Out of rows: the solved message, if any, follows the legend.
+      deadline = [deadline, Time.now + SOLVE_GRACE].min if reading.out_of_rows?
+    end
+    reading
+  end
+
+  # Announces the answer, and asks for it to be reported when the built-in
+  # list does not have it (it came from the dictionary or from the
+  # character's aesthene_lock_answers).
+  #
+  # @param word [String]
+  # @return [void]
+  def report_solved(word)
+    DRC.message("aesthene: solved! The word was #{word}.")
+    return if @builtin_answers.include?(word)
+
+    DRC.message("aesthene: #{word} is not in the built-in answer list. Please post it #{report_request}")
+    DRC.message("aesthene: until then, add #{word} to aesthene_lock_answers in your YAML.") if @solver.fallback?
+  end
+
+  # Sums up a run of several locks.
+  #
+  # @param solved [Integer] locks solved
+  # @param stop [String, nil] why the run ended early; nil when it finished
+  #   or a step stopped the script
+  # @return [void]
+  def report_run(solved, stop)
+    locks = solved == 1 ? 'lock' : 'locks'
+    DRC.message("aesthene: solved #{solved} #{locks}#{stop ? "; #{stop}" : ''}.")
+  end
+
+  # @param reason [String]
+  # @return [false] so solve can return it as its result
+  def report_failure(reason)
+    DRC.message("aesthene: couldn't solve the lock: #{reason}")
+    report_candidates
+    false
+  end
+
+  # Lists the candidates. With none left, the answer is in no word list, so
+  # it asks for the answer to be reported once found.
+  #
+  # @return [void]
+  def report_candidates
+    candidates = @solver.candidates
+    if candidates.empty?
+      DRC.message("aesthene: the answer is not in any word list. Finish the lock by hand, then please post the answer #{report_request}")
+      return
+    end
+
+    source = @solver.fallback? ? 'dictionary word' : 'known answer'
+    source += 's' unless candidates.size == 1
+    listed = candidates.first(LIST_LIMIT).join(', ')
+    listed += ", ... (#{candidates.size - LIST_LIMIT} more)" if candidates.size > LIST_LIMIT
+    DRC.message("aesthene: #{candidates.size} possible #{source}: #{listed}")
+  end
+
+  # Ends the messages asking for a missing answer to be reported, worded like
+  # the other scripts' Discord requests.
+  #
+  # @return [String]
+  def report_request
+    "in the lich discord (listed in #{$clean_lich_char}links) so it can be added to the built-in list for everyone."
+  end
+
+  # Messages the reason and stops the script.
+  #
+  # @param reason [String]
+  # @return [void]
+  def abort_with(reason)
+    DRC.message(reason)
+    exit
+  end
+end
+
+Aesthene.new

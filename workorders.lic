@@ -1,0 +1,2426 @@
+# frozen_string_literal: true
+
+=begin
+  Documentation: https://elanthipedia.play.net/Lich_script_repository#workorders
+=end
+
+class WorkOrders
+  VERSION = '1.1.0'.freeze
+
+  # Pattern constants for game responses
+  GIVE_LOGBOOK_SUCCESS_PATTERNS = [
+    '^You hand',
+    '^You can',
+    '^What were you',
+    '^Apparently the work order time limit has expired',
+    "^The work order isn't yet complete"
+  ].freeze
+
+  GIVE_LOGBOOK_RETRY_PATTERNS = [
+    'What were you',
+    'You can',
+    "What is it you're trying to give"
+  ].freeze
+
+  GIVE_LOGBOOK_INCOMPLETE_PATTERN = "The work order isn't yet complete".freeze
+
+  NPC_NOT_FOUND_PATTERN = "^What is it you're trying to give".freeze
+
+  # Extra forge attempts beyond asked quantity to cover quality rejects / failed crafts
+  FORGE_ATTEMPT_BUFFER = 5
+
+  # How many remedies a work order may have refused for quality ("The work
+  # order requires items of a higher quality") before it is given up. Each
+  # refusal is remade with a fresh herb stack, so a character just under the
+  # order's quality line gets another roll, but one well under it doesn't
+  # keep buying herbs.
+  REMEDY_QUALITY_RETRIES = 2
+
+  # How many remedy crafts may come out with too few uses for one stack (under
+  # REMEDY_STACK_USES) before the order is given up. Each is made again, like
+  # a quality refusal; this bound keeps a character whose crafts always come
+  # out short from buying herbs without end. No logged craft has made fewer
+  # than 5 (90,595 crafts, 29 characters, 2026-11-18 to 12-01), but remedy
+  # crafts with fewer than 25 pieces when it is short of herbs.
+  REMEDY_SHORT_RETRIES = 2
+
+  # Stock ingots this size and larger are sold at the town's bulk materials
+  # shop (bingots-room), not its stock shop. smith.lic has the same constant.
+  BULK_INGOT_VOLUME = 50
+
+  # How many times, and how many seconds apart, a repair ticket not ready yet
+  # is looked at again before it is put away and collection stops: 21 looks
+  # with 20 waits of 30 s between them, ten minutes of waiting, longer than
+  # any repair seen. A look that gets no answer also waits out DRC.bput's
+  # 15 s first.
+  TICKET_WAIT_POLLS = 20
+  TICKET_WAIT_SECONDS = 30
+
+  # The most repair tickets one run hands in; the next one found is put away.
+  TICKET_LIMIT = 20
+
+  # How many times, 0.1 s apart, the hands are looked at for the ticket a GET
+  # brought: the hand update may trail the GET's reply, and lich-5's
+  # get_item? waits for it (up to 1 s) only when no ticket was held before.
+  TICKET_IN_HAND_POLLS = 10
+
+  BUNDLE_SUCCESS_PATTERNS = [
+    '^You notate the',
+    '^This work order has expired',
+    '^The work order requires items of a higher quality',
+    '^Only undamaged enchanted items may be used with workorders.',
+    "^That's not going to work"
+  ].freeze
+
+  BUNDLE_FAILURE_PATTERN = /requires items of|Only undamaged enchanted/.freeze
+
+  WORK_ORDER_REQUEST_PATTERNS = [
+    '^To whom',
+    'order for .* I need \d+ ',
+    'order for .* I need \d+ stacks \(5 uses each\) of .* quality',
+    'You realize you have items bundled with the logbook',
+    'You want to ask about shadowlings'
+  ].freeze
+
+  WORK_ORDER_ITEM_PATTERN = /order for (?<item>.*)\. I need (?<quantity>\d+) /.freeze
+  WORK_ORDER_STACKS_PATTERN = /order for (?<item>.*)\. I need (?<quantity>\d+) stacks \(5 uses each\) of .* quality/.freeze
+
+  READ_LOGBOOK_PATTERNS = [
+    /^[^"]*?\KThis work order appears to be complete./i,
+    /^[^"]*?\KYou must bundle and deliver \d+ more/i
+  ].freeze
+
+  # Full item capture must be used in bput - a shorter prefix match returns only the
+  # matched substring and drops the item name (item + remaining are often one line).
+  LOGBOOK_ITEM_PATTERN = /This logbook is tracking a work order requiring you to craft (?<item>.+?) from any/i.freeze
+  LOGBOOK_REMAINING_PATTERN = /You must bundle and deliver (?<remaining>\d+) more/.freeze
+
+  RESUME_LOGBOOK_PATTERNS = [
+    LOGBOOK_ITEM_PATTERN,
+    'This work order appears to be complete.',
+    'is not currently tracking',
+    'has expired',
+    LOGBOOK_REMAINING_PATTERN
+  ].freeze
+
+  COUNT_PATTERN = /(?<count>\d+)/.freeze
+  POLISH_COUNT_PATTERN = /The surface polish has (?<count>\d+) uses remaining/.freeze
+
+  TAP_HERB_PATTERN = /You tap (?<item>.*) inside your/.freeze
+  HERB_COUNT_PATTERN = /You count out (?<count>\d+) pieces\./.freeze
+
+  REMEDY_COUNT_PATTERN = /You count out (?<count>\d+) uses remaining\./.freeze
+
+  # Uses in each stack an alchemy work order asks for: "I need 2 stacks (5
+  # uses each)" (WORK_ORDER_STACKS_PATTERN).
+  REMEDY_STACK_USES = 5
+
+  # MARK <remedy> AT 5: "You measure out 5 usable portions from the stack and
+  # mark it for cutting." taskmaster.lic's REMEDY_MARKED is the same reply.
+  REMEDY_MARKED_PATTERN = /^You measure out \d+ usable portions?/.freeze
+
+  # BREAK <remedy> after the mark: "You carefully break off 5 pieces from the
+  # stack." Two stacks are held after it. taskmaster.lic's REMEDY_BROKEN.
+  REMEDY_BROKEN_PATTERN = /^You carefully break off \d+ pieces?/.freeze
+
+  # The most uses one remedy stack holds: a player who keeps leftover uses
+  # reports their stored stack tops out at 100.
+  REMEDY_STACK_CAP = 100
+
+  # Replies to COMBINE #a WITH #b for two remedy stacks: taskmaster.lic's
+  # COMBINE_REPLIES (its remedy stacks combine through combine_stock), and a
+  # full stack's refusal. "You combine the stacks as much as possible, and
+  # have some left over." (topping one stack up to the cap) and "You just
+  # can't make that stack any larger." are from a player's own workorders
+  # copy, in no log of ours; the hands decide either way
+  # (combine_remedy_stacks).
+  REMEDY_COMBINE_REPLIES = [/^You combine/, /^You must be holding both/, /^Those items cannot be combined/, /^You just can't make that stack any larger/, /^What were you referring to/].freeze
+
+  MATERIAL_NOUNS = %w[deed pebble stone rock rock boulder].freeze
+
+  def initialize
+    arg_definitions = [
+      [
+        { name: 'discipline', options: %w[blacksmithing weaponsmithing tailoring shaping carving remedies artificing tinkering], description: 'What type of workorder to do?' },
+        { name: 'repair', regex: /repair/i, optional: true, description: 'repair tools instead of crafting' },
+        { name: 'turnin', regex: /turnin/i, optional: true, description: 'get work order and turn it in immediately with items already on hand' },
+        { name: 'continue', regex: /continue/i, optional: true, description: 'resume an in-progress workorder from the logbook' }
+      ]
+    ]
+
+    args = parse_args(arg_definitions)
+    work_order(args.discipline, args.repair, args.turnin, args.continue)
+  end
+
+  def work_order(discipline, repair, turnin, continue_order = nil)
+    @settings = get_settings
+    @worn_trashcan = @settings.worn_trashcan
+    @worn_trashcan_verb = @settings.worn_trashcan_verb
+    crafting_data = get_data('crafting')
+    @recipe_parts = crafting_data['recipe_parts']
+    @bag = @settings.crafting_container
+    @bag_items = @settings.crafting_items_in_container
+    @hometown = @settings.force_crafting_town || @settings.hometown
+    @use_own_ingot_type = @settings.use_own_ingot_type
+    @deed_own_ingot = @settings.deed_own_ingot
+    deeds_data = get_data('crafting').deeds[@hometown]
+    @deeds_room = deeds_data['room']
+    @deeds_number = deeds_data['medium_number']
+    @carving_type = @settings.carving_workorder_material_type
+    @min_items = @settings.workorder_min_items
+    @max_items = @settings.workorder_max_items
+    @recipe_overrides = @settings.workorder_recipes || {}
+    @cash_on_hand = @settings.workorder_cash_on_hand
+    @craft_max_mindstate = @settings.craft_max_mindstate
+    @retain_crafting_materials = @settings.retain_crafting_materials
+    # The remedy stockpile (workorders_remedy_container); nil keeps none.
+    @remedy_store = @settings.workorders_remedy_container
+    @workorders_repair = @settings.workorders_repair
+    @workorders_override_store = @settings.workorders_override_store
+    @workorders_materials = @settings.workorders_materials
+
+    Flags.add('proper-repair', '^(?:<[^>]+>)*Your excellent training in the ways of tool repair')
+
+    DRC.wait_for_script_to_complete('safe-room', ['force']) if @settings.workorders_force_heal
+
+    info = crafting_data[discipline][@hometown]
+    info = crafting_data['blacksmithing'][@hometown] if discipline == 'weaponsmithing'
+    # Tinkering uses the Engineering guild (shaping) NPC and logbook
+    info = crafting_data['shaping'][@hometown] if discipline == 'tinkering'
+
+    recipes = work_order_recipes(discipline)
+
+    unless info
+      Lich::Messaging.msg('bold', "WorkOrders: No crafting settings found for discipline: #{discipline}")
+      exit
+    end
+
+    item = nil
+    quantity = nil
+    if continue_order
+      item_name, quantity = resume_work_order(info['logbook'], recipes)
+      item = recipes.find { |r| r['name'] == item_name } if item_name
+    elsif !repair
+      limits = nil
+      if discipline == 'remedies' && turnin && remedy_store
+        limits = stored_remedy_limits(recipes)
+        recipes = recipes.select { |recipe| limits.key?(recipe['name']) }
+        if recipes.empty?
+          Lich::Messaging.msg('bold', "WorkOrders: No remedy in your #{remedy_store} has enough uses for a work order of #{@min_items} or more stacks of #{REMEDY_STACK_USES}.")
+          exit
+        end
+      end
+      if @settings.workorder_diff.is_a?(Hash)
+        item_name, quantity = request_work_order(recipes, info['npc-rooms'], info['npc'], info['npc_last_name'], discipline, info['logbook'], @settings.workorder_diff[discipline], limits: limits)
+      else
+        item_name, quantity = request_work_order(recipes, info['npc-rooms'], info['npc'], info['npc_last_name'], discipline, info['logbook'], @settings.workorder_diff, limits: limits)
+      end
+      item = recipes.find { |r| r['name'] == item_name }
+    end
+    tools = []
+    skill = ''
+
+    case discipline
+    when 'blacksmithing', 'weaponsmithing', 'armorsmithing'
+      materials_info = crafting_data['stock'][@workorders_materials['metal_type']]
+      skill = 'Forging'
+      tools = @settings.forging_tools
+      @belt = @settings.forging_belt
+      craft_method = if @use_own_ingot_type
+                       :forge_items_with_own_ingot
+                     else
+                       :forge_items
+                     end
+    when 'tailoring'
+      materials_info = crafting_data['stock'][@workorders_materials['fabric_type']]
+      skill = 'Outfitting'
+      @outfitting_room = @settings.outfitting_room
+      tools = @settings.outfitting_tools
+      @belt = @settings.outfitting_belt
+      if item
+        case item['chapter']
+        when 4, 2, 3
+          craft_method = :sew_items
+        when 5
+          materials_info = crafting_data['stock'][@workorders_materials['knit_type']]
+          craft_method = :knit_items
+        else
+          if item['chapter']
+            Lich::Messaging.msg('bold', "WorkOrders: Unknown chapter for tailoring item: #{item}")
+            exit
+          end
+        end
+      end
+    when 'shaping'
+      materials_info = crafting_data['stock'][@workorders_materials['wood_type']]
+      skill = 'Engineering'
+      @engineering_room = @settings.engineering_room
+      tools = @settings.shaping_tools || @settings.engineering_tools
+      @belt = @settings.engineering_belt
+      craft_method = :shape_items
+    when 'carving'
+      materials_info = if @carving_type == 'bone'
+                         crafting_data['stock'][@workorders_materials['bone_type']]
+                       else
+                         crafting_data['stock'][@workorders_materials['stone_type']]
+                       end
+      skill = 'Engineering'
+      @engineering_room = @settings.engineering_room
+      tools = @settings.carving_tools || @settings.engineering_tools
+      @belt = @settings.engineering_belt
+      craft_method = :carve_items
+    when 'remedies'
+      skill = 'Alchemy'
+      @alchemy_room = @settings.alchemy_room
+      tools = @settings.alchemy_tools
+      @belt = @settings.alchemy_belt
+      craft_method = :remedy_items
+    when 'artificing'
+      skill = 'Enchanting'
+      @enchanting_room = @settings.enchanting_room
+      tools = @settings.enchanting_tools
+      @belt = @settings.enchanting_belt
+      craft_method = :enchanting_items
+    when 'tinkering'
+      materials_info = crafting_data['stock'][@workorders_materials['wood_type'] || 'maple']
+      skill = 'Engineering'
+      @engineering_room = @settings.engineering_room
+      tools = @settings.engineering_tools
+      @belt = @settings.engineering_belt
+      craft_method = :tinker_items
+    else
+      Lich::Messaging.msg('bold', 'WorkOrders: No discipline found')
+      return
+    end
+
+    return repair_items(info, tools) if repair
+
+    if continue_order && quantity.zero?
+      complete_work_order(info)
+      repair_items(info, tools) if @workorders_repair
+      return
+    end
+
+    if DRSkill.getxp(skill) > @craft_max_mindstate
+      Lich::Messaging.msg('bold', "WorkOrders: Exiting because your current mindstate for #{skill} (#{DRSkill.getxp(skill)}) is over the set maximum craft_max_mindstate: #{@craft_max_mindstate}")
+      exit
+    end
+
+    if turnin && !continue_order && discipline == 'remedies' && remedy_store
+      bundled, status = bundle_stored_remedy(item, info['logbook'], quantity)
+      if status == :expired
+        @remedy_order_abandoned = true
+        Lich::Messaging.msg('bold', "WorkOrders: The work order expired, so stopping with #{bundled} of #{quantity} bundled.")
+      elsif bundled < quantity
+        # Not walked to the master: it would refuse the logbook, and the
+        # next plain run would throw the bundled stacks away.
+        @remedy_order_abandoned = true
+        Lich::Messaging.msg('bold', "WorkOrders: Bundled #{bundled} of #{quantity} stacks from your #{remedy_store}, so not turning the order in. Run ;workorders remedies continue to make the rest.")
+      end
+    elsif turnin && !continue_order
+      quantity.times do
+        DRCI.get_item(item['noun'], @settings.default_container)
+        bundle_item(item['noun'], info['logbook'])
+      end
+    else
+      send(craft_method, info, materials_info, item, quantity)
+    end
+
+    complete_work_order(info)
+
+    repair_items(info, tools) if @workorders_repair
+  end
+
+  def complete_work_order(info)
+    # remedy_items gave the order up on quality: the logbook can't be
+    # complete, so don't walk it to the master to be told so.
+    return if @remedy_order_abandoned
+
+    DRCI.stow_hands
+    loop do
+      unless find_npc(info['npc-rooms'], info['npc_last_name'])
+        Lich::Messaging.msg('bold', "WorkOrders: Could not find NPC #{info['npc_last_name']} in any of the expected rooms")
+        return
+      end
+      unless DRCI.get_item?("#{info['logbook']} logbook")
+        Lich::Messaging.msg('bold', "WorkOrders: Failed to get #{info['logbook']} logbook for turn-in")
+        return
+      end
+      DRC.release_invisibility
+      result = DRC.bput("give logbook to #{info['npc']}", *GIVE_LOGBOOK_SUCCESS_PATTERNS, NPC_NOT_FOUND_PATTERN)
+      if result.include?(GIVE_LOGBOOK_INCOMPLETE_PATTERN)
+        remaining = logbook_remaining(info['logbook'])
+        detail = remaining ? "still needs #{remaining} more" : 'is not complete'
+        Lich::Messaging.msg('bold', "WorkOrders: Work order #{detail} - not turned in")
+        stow_tool('logbook')
+        return
+      end
+      break unless GIVE_LOGBOOK_RETRY_PATTERNS.any? { |pattern| pattern.is_a?(Regexp) ? pattern.match?(result) : result.include?(pattern) }
+    end
+    stow_tool('logbook')
+    Lich::Messaging.msg('plain', 'WorkOrders: Work order completed and turned in')
+  end
+
+  # Read work-order logbook and return items still needed.
+  # @return [Integer, nil] remaining count, 0 if complete, nil if unreadable
+  def logbook_remaining(logbook)
+    result = DRC.bput("read my #{logbook} logbook", *READ_LOGBOOK_PATTERNS)
+    return 0 if result.include?('appears to be complete')
+
+    match = result.match(LOGBOOK_REMAINING_PATTERN)
+    return match[:remaining].to_i if match
+
+    nil
+  end
+
+  # Resume an in-progress work order from the discipline logbook.
+  # @return [Array(String, Integer)] recipe name and remaining quantity (0 if complete)
+  def resume_work_order(logbook, recipes)
+    unless DRCI.get_item?("#{logbook} logbook")
+      Lich::Messaging.msg('bold', "WorkOrders: Failed to get #{logbook} logbook")
+      exit
+    end
+
+    result = DRC.bput("read my #{logbook} logbook", *RESUME_LOGBOOK_PATTERNS)
+
+    if result.include?('appears to be complete')
+      stow_tool('logbook')
+      Lich::Messaging.msg('plain', 'WorkOrders: Logbook order complete - turning in')
+      return [nil, 0]
+    end
+
+    if result.include?('not currently tracking') || result.include?('has expired')
+      stow_tool('logbook')
+      Lich::Messaging.msg('bold', "WorkOrders: No in-progress work order in #{logbook} logbook")
+      exit
+    end
+
+    match = result.match(LOGBOOK_ITEM_PATTERN)
+    unless match
+      stow_tool('logbook')
+      Lich::Messaging.msg('bold', "WorkOrders: Could not parse item from #{logbook} logbook")
+      exit
+    end
+
+    item_desc = match[:item]
+    recipe = recipes.find { |r| r['name'] == item_desc }
+    unless recipe
+      stow_tool('logbook')
+      Lich::Messaging.msg('bold', "WorkOrders: Could not match logbook item '#{item_desc}' to a recipe")
+      exit
+    end
+
+    remaining = logbook_remaining(logbook)
+    stow_tool('logbook')
+
+    if remaining.nil?
+      Lich::Messaging.msg('bold', "WorkOrders: Could not read remaining count from #{logbook} logbook")
+      exit
+    end
+
+    if remaining.zero?
+      Lich::Messaging.msg('plain', 'WorkOrders: Logbook order complete - turning in')
+      return [recipe['name'], 0]
+    end
+
+    Lich::Messaging.msg('plain', "WorkOrders: Continuing work order for #{remaining} #{recipe['name']}")
+    [recipe['name'], remaining]
+  end
+
+  def get_tool(name)
+    DRCC.get_crafting_item(name, @bag, @bag_items, @belt, true)
+  end
+
+  def stow_tool(name)
+    DRCC.stow_crafting_item(name, @bag, @belt)
+  end
+
+  # Gets the tools repaired after a work order, skipping those named in
+  # workorders_no_repair_tools: with the character's own materials
+  # (workorders_repair_own_tools), or by leaving each at the repairer,
+  # answering its reply through the data repair_replies (a declined tool is
+  # put away; a quote or its prompt is confirmed; any other answer is put
+  # away with a message; a tool that cannot be got says so and is skipped,
+  # and one that cannot be got into the right hand, which a bare GIVE hands
+  # over, says so and is put away: see tool_to_right_hand?), then
+  # collecting the tickets carried. Nothing is left for repair when
+  # repair_replies is unusable (see repair_replies_known?).
+  #
+  # @param info [Hash] the discipline's base-crafting.yaml data
+  #   (repair-room, repair-npc)
+  # @param tools [Array<String>] the tool names
+  # @return [void]
+  def repair_items(info, tools)
+    skip = Array(@settings.workorders_no_repair_tools)
+    tools = tools.reject { |t| skip.any? { |s| t.include?(s) } } unless skip.empty?
+
+    if @settings.workorders_repair_own_tools
+      current = Room.current.id
+      DRCM.ensure_copper_on_hand(1500, @settings, @hometown)
+      DRCT.walk_to(current)
+      DRCC.repair_own_tools(get_data('crafting')['blacksmithing'][@hometown], tools, @bag, @bag_items, @belt)
+      Lich::Messaging.msg('plain', 'WorkOrders: Tool repair using own materials completed')
+      return
+    end
+
+    return unless repair_replies_known?
+
+    DRCT.walk_to info['repair-room']
+
+    tools.each do |tool_name|
+      held = held_objects.map(&:id)
+      # get_crafting_item (skip_exit) has said why; a bare give would hand
+      # over nothing, or what the right hand holds.
+      next Lich::Messaging.msg('bold', "WorkOrders: Could not get the #{tool_name} to leave for repair; skipping it.") unless get_tool(tool_name)
+      next unless tool_to_right_hand?(tool_name, held)
+
+      result = DRC.bput("give #{info['repair-npc']}", *repair_replies['offered'])
+      if repair_replies['declined'].any? { |declined| result.match?(/#{declined}/i) }
+        stow_tool(tool_name)
+      elsif repair_offered?(result)
+        confirm_repair(info, tool_name, repair_cost_copper(result))
+      else
+        Lich::Messaging.msg('bold', "WorkOrders: #{info['repair-npc']} did not take the #{tool_name} for repair (#{result.empty? ? 'no answer' : result}); putting it away.")
+        stow_tool(tool_name)
+      end
+    end
+
+    collect_tickets(info['repair-npc'])
+    Lich::Messaging.msg('plain', 'WorkOrders: Tool repair at NPC completed')
+  end
+
+  # Puts the tool just got in the right hand, by its id, for the bare GIVE,
+  # which hands over the right hand. Something held already (repair run by
+  # hand, or by restock-shop or trade, with an item held; a tool whose
+  # second give got no answer; a ticket that came late) sends the GET to
+  # the left hand, and the give would hand over what the right hand holds:
+  # the repairer quoted, and was paid for, that instead, and the tool was
+  # never offered. The tool is the object new in a hand (see got_tool). One
+  # that cannot be found in a hand or moved to the right says so and is
+  # put away, not left.
+  #
+  # @param tool_name [String] the tool, as get_tool got it
+  # @param held [Array<String, nil>] the ids in hand before the GET
+  # @return [Boolean] whether the tool is in the right hand
+  def tool_to_right_hand?(tool_name, held)
+    tool = got_tool(tool_name, held)
+    return true if tool && to_right_hand?(tool)
+
+    Lich::Messaging.msg('bold', "WorkOrders: Could not get the #{tool_name} into your right hand to leave for repair (a bare give hands over the right hand); putting it away.")
+    stow_tool(tool_name)
+    false
+  end
+
+  # The tool get_tool put in hand: the object new in a hand (by id), the
+  # one whose GameObj noun is the tool's (DRC.get_noun) first; with none
+  # new (it was held already: the GET answers "You are already holding
+  # that."), the one held object whose noun is the tool's. A ticket is never
+  # the tool: one that comes into a hand late (a second give bput gave up
+  # on that still went through) would else be handed to the repairer.
+  #
+  # @param tool_name [String] the tool, as get_tool got it
+  # @param held [Array<String, nil>] the ids in hand before the GET
+  # @return [Object, nil] its GameObj; nil when none, or more than one
+  #   held one, fits
+  def got_tool(tool_name, held)
+    noun = DRC.get_noun(tool_name).to_s.downcase
+    candidates = held_objects.select { |obj| obj.id && obj.noun.to_s.downcase != 'ticket' }
+    fresh = candidates.reject { |obj| held.include?(obj.id) }
+    return fresh.find { |obj| obj.noun.to_s.downcase == noun } || fresh.first unless fresh.empty?
+
+    same = candidates.select { |obj| obj.noun.to_s.downcase == noun }
+    same.first if same.size == 1
+  end
+
+  # Moves a held object to the right hand, by its id: SWAP moves it from
+  # the left.
+  #
+  # @param obj [Object] its GameObj
+  # @return [Boolean] whether it is in the right hand
+  def to_right_hand?(obj)
+    DRC.bput('swap', /^You move/, /^You have nothing/) if GameObj.left_hand&.id == obj.id
+    GameObj.right_hand&.id == obj.id
+  end
+
+  # Hands in each <npc> ticket carried once its look says the tool is ready,
+  # and stows what comes back. GET MY <NPC> TICKET brings any ticket of that
+  # name: society repairers all go by "clerk", so it also brings one another
+  # society's clerk holds a tool for (say, one left from a workorders run in
+  # another discipline, or by hand). A ticket the repairer does not take is
+  # put away and collection stops, rather than being handed over again
+  # forever. So is one whose look still says not ready, or never got an
+  # answer, after TICKET_WAIT_POLLS waits (see ticket_wait), and one more
+  # after TICKET_LIMIT were handed in. Each says so.
+  #
+  # A bare GIVE hands over the right hand, and the hands may hold something
+  # already (repair run by hand, or by restock-shop or trade, with an item
+  # held; a tool a second give got no answer for; the ticket confirm_repair
+  # could not put away). A <npc> ticket already held is handed in first,
+  # with no GET: while it is held, the GET answers "You are already
+  # holding that." and brings no other. Otherwise the GET needs a free hand,
+  # so with both full the right hand is put away first, and the ticket got
+  # is the <npc> ticket new in a hand (see ticket_got). Either way the
+  # ticket goes to the right hand by its id (see ticket_to_right_hand)
+  # before it is looked at and handed in. After each hand-in both hands are put away
+  # (stow_tool), the tool handed back and anything that was held with it.
+  #
+  # @param npc [String] the repairer (repair-npc)
+  # @return [void]
+  def collect_tickets(npc)
+    handed = 0
+    loop do
+      ticket = held_ticket(npc)
+      unless ticket
+        return unless hand_free_for_ticket?(npc)
+        return unless (ticket = ticket_got(npc))
+      end
+      return stop_collecting(npc, "Handed in #{TICKET_LIMIT} #{npc} tickets already", 'Hand in the rest yourself.') if handed >= TICKET_LIMIT
+
+      unready = ticket_to_right_hand(npc, ticket) || ticket_unready(npc)
+      return stop_collecting(npc, unready, 'Hand it, and any more you carry, in yourself.') if unready
+
+      reply = DRC.bput("give #{npc}", *repair_replies['ticket_handed'], *repair_replies['ticket_not_taken'])
+      return ticket_not_taken(npc, reply) unless repair_replies['ticket_handed'].any? { |taken| reply.match?(/#{taken}/i) }
+
+      handed += 1
+      pause 1
+      stow_tool(DRC.right_hand) if DRC.right_hand
+      stow_tool(DRC.left_hand) if DRC.left_hand
+    end
+  end
+
+  # Whether a hand is free for the next ticket's GET: with both full, the
+  # right hand is put away first. Says so when it would not go.
+  #
+  # @param npc [String] the repairer (repair-npc)
+  # @return [Boolean]
+  def hand_free_for_ticket?(npc)
+    return true unless DRC.right_hand && DRC.left_hand
+
+    stow_tool(DRC.right_hand)
+    return true unless DRC.right_hand && DRC.left_hand
+
+    Lich::Messaging.msg('bold', "WorkOrders: Both hands are full and the #{DRC.right_hand} would not go away; collecting no more #{npc} tickets this run. Hand in yourself any #{npc} tickets you carry.")
+    false
+  end
+
+  # @return [Array<Object>] the GameObj of each hand holding something
+  def held_objects
+    [GameObj.right_hand, GameObj.left_hand].compact.reject { |obj| obj.name.to_s == 'Empty' }
+  end
+
+  # A <npc> ticket in a hand, the right one first (see npc_ticket?).
+  #
+  # @param npc [String] the repairer (repair-npc)
+  # @return [Object, nil] its GameObj
+  def held_ticket(npc)
+    held_objects.find { |obj| npc_ticket?(obj, npc) }
+  end
+
+  # Whether a hand's object is a <npc> ticket: it has an id, its noun is
+  # ticket and its name has the repairer's name as a word, as GET MY <NPC>
+  # TICKET takes one (taskmaster's repairer_ticket? matches the same).
+  #
+  # @param obj [Object] a hand's GameObj
+  # @param npc [String] the repairer (repair-npc)
+  # @return [Boolean]
+  def npc_ticket?(obj, npc)
+    !obj.id.nil? && obj.noun.to_s == 'ticket' && obj.name.to_s.match?(/\b#{Regexp.escape(npc)}\b/i)
+  end
+
+  # GETs a <npc> ticket and gives the <npc> ticket new in a hand (by id;
+  # see npc_ticket?), looked for TICKET_IN_HAND_POLLS times 0.1 s apart.
+  # lich-5's get_item? looks only for the noun, so a ticket of another name
+  # held makes it true whatever the GET did, and at once: with no new <npc>
+  # ticket in a hand, the GET brought nothing (no <npc> ticket left), as
+  # when get_item? is false. Anything else new in a hand (the tool of the
+  # last hand-in, shown late) is not taken for the ticket.
+  #
+  # @param npc [String] the repairer (repair-npc)
+  # @return [Object, nil] the ticket's GameObj; nil when none was got
+  def ticket_got(npc)
+    held = held_objects.map(&:id)
+    return unless DRCI.get_item?("#{npc} ticket")
+
+    TICKET_IN_HAND_POLLS.times do
+      found = held_objects.find { |obj| !held.include?(obj.id) && npc_ticket?(obj, npc) }
+      return found if found
+
+      pause 0.1
+    end
+    nil
+  end
+
+  # Moves the ticket to the right hand, by its id (see to_right_hand?).
+  #
+  # @param npc [String] the repairer (repair-npc)
+  # @param ticket [Object] the ticket's GameObj
+  # @return [String, nil] why it could not be, or nil once it is there
+  def ticket_to_right_hand(npc, ticket)
+    return if to_right_hand?(ticket)
+
+    "Could not move the #{npc} ticket to your right hand"
+  end
+
+  # Waits on the ticket in hand (ticket_wait) and says why it is not to be
+  # handed in, if it is not.
+  #
+  # @param npc [String] the repairer (repair-npc)
+  # @return [String, nil] why it is not ready, or nil when it is
+  def ticket_unready(npc)
+    waits = "#{TICKET_WAIT_POLLS} waits of #{TICKET_WAIT_SECONDS} s"
+    case ticket_wait
+    when :not_ready then "The #{npc} ticket is still not ready after #{waits}"
+    when :unanswered then "The #{npc} ticket's look got no answer in #{TICKET_WAIT_POLLS + 1} looks with #{waits} between"
+    end
+  end
+
+  # Looks at the ticket until it says the tool is ready, looking again every
+  # TICKET_WAIT_SECONDS up to TICKET_WAIT_POLLS times (so up to
+  # TICKET_WAIT_POLLS + 1 looks).
+  #
+  # @return [Symbol] :ready; :not_ready when it never said ready and some
+  #   look said not ready; :unanswered when no look got an answer (each of
+  #   those waited out DRC.bput's 15 s too)
+  def ticket_wait
+    answered = false
+    polls = 0
+    loop do
+      look = DRC.bput('look at my ticket', repair_replies['ready'], repair_replies['not_ready'])
+      return :ready if look.match?(/#{repair_replies['ready']}/i)
+
+      answered ||= !look.empty?
+      return answered ? :not_ready : :unanswered if polls >= TICKET_WAIT_POLLS
+
+      polls += 1
+      pause TICKET_WAIT_SECONDS
+    end
+  end
+
+  # Stops collection at a ticket the repairer did not take. Only society
+  # repairers share a name ("clerk"), so only a clerk's ticket may be
+  # another repairer's; a named repairer's (Rangu's) is told to be handed in
+  # by hand.
+  #
+  # @param npc [String] the repairer (repair-npc)
+  # @param reply [String] what DRC.bput handed back for the give
+  # @return [void]
+  def ticket_not_taken(npc, reply)
+    why = "#{npc} did not take the #{npc} ticket (#{reply.empty? ? 'no answer' : reply})"
+    return stop_collecting(npc, why, "Hand it, and any more #{npc} tickets you carry, in yourself.") unless npc.casecmp?('clerk')
+
+    stop_collecting(npc, "#{why}: another repairer's, perhaps, such as another society's clerk",
+                    'Take it to the repairer who holds that tool, and hand in yourself any more clerk tickets you carry; until then later runs likely stop at it too.')
+  end
+
+  # Puts the ticket in hand away and says why no more are collected, and
+  # what the player should do with the tickets left.
+  #
+  # @param npc [String] the repairer (repair-npc)
+  # @param why [String] what stopped collection
+  # @param advice [String] what to do with the ticket put away and the rest
+  # @return [void]
+  def stop_collecting(npc, why, advice)
+    stowed = DRCI.put_away_item?("#{npc} ticket")
+    Lich::Messaging.msg('bold', "WorkOrders: #{why}. #{stowed ? 'Put it away' : 'Could not put it away'}; collecting no more tickets this run. #{advice}")
+  end
+
+  # Whether the answer to the first give asks for a second one: the quote or
+  # its bare prompt (a quote pattern changed in data/custom may match the
+  # cost alone). A refusal is checked before this.
+  #
+  # @param reply [String] what DRC.bput handed back
+  # @return [Boolean]
+  def repair_offered?(reply)
+    [repair_replies['quote'], repair_replies['prompt']].any? { |pattern| reply.match?(/#{pattern}/i) }
+  end
+
+  # What repairers answer when handed a tool (data/base-crafting.yaml
+  # repair_replies, shared with taskmaster), each of REPAIR_REPLY_KEYS
+  # present and usable: see complete_repair_replies.
+  #
+  # @return [Hash{String => String, Array<String>}, nil] nil when even the
+  #   shipped data has not every one
+  def repair_replies
+    return @repair_replies if @repair_replies_checked
+
+    @repair_replies_checked = true
+    @repair_replies = complete_repair_replies(get_data('crafting')['repair_replies'])
+  end
+
+  # The repair_replies keys repair uses, and those of them that are lists of
+  # patterns (each other one is a single pattern). taskmaster.lic has the
+  # same pair; spec/base_crafting_repair_replies_spec.rb checks both against
+  # the shipped data.
+  REPAIR_REPLY_KEYS = %w[quote prompt offered declined ticket need_coin ready not_ready ticket_handed ticket_not_taken].freeze
+  REPAIR_REPLY_LISTS = %w[offered declined ticket_handed ticket_not_taken].freeze
+
+  # Whether repair has every reply it needs (repair_replies is not nil).
+  #
+  # @return [Boolean]
+  def repair_replies_known?
+    !repair_replies.nil?
+  end
+
+  # The repair replies get_data found, with each one missing or unusable
+  # taken from the shipped data/base-crafting.yaml. A copy in data/custom
+  # replaces the shipped file whole (lich-5 get_data), so one from before
+  # repair_replies was added has none, and a hand-edited one may hold a list
+  # where a pattern belongs. Says once which keys came from the shipped file;
+  # when that file lacks some too, says so and gives nil, and repair is
+  # skipped rather than waiting on replies that cannot match.
+  #
+  # @param found [Object] get_data('crafting')['repair_replies']
+  # @return [Hash{String => String, Array<String>}, nil]
+  def complete_repair_replies(found)
+    found = {} unless found.is_a?(Hash)
+    stale = REPAIR_REPLY_KEYS.reject { |key| repair_reply_usable?(key, found[key]) }
+    return found if stale.empty?
+
+    shipped = shipped_repair_replies
+    unusable = stale.reject { |key| repair_reply_usable?(key, shipped[key]) }
+    if unusable.empty?
+      Lich::Messaging.msg('bold', "WorkOrders: data/custom/base-crafting.yaml has no usable repair_replies #{stale.join(', ')} (a copy from before they were added?); using the shipped data/base-crafting.yaml's. Update that copy.")
+      return found.merge(shipped.slice(*stale))
+    end
+
+    Lich::Messaging.msg('bold', "WorkOrders: base-crafting.yaml has no usable repair_replies #{stale.join(', ')}, and the shipped data/base-crafting.yaml has none for #{unusable.join(', ')}; tools are not left for repair or collected. Update dr-scripts.")
+    nil
+  end
+
+  # The repair_replies of the shipped data/base-crafting.yaml, read past any
+  # copy in data/custom; empty when the file cannot be read. Read the way
+  # lich-5's get_data reads it (YAML.unsafe_load_file), so a tag, Symbol or
+  # Date added to the file later does not hide every reply.
+  #
+  # @return [Hash]
+  def shipped_repair_replies
+    data = YAML.unsafe_load_file(File.join(SCRIPT_DIR, 'data', 'base-crafting.yaml'))
+    replies = data['repair_replies'] if data.is_a?(Hash)
+    replies.is_a?(Hash) ? replies : {}
+  rescue SystemCallError, Psych::Exception
+    {}
+  end
+
+  # Whether a repair_replies value is of the kind its key needs: a non-empty
+  # list of patterns for REPAIR_REPLY_LISTS, else one pattern.
+  #
+  # @param key [String]
+  # @param value [Object]
+  # @return [Boolean]
+  def repair_reply_usable?(key, value)
+    return repair_pattern?(value) unless REPAIR_REPLY_LISTS.include?(key)
+
+    value.is_a?(Array) && !value.empty? && value.all? { |pattern| repair_pattern?(pattern) }
+  end
+
+  # Whether a value is a pattern DRC.bput can take: a non-empty String that
+  # makes a valid regular expression.
+  #
+  # @param value [Object]
+  # @return [Boolean]
+  def repair_pattern?(value)
+    return false unless value.is_a?(String) && !value.empty?
+
+    Regexp.new(value)
+    true
+  rescue RegexpError
+    false
+  end
+
+  # Parse the copper cost out of the clerk's repair quote. Repair prices are
+  # quoted in the base coin of the local currency, so the number is already in
+  # coppers. Returns nil if no cost could be read.
+  def repair_cost_copper(quote)
+    match = quote.match(/([\d,]+)/)
+    match && match[1].delete(',').to_i
+  end
+
+  # Hand the item over to finalize a repair. If the clerk says we need more
+  # coin, withdraw 10x the quoted cost from the bank, walk back, and retry;
+  # a withdrawal that fails walks back too and skips the tool, so the rest
+  # are offered, and the tickets collected, at the repairer, not at the bank.
+  # Walking away and re-offering the tool restarts the clerk's two-give
+  # handshake, so after a bank run the next give is a fresh quote rather than
+  # the ticket; treat that quote as a normal step (refresh the cost and give
+  # again) instead of an unexpected response.
+  def confirm_repair(info, tool_name, cost)
+    attempts = 0
+    loop do
+      result = DRC.bput("give #{info['repair-npc']}", repair_replies['ticket'], repair_replies['need_coin'], repair_replies['quote'], repair_replies['prompt'])
+      case result
+      when /#{repair_replies['ticket']}/i
+        break
+      when /#{repair_replies['quote']}/i, /#{repair_replies['prompt']}/i
+        new_cost = repair_cost_copper(result)
+        cost = new_cost if new_cost
+      when /#{repair_replies['need_coin']}/i
+        attempts += 1
+        if cost.nil? || attempts > 3
+          Lich::Messaging.msg('bold', "WorkOrders: Unable to fund repair of #{tool_name}; skipping.")
+          stow_tool(tool_name)
+          return
+        end
+        Lich::Messaging.msg('plain', "WorkOrders: Short on coin; withdrawing #{cost * 10} for #{tool_name} repair.")
+        stow_tool(tool_name)
+        unless DRCM.ensure_copper_on_hand(cost * 10, @settings, @hometown)
+          Lich::Messaging.msg('bold', "WorkOrders: Bank withdrawal failed; skipping #{tool_name} repair.")
+          # The bank run leaves us at the bank, failed or not: the rest of the
+          # tools are offered, and the tickets collected, at the repairer.
+          DRCT.walk_to(info['repair-room'])
+          return
+        end
+        DRCT.walk_to(info['repair-room'])
+        # Got again as repair_items gets it: checked, and into the right
+        # hand by its id, as a bare GIVE hands over the right hand.
+        held = held_objects.map(&:id)
+        unless get_tool(tool_name) && tool_to_right_hand?(tool_name, held)
+          Lich::Messaging.msg('bold', "WorkOrders: Could not get the #{tool_name} back after the bank run; skipping its repair.")
+          return
+        end
+      else
+        Lich::Messaging.msg('bold', "WorkOrders: Unexpected response finalizing #{tool_name} repair; skipping.")
+        return
+      end
+    end
+    unless DRCI.put_away_item?('ticket')
+      Lich::Messaging.msg('bold', 'WorkOrders: Failed to stow repair ticket')
+    end
+  end
+
+  # The base-recipes.yaml recipes a work order for the discipline may name:
+  # those whose name matches one of the user's workorder_recipes patterns for
+  # it, or else every recipe marked work_order. Carving keeps only the
+  # carving_workorder_material_type material. Recipes made from stand-alone
+  # instructions (`instructions: true`) are never chosen: they have no book
+  # chapter, and remedy_items calls remedy.lic with the 8-argument book form.
+  #
+  # @param discipline [String] the work order discipline, e.g. 'remedies'
+  # @return [Array<Hash>] the recipes, in base-recipes.yaml order
+  def work_order_recipes(discipline)
+    book_recipes = get_data('recipes').crafting_recipes.reject { |recipe| recipe['instructions'] }
+    recipes = if @recipe_overrides[discipline]
+                book_recipes.select { |recipe| recipe['type'] =~ /#{discipline}/i && @recipe_overrides[discipline].find { |name| recipe['name'] =~ /#{name}/i } }
+              else
+                book_recipes.select { |recipe| recipe['work_order'] && recipe['type'] =~ /#{discipline}/i }
+              end
+    return recipes unless discipline == 'carving'
+
+    recipes.select { |x| x['material'] == @carving_type }
+  end
+
+  def find_recipe(materials_info, recipe, quantity)
+    items_per_stock = materials_info['stock-volume'] / recipe['volume']
+    spare_stock = (materials_info['stock-volume'] % recipe['volume']).nonzero?
+
+    scrap = spare_stock || (quantity % items_per_stock).nonzero?
+
+    [recipe, items_per_stock, spare_stock, scrap]
+  end
+
+  def go_door
+    fput('open door')
+    DRC.fix_standing
+    fput('go door')
+  end
+
+  def carve_items(info, materials_info, item, quantity)
+    DRCM.ensure_copper_on_hand(@cash_on_hand || 5000, @settings, @hometown)
+    recipe, items_per_stock, spare_stock, scrap = find_recipe(materials_info, item, quantity)
+    material_volume = 0
+    bone_carving = recipe['material'] == 'bone'
+
+    if DRCI.get_item?('surface polish')
+      count_result = DRC.bput('count my polish', /^[^"]*?\KThe surface polish has \d+ uses remaining/i)
+      match = count_result.match(POLISH_COUNT_PATTERN)
+      if match && match[:count].to_i < 3
+        DRCI.dispose_trash('polish', @worn_trashcan, @worn_trashcan_verb)
+        DRCT.order_item(info['polish-room'], info['polish-number'])
+      end
+    else
+      DRCT.order_item(info['polish-room'], info['polish-number'])
+    end
+    stow_tool('polish')
+
+    order_parts(recipe['part'], quantity) if recipe['part']
+
+    quantity.times do |count|
+      DRCI.dispose_trash("#{materials_info['stock-name']} #{MATERIAL_NOUNS[material_volume]}", @worn_trashcan, @worn_trashcan_verb) if count.positive? && spare_stock
+      if items_per_stock.zero? || (count % items_per_stock).zero?
+        if count.positive?
+          go_door if XMLData.room_title.include?('Workshop')
+          pause 0.5 until Room.current.id
+        end
+        if bone_carving
+          DRC.bput("get my #{materials_info['stock-name']} stack", '^What were', '^You get', '^You pick')
+          while DRC.bput("count my #{materials_info['stock-name']} stack", '^You count.*\d+', '^I could not').scan(/\d+/).first.to_i < recipe['volume']
+            DRCT.order_item(info['stock-room'], materials_info['stock-number'])
+            DRC.bput('combine', 'combine')
+          end
+        else
+          DRCT.order_item(info['stock-room'], materials_info['stock-number'])
+          if @engineering_room
+            fput('tap my deed')
+            material_volume = materials_info['stock-volume']
+          else
+            material_volume = 0
+          end
+        end
+        DRCI.stow_hands
+      end
+
+      if !bone_carving
+        rock_result = DRC.bput("get #{materials_info['stock-name']} #{MATERIAL_NOUNS[material_volume]}", '^You get', '^What were', '^You are not strong', '^You pick up', /^[^"]*?but can't quite lift it/i)
+        DRCC.find_shaping_room(@hometown, @engineering_room) unless rock_result =~ /You are not strong|but can't quite lift it/i
+      else
+        DRCC.find_shaping_room(@hometown, @engineering_room)
+      end
+      DRC.bput('swap', 'You move') if DRC.right_hand =~ /#{@noun}/i
+
+      DRC.wait_for_script_to_complete('carve', [recipe['chapter'], recipe['name'], materials_info['stock-name'], bone_carving ? 'stack' : MATERIAL_NOUNS[material_volume], recipe['noun']])
+
+      material_volume = materials_info['stock-volume'] if material_volume.zero?
+      material_volume -= recipe['volume']
+
+      bundle_item(recipe['noun'], info['logbook'])
+    end
+    if bone_carving
+      fput("get my #{materials_info['stock-name']} stack")
+      if checkleft || checkright
+        DRCI.stow_hands
+        DRCI.dispose_trash("#{materials_info['stock-name']} stack", @worn_trashcan, @worn_trashcan_verb) unless @retain_crafting_materials
+      end
+    elsif scrap
+      DRCI.dispose_trash("#{materials_info['stock-name']} #{MATERIAL_NOUNS[material_volume]}", @worn_trashcan, @worn_trashcan_verb)
+    end
+    go_door if XMLData.room_title.include?('Workshop')
+  end
+
+  def shape_items(info, materials_info, item, quantity)
+    DRCM.ensure_copper_on_hand(@cash_on_hand || 10_000, @settings, @hometown)
+    recipe, items_per_stock, spare_stock, scrap = find_recipe(materials_info, item, quantity)
+
+    quantity.times do |count|
+      if items_per_stock.zero? || (count % items_per_stock).zero?
+        if count.positive? && spare_stock && !@retain_crafting_materials
+          DRCI.dispose_trash("#{materials_info['stock-name']} lumber", @worn_trashcan, @worn_trashcan_verb)
+        elsif count.positive? && spare_stock && @retain_crafting_materials
+          DRC.bput('stow feet', '^You put', '^What', '^Stow what?')
+          DRC.bput("get my #{materials_info['stock-name']} lumber", '^What were', '^You get')
+          DRC.bput("get my other #{materials_info['stock-name']} lumber", '^What were', '^You get')
+          DRC.bput('combine', 'combine')
+          stow_tool(DRC.left_hand)
+          stow_tool(DRC.right_hand)
+        end
+
+        if count.positive?
+          go_door if XMLData.room_title.include?('Workshop')
+          pause 0.5 until Room.current.id
+        end
+        DRC.bput("get my #{materials_info['stock-name']} lumber", '^What were', '^You get')
+        while DRC.bput("count my #{materials_info['stock-name']} lumber", '^You count.*\d+', '^I could not').scan(/\d+/).first.to_i < recipe['volume']
+          DRCT.order_item(info['stock-room'], materials_info['stock-number'])
+          DRC.bput('combine', 'combine')
+        end
+        stow_tool('lumber')
+
+        buy_parts(recipe['part'], info['part-room'])
+        DRCC.find_shaping_room(@hometown, @engineering_room)
+      end
+
+      DRC.wait_for_script_to_complete('shape', ['log', recipe['chapter'], recipe['name'], materials_info['stock-name'], recipe['noun']])
+      result = DRC.bput('read my engineering logbook', *READ_LOGBOOK_PATTERNS)
+      match = result.match(LOGBOOK_REMAINING_PATTERN)
+      if match
+        log_num = match[:remaining].to_i
+        break if count + 1 + log_num != quantity
+      end
+    end
+
+    DRCI.dispose_trash("#{materials_info['stock-name']} lumber", @worn_trashcan, @worn_trashcan_verb) if scrap && !@retain_crafting_materials
+    if @retain_crafting_materials
+      stow_tool(DRC.left_hand)
+      stow_tool(DRC.right_hand)
+      if scrap
+        DRC.bput('stow feet', '^You put', '^What', '^Stow what?')
+        DRC.bput("get my #{materials_info['stock-name']} lumber", '^What were', '^You get')
+        DRC.bput("get my other #{materials_info['stock-name']} lumber", '^What were', '^You get')
+        DRC.bput('combine', 'combine')
+        stow_tool(DRC.left_hand)
+        stow_tool(DRC.right_hand)
+      end
+    end
+    go_door if XMLData.room_title.include?('Workshop')
+  end
+
+  def buy_parts(parts, partroom)
+    parts&.each do |part|
+      DRCT.buy_item(partroom, part)
+      stow_tool(part)
+    end
+  end
+
+  def order_parts(parts, quantity)
+    parts&.each do |part|
+      data = @recipe_parts[part][@hometown]
+      quantity.times do
+        if data['part-number']
+          DRCT.order_item(data['part-room'], data['part-number'])
+        else
+          DRCT.buy_item(data['part-room'], part)
+        end
+        stow_tool(part)
+      end
+    end
+  end
+
+  # Replies to COUNT of a piece of cloth or yarn: the yards, or none found.
+  STOCK_COUNT_YARDS = /^You count out (\d+) yards/.freeze
+  STOCK_COUNT_REPLIES = [STOCK_COUNT_YARDS, /^I could not find/, /^What were you/].freeze
+
+  # Replies to COMBINE of two pieces of cloth or yarn. A spool of yarn holds
+  # at most 400 yards; a COMBINE past that is refused and leaves both pieces
+  # in hand (2026-11-24: "[workorders]>combine wool yarn with wool yarn" /
+  # "The spool is not large enough to combine both threads.  Perhaps you
+  # could break them apart and combine smaller portions to a maximum of 400
+  # yards of thread.").
+  FABRIC_COMBINE_REPLIES = [
+    /^You combine/,
+    /^The spool is not large enough to combine both threads/,
+    /^Those items cannot be combined/,
+    /^You must be holding both/
+  ].freeze
+
+  # The yards of +material+ in the crafting bag, every piece counted where
+  # it lies, by ordinal ("count second yarn in my tote"); nothing is got or
+  # combined. Cloth and yarn used to be combined into one stack and only it
+  # counted, which waited out a refusal at a full spool, left both hands
+  # full and counted one piece of the two (2026-11-24). A piece whose COUNT
+  # gives no yards counts as none, so too much is bought rather than too
+  # little.
+  #
+  # @param material [String] e.g. 'burlap cloth', 'yarn'
+  # @return [Integer] yards
+  def stock_yards(material)
+    pieces = DRCI.count_items_in_container(material, @bag)
+    $ORDINALS.first(pieces).sum do |ordinal|
+      DRC.bput("count #{ordinal} #{material} in my #{@bag}", *STOCK_COUNT_REPLIES)[STOCK_COUNT_YARDS, 1].to_i
+    end
+  end
+
+  # Throws away every piece of +material+ in the crafting bag: what is left
+  # of the order's material, which used to be one stack. Each piece is got
+  # from the bag first, so dispose_trash finds it in hand: its own GET is
+  # unscoped and would take the material from whichever container it
+  # reaches first. A GET that fails ends it, throwing nothing else away.
+  #
+  # @param material [String] e.g. 'burlap cloth', 'wool yarn'
+  # @return [void]
+  def dispose_stock(material)
+    DRCI.count_items_in_container(material, @bag).times do
+      break unless DRCI.get_item?(material, @bag)
+
+      DRCI.dispose_trash(material, @worn_trashcan, @worn_trashcan_verb)
+    end
+  end
+
+  # Buys +stock_needed+ pieces of cloth or yarn, combining each into the
+  # one bought before it, and puts them in the crafting bag. Pieces already
+  # in the bag are left alone: sew adds one to a short piece when it needs
+  # to. When a full spool refuses a combine, one piece goes in the bag and
+  # the next is combined into the other.
+  #
+  # @param stock_room [Integer]
+  # @param stock_needed [Integer] pieces to buy
+  # @param stock_number [Integer]
+  # @param type [String] 'burlap cloth', 'yarn'
+  # @return [void]
+  def order_fabric(stock_room, stock_needed, stock_number, type)
+    stock_needed.times do
+      DRCT.order_item(stock_room, stock_number)
+      next unless DRC.left_hand && DRC.right_hand
+
+      DRC.bput("combine #{type} with #{type}", *FABRIC_COMBINE_REPLIES)
+      stow_tool(type) if DRC.left_hand && DRC.right_hand
+    end
+    stow_tool(type)
+  end
+
+  def sew_items(info, materials_info, recipe, quantity)
+    DRCM.ensure_copper_on_hand(@cash_on_hand || 5000, @settings, @hometown)
+
+    existing = stock_yards("#{materials_info['stock-name']} cloth")
+    stock_needed = ((quantity * recipe['volume'] - existing) / 10.0).ceil
+    order_fabric(info['stock-room'], stock_needed, materials_info['stock-number'], "#{materials_info['stock-name']} cloth")
+    order_parts(recipe['part'], quantity) if recipe['part']
+
+    DRCC.find_sewing_room(@hometown, @outfitting_room)
+
+    quantity.times do |count|
+      DRC.wait_for_script_to_complete('sew', ['log', 'sewing', recipe['chapter'], recipe['name'], materials_info['stock-name'], recipe['noun']])
+      result = DRC.bput('read my outfitting logbook', *READ_LOGBOOK_PATTERNS)
+      match = result.match(LOGBOOK_REMAINING_PATTERN)
+      if match
+        log_num = match[:remaining].to_i
+        break if count + 1 + log_num != quantity
+      end
+    end
+    leftover = (quantity * recipe['volume']) % 10 != 0
+    dispose_stock("#{materials_info['stock-name']} cloth") if leftover && !@retain_crafting_materials
+    stow_tool(DRC.left_hand) if @retain_crafting_materials
+    stow_tool(DRC.right_hand) if @retain_crafting_materials
+  end
+
+  def knit_items(info, materials_info, recipe, quantity)
+    DRCM.ensure_copper_on_hand(@cash_on_hand || 5000, @settings, @hometown)
+
+    existing = stock_yards('yarn')
+    stock_needed = ((quantity * recipe['volume'] - existing) / 100.0).ceil
+    order_fabric(info['stock-room'], stock_needed, materials_info['stock-number'], 'yarn')
+
+    DRCC.find_sewing_room(@hometown, @outfitting_room)
+
+    quantity.times do |count|
+      DRC.wait_for_script_to_complete('sew', ['log', 'knitting', recipe['chapter'], recipe['name'], materials_info['stock-name'], recipe['noun']])
+      result = DRC.bput('read my outfitting logbook', *READ_LOGBOOK_PATTERNS)
+      match = result.match(LOGBOOK_REMAINING_PATTERN)
+      if match
+        log_num = match[:remaining].to_i
+        break if count + 1 + log_num != quantity
+      end
+    end
+    leftover = (quantity * recipe['volume']) % 10 != 0
+    # The order's own yarn: info['knit-stock-name'] left base-crafting.yaml
+    # long ago, which made this " yarn".
+    dispose_stock("#{materials_info['stock-name']} yarn") if leftover && !@retain_crafting_materials
+    stow_tool(DRC.left_hand) if @retain_crafting_materials
+    stow_tool(DRC.right_hand) if @retain_crafting_materials
+  end
+
+  def order_rem(stock_room, stock_needed, stock_number)
+    stock_needed.times do
+      DRCT.order_item(stock_room, stock_number)
+      stow_tool(DRC.left_hand)
+      stow_tool(DRC.right_hand)
+      next unless DRC.left_hand && DRC.right_hand
+    end
+  end
+
+  def gather_process_herb(herb, herb_volume_to_purchase)
+    Lich::Messaging.msg('plain', "WorkOrders: Gathering herb: #{herb}")
+    DRC.wait_for_script_to_complete('alchemy', [herb, 'forage', herb_volume_to_purchase])
+    DRC.wait_for_script_to_complete('alchemy', [herb, 'prepare'])
+  end
+
+  # Function which will attempt to combine any stacks of herbs in your inventory, will count them, and determine if more need to be ordered.
+  def count_combine_rem(stock_room, quantity, herb, herb_stock, is_herb2 = false)
+    # Initialize variables
+    found_stack = true
+    herb_volume_total = 0
+    last_herb_volume = 0
+    last_descriptor = ''
+
+    # We have to only ever use the last word in a multi-word herb.  We will need to be careful when counting because of this.
+    # This is to resolve "red flower" vs "blue flower" because "count third red flower in my bag" fails.
+    # We must instead do a generic "tap third flower in my bag" and determine if we're tapping the right kind of flowers from the response, then actually count them.
+    herb_for_tapping = herb.gsub(/\s+/m, ' ').strip.split(' ').last
+
+    # Calculate the volume of the herbs that we will be searching our inventory for and/or buying.
+    # Assume that each unit we need to craft will take 25 volumes of our herb. If it's a second herb, it requires a minimum of one volume, but may require more.
+    need_herb_volume = is_herb2 ? (quantity * 2) : (quantity * 25)
+
+    # Loop through all the stacks of herbs we might have in our backpack and find out how much volume we have total.
+    ordinals = $ORDINALS.dup
+    loop do
+      stack_descriptor = ordinals.shift
+
+      # TODO: Solve the Inkin problem, which (very rarely) results in never counting any herbs, and always buying extra.
+      # The "You lightly tap" result here is what happens if you try to do this in a room with somebody having a name that start with "In" .... like... "Inkin"
+      # example:
+      #   [workorders]>tap first flower in my haversack
+      #   You lightly tap Inkin on the shoulder.
+      tap_result = DRC.bput("tap #{stack_descriptor} #{herb_for_tapping} in my #{@bag}", '^You tap (.*) inside your', '^I could not find', '^You lightly tap')
+      match = tap_result.match(TAP_HERB_PATTERN)
+      if match.nil?
+        herb_volume = 0
+        found_stack = false
+      else
+        tap_item = match[:item]
+        # Check to see if the generic item we just tapped matches the exact item we are looking for.
+        herb_volume = if tap_item.include?(herb)
+                        count_result = DRC.bput("count #{stack_descriptor} #{herb_for_tapping} in my #{@bag}", '^I could not find', '^You count out \d+ pieces.')
+                        count_match = count_result.match(HERB_COUNT_PATTERN)
+                        count_match ? count_match[:count].to_i : 0
+                      else
+                        # Since this looks like the wrong item, we can't count its volume, and we just move on.
+                        0
+                      end
+      end
+
+      if herb_volume.positive?
+        herb_volume_total += herb_volume
+
+        # For convenience, if the volumes of the last herb, and this herb, add up to 75 or less, we will combine them.
+        if (herb_volume + last_herb_volume) <= 75 && last_herb_volume.positive?
+          DRC.bput("get #{stack_descriptor} #{herb_for_tapping} from my #{@bag}", '^You get')
+          DRC.bput("get #{last_descriptor} #{herb_for_tapping} from my #{@bag}", '^You get')
+          case DRC.bput('combine', '^You combine', '^That stack of herbs')
+          # If we combine the stacks, we have to account for the fact that we now have one less stack, which means we have to add this descriptor back to our array.
+          # If for some reason we can't seem to combine these, then simply store them back in our bag and keep going.
+          when 'You combine'
+            last_herb_volume = herb_volume + last_herb_volume
+            ordinals.unshift(stack_descriptor)
+          end
+          stow_tool(DRC.left_hand)
+          stow_tool(DRC.right_hand)
+        else
+          # We can't do any combining with this herb, but let's remember it in case the next herb can combine with it.
+          last_descriptor = stack_descriptor
+          last_herb_volume = herb_volume
+        end
+      end
+      break unless found_stack && ordinals.count.positive?
+    end
+
+    # Determine how much volume we are short.
+    # The assumption here is that each stack of what is ordered is 25 pieces.
+    herb_volume_to_purchase = need_herb_volume - herb_volume_total
+    return unless herb_volume_to_purchase.positive?
+
+    herb_to_purchase = (herb_volume_to_purchase / 25.0).ceil
+    gather_process_herb(herb, herb_volume_to_purchase) if herb_stock.nil? || @workorders_override_store
+    order_rem(stock_room, herb_to_purchase, herb_stock) if herb_stock && !@workorders_override_store
+    stow_tool(DRC.left_hand)
+    stow_tool(DRC.right_hand)
+  end
+
+  # Makes and bundles +quantity+ stacks of a remedy for an alchemy work
+  # order: buys or gathers the herbs, then runs remedy.lic and bundles what
+  # it makes with the logbook, until the order has all its stacks.
+  #
+  # One craft can make several stacks. remedy puts in the whole herb stack
+  # it gathers, and count_combine_rem combines the herbs it buys into stacks
+  # of up to 75, so a 2-stack order's herbs can go into one craft that makes
+  # 10 uses. The logbook takes 5-use stacks only ("You notice the workorder
+  # calls for stacks of 5"), so bundle_remedy_stacks cuts the product into
+  # stacks of 5 and bundles as many as the order still needs. The herbs are
+  # topped up before every craft after the first, since the one before may
+  # have used up what the order bought.
+  #
+  # With workorders_remedy_container set, stacks kept there from earlier
+  # orders are bundled first (bundle_stored_remedy), and only what they
+  # don't cover is crafted; each craft's leftover uses go there.
+  #
+  # A remedy the logbook refuses for quality is thrown away and made again
+  # with fresh herbs, up to REMEDY_QUALITY_RETRIES times. Past that the order
+  # is given up and @remedy_order_abandoned is set, so work_order doesn't try
+  # to turn in a logbook it knows is short.
+  #
+  # @param info [Hash] the hometown's alchemy work order data (stock-room,
+  #   logbook, catalyst)
+  # @param _materials_info [Hash] unused
+  # @param recipe [Hash] the base-recipes.yaml remedies entry
+  # @param quantity [Integer] how many stacks the work order needs
+  # @return [void]
+  # @raise [SystemExit] when remedy.lic leaves no product in hand: Lich gives
+  #   no exit status, and the product in hand is remedy's success signal
+  #   (remedy.lic header)
+  def remedy_items(info, _materials_info, recipe, quantity)
+    bundled, status = remedy_store ? bundle_stored_remedy(recipe, info['logbook'], quantity) : [0, nil]
+    if status == :expired
+      @remedy_order_abandoned = true
+      Lich::Messaging.msg('bold', "WorkOrders: The work order expired, so stopping with #{bundled} of #{quantity} bundled.")
+      return
+    end
+    return if bundled >= quantity
+
+    crafts = quantity - bundled
+    DRCM.ensure_copper_on_hand(@cash_on_hand || 5000, @settings, @hometown)
+    buy_remedy_herbs(info, recipe, crafts)
+    DRCT.walk_to(@alchemy_room)
+
+    refused = 0
+    short = 0
+    attempts = 0
+    # At most one craft per stack still owed, plus one more for each refusal
+    # and each craft too short for a stack, both capped: a bundle reply that
+    # matches nothing still uses up its attempt, so this always ends.
+    while bundled < quantity && attempts < crafts + refused + short
+      attempts += 1
+      if attempts > 1
+        buy_remedy_herbs(info, recipe, quantity - bundled)
+        DRCT.walk_to(@alchemy_room)
+      end
+      DRC.wait_for_script_to_complete('remedy', ['remedies', recipe['chapter'], recipe['name'], recipe['herb1'], recipe['herb2'] || 'na', info['catalyst'], recipe['container'], recipe['noun']])
+      unless DRCI.in_hands?(recipe['noun'])
+        Lich::Messaging.msg('bold', "WorkOrders: remedy did not leave #{recipe['name']} (#{recipe['noun']}) in hand. Stopping.")
+        exit
+      end
+      unless DRCI.get_item?("#{info['logbook']} logbook")
+        Lich::Messaging.msg('bold', "WorkOrders: Failed to get #{info['logbook']} logbook for bundling remedy")
+        break
+      end
+      stacks = 0
+      status = nil
+      case DRC.bput("bundle my #{recipe['noun']} with logbook", '^You notate', '^You put', '^You notice the workorder', '^The work order requires items of a higher quality', '^This work order has expired')
+      when 'You notice the workorder'
+        unless DRCI.put_away_item?('logbook')
+          Lich::Messaging.msg('bold', 'WorkOrders: Failed to stow logbook to cut the remedy into stacks')
+          break
+        end
+        stacks, status = bundle_remedy_stacks(recipe, info['logbook'], quantity - bundled)
+      when 'You notate', 'You put'
+        unless DRCI.put_away_item?('logbook')
+          Lich::Messaging.msg('bold', 'WorkOrders: Failed to stow logbook after bundling remedy')
+        end
+        stacks = 1
+      when 'The work order requires items of a higher quality'
+        status = :refused
+        DRCI.dispose_trash(recipe['noun'], @worn_trashcan, @worn_trashcan_verb)
+        stow_tool(DRC.left_hand)
+        stow_tool(DRC.right_hand)
+      when 'This work order has expired'
+        status = :expired
+        DRCI.stow_hands
+      end
+      bundled += stacks
+      case status
+      when :expired
+        # Not walked to the master, and no more herbs bought or crafts made
+        # for an order that can no longer be turned in.
+        @remedy_order_abandoned = true
+        Lich::Messaging.msg('bold', "WorkOrders: The work order expired, so stopping with #{bundled} of #{quantity} bundled.")
+        break
+      when :short
+        short += 1
+        if short > REMEDY_SHORT_RETRIES
+          Lich::Messaging.msg('bold', "WorkOrders: #{short} remedies came out with fewer than #{REMEDY_STACK_USES} uses, so stopping with #{bundled} of #{quantity} bundled.")
+          break
+        end
+        Lich::Messaging.msg('bold', "WorkOrders: That remedy came out with fewer than #{REMEDY_STACK_USES} uses; making another (retry #{short} of #{REMEDY_SHORT_RETRIES}).")
+        next
+      end
+      next unless status == :refused
+
+      refused += 1
+      if refused > REMEDY_QUALITY_RETRIES
+        @remedy_order_abandoned = true
+        Lich::Messaging.msg('bold', "WorkOrders: #{refused} remedies came out below the quality this order needs, so giving it up with #{bundled} of #{quantity} bundled (not turned in). Better tools, your own herbs, or an easier workorder_diff for remedies would help.")
+        break
+      end
+      Lich::Messaging.msg('bold', "WorkOrders: The logbook refused that remedy for quality; making it again (retry #{refused} of #{REMEDY_QUALITY_RETRIES}).")
+    end
+    Lich::Messaging.msg('bold', "WorkOrders: Made #{bundled} of the #{quantity} stacks this order needs; it is not complete.") if bundled < quantity && !@remedy_order_abandoned
+    return if @retain_crafting_materials
+
+    DRCI.dispose_trash(recipe['herb1'], @worn_trashcan, @worn_trashcan_verb) while recipe['herb1'] && DRCI.exists?(recipe['herb1'])
+    DRCI.dispose_trash(recipe['herb2'], @worn_trashcan, @worn_trashcan_verb) while recipe['herb2'] && DRCI.exists?(recipe['herb2'])
+  end
+
+  # Cuts a remedy stack into 5-use stacks and bundles up to +needed+ of
+  # them with the logbook, one at a time: MARK AT 5 and BREAK leave two
+  # stacks in hand, the rest goes in the bag by its id while the 5-use stack
+  # is bundled (the logbook needs the free hand), then it is got back by id
+  # for the next cut.
+  #
+  # What is left at the end, too few uses for a stack or more stacks than
+  # the order needs: from the store it goes back there; from a craft it goes
+  # to the store when there is one and is thrown away when not, and the
+  # rest of a craft the logbook refused for quality is thrown away
+  # (keep_or_dispose_remedy_rest). A stored stack the logbook refuses is
+  # not thrown away: the piece is combined back into the rest
+  # (rejoin_remedy_stock) and the stack goes back to the store. Each
+  # difficulty asks one quality (challenging orders always superior, hard
+  # always exceptional, in the logs), so stock refused at one difficulty is
+  # still good for an easier one, which is what turnin with a lower
+  # workorder_diff is for.
+  #
+  # @param recipe [Hash] the base-recipes.yaml remedies entry
+  # @param logbook [String] the logbook's discipline, e.g. 'alchemy'
+  # @param needed [Integer] stacks the order still needs
+  # @param stack [String, nil] the stack's id, held alone; nil for the
+  #   remedy in hand
+  # @param from_store [Boolean] whether the stack came from the remedy store
+  # @return [Array(Integer, Symbol, String)] the stacks bundled; how it
+  #   ended (:done; :short when the remedy had too few uses for one stack;
+  #   :refused when the logbook refused a stack for quality; :expired when
+  #   the order expired; :failed when a step failed, said in a message);
+  #   and the id of what is left (nil for nothing)
+  def bundle_remedy_stacks(recipe, logbook, needed, stack: nil, from_store: false)
+    noun = recipe['noun']
+    stack ||= held_remedy_ids(noun).first
+    unless stack
+      Lich::Messaging.msg('bold', "WorkOrders: No #{noun} with an id in hand to cut into stacks.")
+      return [0, :failed, nil]
+    end
+
+    uses = count_remedy_uses(stack)
+    if uses.zero?
+      Lich::Messaging.msg('bold', "WorkOrders: Could not count the #{noun} (##{stack}) to cut it into stacks; putting it away.")
+      from_store ? return_to_store(stack, noun) : DRCI.stow_hands
+      return [0, :failed, stack]
+    end
+
+    bundled = 0
+    status = uses < REMEDY_STACK_USES ? :short : :done
+    while bundled < needed && uses >= REMEDY_STACK_USES
+      piece = stack
+      rest = nil
+      if uses > REMEDY_STACK_USES
+        piece, rest = cut_remedy_stack(stack, noun)
+        unless piece
+          DRCI.stow_hands
+          return [bundled, :failed, nil]
+        end
+        unless DRCI.put_away_item?("##{rest}")
+          Lich::Messaging.msg('bold', "WorkOrders: Could not put the rest of the #{noun} (##{rest}) away to bundle a stack; leaving both stacks in your bags.")
+          DRCI.stow_hands
+          return [bundled, :failed, nil]
+        end
+      end
+      reply = bundle_item(noun, logbook, dispose_refused: !from_store)
+      reply = '' unless reply.is_a?(String)
+      stack = rest
+      uses -= REMEDY_STACK_USES
+      if reply.start_with?('You notate')
+        bundled += 1
+      elsif BUNDLE_FAILURE_PATTERN.match?(reply)
+        # The rest is from the same remedy, so it is no better.
+        status = :refused
+        stack = rejoin_remedy_stock(piece, stack, recipe['name']) if from_store
+        break
+      elsif reply.start_with?('This work order has expired')
+        # bundle_item has stowed the piece. Stock goes back to the store; a
+        # craft's uses are kept there when there is one, else left stowed.
+        if from_store
+          put_remedy_in(piece, remedy_store, noun)
+          put_remedy_in(stack, remedy_store, noun) if stack
+        elsif remedy_store
+          [piece, stack].compact.each { |id| keep_or_dispose_remedy_rest(id, recipe, false) }
+        end
+        return [bundled, :expired, nil]
+      else
+        Lich::Messaging.msg('bold', "WorkOrders: The logbook did not take the #{noun}#{" (#{reply})" unless reply.empty?}.")
+        if from_store
+          put_remedy_in(piece, remedy_store, noun)
+          put_remedy_in(stack, remedy_store, noun) if stack
+        else
+          DRCI.stow_hands
+        end
+        return [bundled, :failed, nil]
+      end
+      break unless stack
+      next if DRCI.get_item?("##{stack}")
+
+      Lich::Messaging.msg('bold', "WorkOrders: Could not get the rest of the #{noun} (##{stack}) back to bundle; it is in your bags.")
+      return [bundled, :failed, nil]
+    end
+    if stack && from_store
+      put_remedy_in(stack, remedy_store, noun)
+    elsif stack
+      keep_or_dispose_remedy_rest(stack, recipe, status == :refused)
+    end
+    [bundled, status, stack]
+  end
+
+  # Puts a stored stack the logbook refused back together: the 5-use piece
+  # cut off it (bundle_item stowed it) and the rest (put away for the
+  # bundle) are combined, so one stack goes back to the store rather than
+  # two pieces. They are from one stack, so they are of one quality.
+  #
+  # @param piece [String] the id of the refused 5-use piece
+  # @param rest [String, nil] the id of the rest of the stack
+  # @param name [String] the remedy's name
+  # @return [String, nil] the id of the stack to put back (nil when both
+  #   parts were put back here)
+  def rejoin_remedy_stock(piece, rest, name)
+    return piece unless rest
+
+    unless DRCI.get_item_if_not_held?("##{rest}") && DRCI.get_item_if_not_held?("##{piece}")
+      put_remedy_in(piece, remedy_store, short_remedy_name(name))
+      put_remedy_in(rest, remedy_store, short_remedy_name(name))
+      return nil
+    end
+    kept, = combine_remedy_stacks(rest, piece, name)
+    kept
+  end
+
+  # What is left of a crafted remedy after its stacks are bundled. With a
+  # remedy store (workorders_remedy_container) it is combined into the
+  # stacks kept there (store_remedy), for later orders; the rest of a remedy
+  # the logbook refused for quality is no better, so it is thrown away
+  # either way, as is any rest without a store.
+  #
+  # @param id [String] the rest's id, held or in a bag
+  # @param recipe [Hash] the base-recipes.yaml remedies entry
+  # @param refused [Boolean] whether the logbook refused this remedy
+  # @return [void]
+  def keep_or_dispose_remedy_rest(id, recipe, refused)
+    unless remedy_store && !refused
+      DRCI.dispose_trash("##{id}", @worn_trashcan, @worn_trashcan_verb)
+      return
+    end
+    unless DRCI.get_item_if_not_held?("##{id}")
+      Lich::Messaging.msg('bold', "WorkOrders: Could not get the rest of the #{recipe['noun']} (##{id}) to keep it; it is in your bags.")
+      return
+    end
+    store_remedy(id, recipe['name'])
+  end
+
+  # @return [String, nil] the container remedy leftovers are kept in
+  #   (workorders_remedy_container); nil keeps none
+  def remedy_store
+    @remedy_store
+  end
+
+  # A remedy's name without its article: "some refreshment elixir" ->
+  # "refreshment elixir", as LOOK IN lists it (DRCI.get_item_list strips
+  # the article) and as the hands show it.
+  #
+  # @param name [String]
+  # @return [String]
+  def short_remedy_name(name)
+    name.to_s.sub(/\A(?:a|an|some)\s+/i, '').strip
+  end
+
+  # The ids of the held stacks of the remedy +name+, by its whole name, so
+  # another remedy of the same noun is not taken for it.
+  #
+  # @param name [String] the remedy's name, e.g. 'some refreshment elixir'
+  # @return [Array<String>] right hand first
+  def remedy_ids_in_hands(name)
+    short = short_remedy_name(name)
+    held_objects.filter_map { |obj| obj.id if obj.id && short_remedy_name(obj.name).casecmp?(short) }
+  end
+
+  # How many stacks of the remedy +name+ the remedy store holds, read from
+  # LOOK IN by whole name.
+  #
+  # @param name [String] the remedy's name
+  # @return [Integer] 0 when it holds none or can't be looked in
+  def stored_remedy_stacks(name)
+    listing = DRCI.get_item_list(remedy_store, 'look') || []
+    short = short_remedy_name(name)
+    listing.count { |item| short_remedy_name(item).casecmp?(short) }
+  end
+
+  # Gets a stored stack of the remedy +name+ out of the remedy store by its
+  # whole name: the first, or the +skip+-th after it (second, third ...).
+  # A stack put back goes in front of the others (taskmaster.lic
+  # get_remedy_stack), so a caller that puts one back asks for the next
+  # place. Anything else the name brings (the game matches each word as the
+  # start of a word) goes back.
+  #
+  # @param name [String] the remedy's name
+  # @param skip [Integer] stacks put back in front so far
+  # @return [String, Symbol, nil] the stack's id; :other when the get
+  #   brought something else (put back); nil when nothing came
+  def get_stored_remedy(name, skip)
+    before = held_objects.filter_map(&:id)
+    short = short_remedy_name(name)
+    DRCI.get_item?(skip.zero? ? short : "#{$ORDINALS[skip]} #{short}", remedy_store)
+    piece = nil
+    10.times do
+      piece = (held_objects.filter_map(&:id) - before).first
+      break if piece
+
+      pause 0.1
+    end
+    return nil unless piece
+    return piece if remedy_ids_in_hands(name).include?(piece)
+
+    DRCI.put_away_item?("##{piece}", remedy_store)
+    :other
+  end
+
+  # Combines two held stacks of the remedy +name+ by id. The hands decide,
+  # as in taskmaster.lic's combine_stock: one stack held means they
+  # combined (it may come back under a new id). Two held means the combine
+  # was refused or topped one up to REMEDY_STACK_CAP; the one with more uses
+  # goes back to the store and the other is carried on with.
+  #
+  # @param stack [String] the id of one held stack
+  # @param piece [String] the id of the other
+  # @param name [String] the remedy's name
+  # @return [Array(String, Integer, Integer)] the id of the stack still in
+  #   hand (nil when neither can be told apart); when one went back, its
+  #   uses and the uses of the one kept (nil, nil when they combined)
+  def combine_remedy_stacks(stack, piece, name)
+    reply = DRC.bput("combine ##{stack} with ##{piece}", *REMEDY_COMBINE_REPLIES)
+    held = remedy_ids_in_hands(name)
+    return [held.first, nil, nil] if held.size == 1 && !reply.start_with?('You must')
+
+    unless held.size == 2
+      Lich::Messaging.msg('bold', "WorkOrders: Could not combine the #{short_remedy_name(name)} (#{reply.empty? ? 'no answer' : reply}); putting it away.")
+      DRCI.stow_hands
+      return [nil, nil, nil]
+    end
+    uses = held.to_h { |id| [id, count_remedy_uses(id)] }
+    fuller = held.max_by { |id| uses[id] }
+    kept = (held - [fuller]).first
+    return_to_store(fuller, short_remedy_name(name))
+    [kept, uses[fuller], uses[kept]]
+  end
+
+  # Walks the stored stacks of the remedy +name+, yielding each one got into
+  # a hand by its id; the block may break to stop. Every stack the block
+  # puts into the store (put_remedy_in counts them) goes in front of the
+  # others, so the next get asks that many places further on: a refused
+  # stack put back whole is one, its two parts put back apart two, a combine
+  # that left one full one. Counting the puts, not trusting each block to
+  # say, keeps a fallback from sending the walk back to stock it has seen
+  # (review of #8346, round 3). Anything else the name brings is put back
+  # and skipped without using up a turn. Ends after as many stacks as LOOK
+  # IN lists, or when the ordinals run out, so it always ends.
+  #
+  # @param name [String] the remedy's name
+  # @yieldparam stack [String] the id of the stack in hand
+  # @return [void]
+  def each_stored_remedy(name)
+    listed = stored_remedy_stacks(name)
+    got = 0
+    skip = 0
+    while got < listed && skip < $ORDINALS.size
+      stack = get_stored_remedy(name, skip)
+      break if stack.nil?
+
+      if stack == :other
+        skip += 1
+        next
+      end
+      got += 1
+      before = remedy_store_puts
+      yield(stack)
+      skip += remedy_store_puts - before
+    end
+  end
+
+  # @return [Integer] stacks put into the remedy store so far this run
+  #   (put_remedy_in), for each_stored_remedy's ordinals
+  def remedy_store_puts
+    @remedy_store_puts || 0
+  end
+
+  # Combines the stacks of the remedy +name+ kept in the remedy store into
+  # as few as REMEDY_STACK_CAP allows: each is got and combined into the one
+  # in hand, and a stack that can take no more goes back. One stack is left
+  # in hand.
+  #
+  # @param name [String] the remedy's name
+  # @param stack [String, nil] the id of a stack held alone to start from
+  # @return [Array(String, Array<Integer>)] the id of the stack left in hand
+  #   (nil when there is none), and the uses of each stack there is now: the
+  #   ones put back, then the one in hand
+  def gather_stored_remedy(name, stack = nil)
+    held_uses = stack ? count_remedy_uses(stack) : 0
+    stacks = []
+    each_stored_remedy(name) do |piece|
+      piece_uses = count_remedy_uses(piece)
+      if stack.nil?
+        stack = piece
+        held_uses = piece_uses
+        next
+      end
+      stack, back_uses, kept_uses = combine_remedy_stacks(stack, piece, name)
+      break unless stack
+
+      if back_uses
+        stacks << back_uses
+        held_uses = kept_uses
+      else
+        held_uses += piece_uses
+      end
+    end
+    stacks << held_uses if stack
+    [stack, stacks]
+  end
+
+  # Puts a held remedy stack in the remedy store, combined into the stacks
+  # already kept there (gather_stored_remedy).
+  #
+  # @param id [String] the stack's id, held alone
+  # @param name [String] the remedy's name
+  # @return [void]
+  def store_remedy(id, name)
+    stack, = gather_stored_remedy(name, id)
+    return unless stack
+
+    return_to_store(stack, short_remedy_name(name))
+  end
+
+  # Puts a remedy stack back in the remedy store by its id.
+  #
+  # @param id [String] the stack's id
+  # @param label [String] what to call it in the message
+  # @return [Boolean] whether it went in
+  def return_to_store(id, label)
+    put_remedy_in(id, remedy_store, label)
+  end
+
+  # Puts a remedy stack in +container+ by its id, getting it first when it
+  # is not held. When it won't go in, it goes in the crafting bag, or is
+  # stowed, so it is never left in hand for the next craft to take for its
+  # product.
+  #
+  # @param id [String] the stack's id
+  # @param container [String] where it goes
+  # @param label [String] what to call it in the message
+  # @return [Boolean] whether it went in +container+
+  def put_remedy_in(id, container, label)
+    ref = "##{id}"
+    got = DRCI.get_item_if_not_held?(ref)
+    if got && DRCI.put_away_item?(ref, container)
+      @remedy_store_puts = remedy_store_puts + 1 if container == remedy_store
+      return true
+    end
+
+    unless held_objects.any? { |obj| obj.id == id }
+      Lich::Messaging.msg('bold', "WorkOrders: Could not get the #{label} (#{ref}) to put it in your #{container}; it is in your bags.")
+      return false
+    end
+    if container != @bag && DRCI.put_away_item?(ref, @bag)
+      Lich::Messaging.msg('bold', "WorkOrders: Could not put the #{label} (#{ref}) in your #{container}; it is in your #{@bag}.")
+    else
+      DRCI.stow_hands
+      Lich::Messaging.msg('bold', "WorkOrders: Could not put the #{label} (#{ref}) in your #{container}; stowed it.")
+    end
+    false
+  end
+
+  # Bundles up to +needed+ stacks of the order's remedy from the stacks
+  # kept in the remedy store, one stored stack at a time
+  # (bundle_remedy_stacks), putting what is left of each back. A stack with
+  # too few uses goes back untouched, and so does one the logbook refuses
+  # for quality (kept for an easier order), and the walk goes on to the
+  # next: a full stack takes no more, so stock of two qualities can sit in
+  # two stacks, and the good one may come second. Stops when the order has
+  # expired.
+  #
+  # @param recipe [Hash] the base-recipes.yaml remedies entry
+  # @param logbook [String] the logbook's discipline
+  # @param needed [Integer] stacks the order needs
+  # @return [Array(Integer, Symbol)] stacks bundled, and :expired when the
+  #   order expired (else nil)
+  def bundle_stored_remedy(recipe, logbook, needed)
+    return [0, nil] unless needed.positive?
+
+    DRCI.stow_hands
+    bundled = 0
+    ended = nil
+    refused = false
+    label = short_remedy_name(recipe['name'])
+    each_stored_remedy(recipe['name']) do |stack|
+      stacks, status, = bundle_remedy_stacks(recipe, logbook, needed - bundled, stack: stack, from_store: true)
+      bundled += stacks
+      if status == :expired
+        ended = :expired
+        break
+      end
+      # A refused stack went back in front; the walk tries the next.
+      refused ||= status == :refused
+      break if bundled >= needed
+    end
+    Lich::Messaging.msg('bold', "WorkOrders: The logbook refused some of your stored #{label} for quality; keeping it in your #{remedy_store} for an easier order.") if refused
+    Lich::Messaging.msg('plain', "WorkOrders: Bundled #{bundled} of #{needed} stacks from your stored #{label}.") if bundled.positive?
+    [bundled, ended]
+  end
+
+  # The most stacks of each remedy the remedy store covers, for a turnin
+  # run: each remedy LOOK IN lists there is gathered and combined
+  # (gather_stored_remedy) and put back, and its 5-use stacks are counted
+  # stack by stack, since stacks that won't combine can't make up one
+  # between them; one with at least @min_items gets min(stacks, @max_items).
+  #
+  # @param recipes [Array<Hash>] the work order's remedy recipes
+  # @return [Hash{String => Integer}] remedy name => most stacks
+  def stored_remedy_limits(recipes)
+    DRCI.stow_hands
+    listed = (DRCI.get_item_list(remedy_store, 'look') || []).map { |item| short_remedy_name(item).downcase }
+    recipes.each_with_object({}) do |recipe, limits|
+      next unless listed.include?(short_remedy_name(recipe['name']).downcase)
+
+      stack, stacks = gather_stored_remedy(recipe['name'])
+      return_to_store(stack, short_remedy_name(recipe['name'])) if stack
+      most = [stacks.sum { |uses| uses / REMEDY_STACK_USES }, @max_items].min
+      limits[recipe['name']] = most if most >= @min_items
+    end
+  end
+
+  # Cuts the held remedy stack +id+ into a 5-use stack and the rest: MARK MY
+  # <noun> AT 5, then BREAK MY <noun>, the forms the game is logged
+  # answering (a player's log; taskmaster's trim_remedy) and Elanthipedia's
+  # Remedies discipline page gives ("MARK <item> at # then BREAK <item>").
+  # No log shows MARK or BREAK by id on a remedy. "my <noun>" takes the
+  # hands first, so the stack must be the only one of its noun held; then
+  # the pieces are told apart by id: which hand holds the 5-use stack after
+  # the break is not known, so each is counted by id until one holds 5.
+  #
+  # @param id [String] the stack's id, held alone
+  # @param noun [String] the remedy's noun
+  # @return [Array(String, String), nil] the ids of the 5-use stack and of
+  #   the rest, or nil when the mark or break is refused or no stack counts
+  #   5 uses
+  def cut_remedy_stack(id, noun)
+    unless held_remedy_ids(noun) == [id]
+      Lich::Messaging.msg('bold', "WorkOrders: The #{noun} to cut (##{id}) is not the only #{noun} in your hands; not cutting it.")
+      return nil
+    end
+    marked = DRC.bput("mark my #{noun} at #{REMEDY_STACK_USES}", REMEDY_MARKED_PATTERN, /^You can't/, /^What were you referring to/)
+    unless marked.match?(REMEDY_MARKED_PATTERN)
+      Lich::Messaging.msg('bold', "WorkOrders: Could not mark the #{noun} at #{REMEDY_STACK_USES} uses#{" (#{marked})" unless marked.empty?}.")
+      return nil
+    end
+    broken = DRC.bput("break my #{noun}", REMEDY_BROKEN_PATTERN, /^You can't/, /^What were you referring to/)
+    unless broken.match?(REMEDY_BROKEN_PATTERN)
+      Lich::Messaging.msg('bold', "WorkOrders: Could not break the #{noun} into a stack of #{REMEDY_STACK_USES}#{" (#{broken})" unless broken.empty?}.")
+      return nil
+    end
+
+    pieces = held_remedy_ids(noun)
+    piece = pieces.find { |piece_id| count_remedy_uses(piece_id) == REMEDY_STACK_USES }
+    rest = (pieces - [piece]).first
+    unless piece && rest
+      Lich::Messaging.msg('bold', "WorkOrders: After the break, no #{noun} in your hands counts #{REMEDY_STACK_USES} uses.")
+      return nil
+    end
+    [piece, rest]
+  end
+
+  # The ids of the held stacks of the remedy, right hand first, found the
+  # way remedy_items' in-hand check finds the product.
+  #
+  # @param noun [String] the remedy's noun
+  # @return [Array<String>]
+  def held_remedy_ids(noun)
+    ids = []
+    ids << GameObj.right_hand&.id if DRCI.in_right_hand?(noun)
+    ids << GameObj.left_hand&.id if DRCI.in_left_hand?(noun)
+    ids.compact
+  end
+
+  # Uses in the remedy stack +id+, counted by its id ("You count out 10 uses
+  # remaining."); 0 when the count can't be read.
+  #
+  # @param id [String] the stack's id
+  # @return [Integer]
+  def count_remedy_uses(id)
+    reply = DRC.bput("count ##{id}", /^[^"]*?\KYou count out \d+ uses remaining\./i, /^I could not find/, /^What were you referring to/)
+    match = reply.match(REMEDY_COUNT_PATTERN)
+    match ? match[:count].to_i : 0
+  end
+
+  # Makes sure the herbs for +quantity+ remedies are on hand, buying or
+  # gathering what is short (count_combine_rem counts what is carried first).
+  # @param info [Hash] the hometown's alchemy work order data (stock-room)
+  # @param recipe [Hash] the base-recipes.yaml remedies entry
+  # @param quantity [Integer] remedies still to make
+  # @return [void]
+  def buy_remedy_herbs(info, recipe, quantity)
+    count_combine_rem(info['stock-room'], quantity, recipe['herb1'], recipe['herb1_stock'])
+    count_combine_rem(info['stock-room'], quantity, recipe['herb2'], recipe['herb2_stock'], true) if recipe['herb2']
+  end
+
+  def forge_items(info, materials_info, item, quantity)
+    recipe = find_recipe(materials_info, item, quantity).first
+    remaining_volume = 0
+
+    shop = ingot_shop(info, materials_info)
+    unless shop
+      Lich::Messaging.msg('bold', "WorkOrders: #{materials_info['stock-name']} ingots of #{materials_info['stock-volume']} volume are sold at a bulk materials shop, and #{@hometown} has none. Set workorders_materials metal_type to a smaller ingot.")
+      exit
+    end
+
+    # forge can't make an item bigger than the ingot ("You need a larger ingot
+    # to forge this item."), so every ingot bought for one would be wasted.
+    # Stop before buying any, for a new order or a resumed one. Which orders
+    # are taken is up to workorder_recipes.
+    if recipe['volume'] > materials_info['stock-volume']
+      Lich::Messaging.msg('bold', "WorkOrders: #{item['name']} needs #{recipe['volume']} volume of metal, more than one #{materials_info['stock-name']} ingot holds (#{materials_info['stock-volume']}). Not buying ingots for it: list only items that fit in workorder_recipes, or set workorders_materials metal_type to a larger ingot.")
+      exit
+    end
+
+    info['trash-room'] = nil if @worn_trashcan && @worn_trashcan_verb
+
+    # A bulk ingot can cost more than the default copper on hand. crafting_cost
+    # is one ingot's price (plus consumables) in the town's currency.
+    ingot_cost = DRCC.crafting_cost(recipe, @hometown, nil, 1, materials_info)
+    DRCM.ensure_copper_on_hand([@cash_on_hand || 5000, ingot_cost].max, @settings, @hometown)
+
+    max_attempts = quantity + FORGE_ATTEMPT_BUFFER
+    attempts = 0
+    while attempts < max_attempts
+      remaining = logbook_remaining(info['logbook'])
+      if remaining.nil?
+        Lich::Messaging.msg('bold', 'WorkOrders: Could not read forging logbook remaining count')
+        break
+      end
+      break if remaining.zero?
+
+      if remaining_volume < recipe['volume']
+        DRCT.dispose("#{materials_info['stock-name']} ingot", info['trash-room'], @worn_trashcan, @worn_trashcan_verb) if remaining_volume.positive?
+        remaining_volume = 0 # so a failed purchase below doesn't dispose of it again
+        # The copper above can run out after one ingot, so top up before each
+        # one. Only to one ingot's cost: topping up to the floor would send
+        # every small-ingot reorder to the bank.
+        DRCM.ensure_copper_on_hand(ingot_cost, @settings, @hometown)
+        unless DRCT.order_item(shop, materials_info['stock-number'])
+          Lich::Messaging.msg('bold', "WorkOrders: Could not buy a #{materials_info['stock-name']} ingot, so not forging the rest of this order.")
+          break
+        end
+        DRCC.stow_crafting_item("#{materials_info['stock-name']} ingot", @bag, @belt)
+        remaining_volume = materials_info['stock-volume']
+      end
+
+      DRC.wait_for_script_to_complete('smith', [materials_info['stock-name'], item['name']])
+      bundle_item(recipe['noun'], info['logbook'])
+
+      remaining_volume -= recipe['volume']
+      attempts += 1
+    end
+
+    remaining = logbook_remaining(info['logbook'])
+    if remaining&.positive?
+      Lich::Messaging.msg('bold', "WorkOrders: Forging finished but logbook still needs #{remaining} more")
+    end
+
+    DRCT.dispose("#{materials_info['stock-name']} ingot", info['trash-room'], @worn_trashcan, @worn_trashcan_verb) if remaining_volume.positive?
+  end
+
+  # The room of the shop that sells a stock ingot. Ingots of BULK_INGOT_VOLUME
+  # and up (immense, gigantic, colossal) are sold at the town's bulk materials
+  # shop, bingots-room, under their own numbers: Crossing's Supplies lists
+  # immense bronze's number, 1, as a tiny coal nugget.
+  #
+  # @param info [Hash] the town's blacksmithing data
+  # @param ingot [Hash] the stock entry
+  # @return [Integer, nil] nil for a bulk ingot in a town without a bulk shop
+  def ingot_shop(info, ingot)
+    ingot['stock-volume'] >= BULK_INGOT_VOLUME ? info['bingots-room'] : info['stock-room']
+  end
+
+  def ingot_volume
+    res = DRC.bput('analyze my ingot', 'About \d+ volume')
+    res.scan(/\d+/).first.to_i
+  end
+
+  def deed_ingot_volume
+    res = DRC.bput('read my deed', 'Volume:\s*\d+')
+    res.scan(/\d+/).first.to_i
+  end
+
+  def forge_items_with_own_ingot(info, materials_info, item, quantity)
+    recipe = find_recipe(materials_info, item, quantity).first
+
+    unless DRCI.get_item?("#{@use_own_ingot_type} ingot")
+      unless DRCI.get_item?("#{@use_own_ingot_type} deed")
+        Lich::Messaging.msg('bold', 'WorkOrders: Out of material/deeds for forging')
+        exit
+      end
+      volume = deed_ingot_volume
+      fput('tap my deed')
+      pause
+      DRCI.get_item_if_not_held?("#{@use_own_ingot_type} ingot")
+    end
+
+    volume ||= ingot_volume
+
+    DRCI.stow_hands
+    smelt = false
+
+    if volume < quantity * recipe['volume']
+      smelt = true
+      unless DRCI.get_item?("#{@use_own_ingot_type} deed")
+        Lich::Messaging.msg('bold', 'WorkOrders: Out of material/deeds for forging (need more volume)')
+        DRCI.stow_hands
+        exit
+      end
+      deed_ingot_volume
+      fput('tap my deed')
+      pause
+      DRCI.get_item_if_not_held?("#{@use_own_ingot_type} ingot")
+      volume = ingot_volume
+    end
+
+    DRCI.stow_hands
+
+    if volume < quantity * recipe['volume']
+      Lich::Messaging.msg('bold', "WorkOrders: Insufficient material volume (have #{volume}, need #{quantity * recipe['volume']})")
+      exit
+    end
+
+    max_attempts = quantity + FORGE_ATTEMPT_BUFFER
+    attempts = 0
+    while attempts < max_attempts
+      remaining = logbook_remaining(info['logbook'])
+      if remaining.nil?
+        Lich::Messaging.msg('bold', 'WorkOrders: Could not read forging logbook remaining count')
+        break
+      end
+      break if remaining.zero?
+
+      DRC.wait_for_script_to_complete('smith', [@use_own_ingot_type, item['name']])
+      bundle_item(recipe['noun'], info['logbook'])
+      attempts += 1
+    end
+
+    remaining = logbook_remaining(info['logbook'])
+    if remaining&.positive?
+      Lich::Messaging.msg('bold', "WorkOrders: Forging finished but logbook still needs #{remaining} more")
+    end
+
+    if smelt
+      DRCC.find_empty_crucible(@hometown)
+      2.times do
+        unless DRCI.get_item?("#{@use_own_ingot_type} ingot")
+          Lich::Messaging.msg('bold', "WorkOrders: Failed to get #{@use_own_ingot_type} ingot for smelting")
+          break
+        end
+        fput('put my ingot in crucible')
+      end
+      DRC.wait_for_script_to_complete('smelt')
+      DRCI.stow_hands
+    end
+
+    return unless @deed_own_ingot
+
+    unless DRC.bput('look my deed packet', /^[^"]*?\KYou count \d+ deed claim forms remaining/, /^I could not find what you were referring to/) =~ /You count \d+ deed claim forms remaining/
+      DRCM.ensure_copper_on_hand(@cash_on_hand || 10_000, @settings, @hometown)
+      DRCT.order_item(@deeds_room, @deeds_number)
+      unless DRCI.put_away_item?('packet')
+        Lich::Messaging.msg('bold', 'WorkOrders: Failed to stow deed packet after ordering')
+      end
+    end
+    unless DRCI.get_item?("#{@use_own_ingot_type} ingot")
+      Lich::Messaging.msg('bold', "WorkOrders: Failed to get #{@use_own_ingot_type} ingot for deeding")
+      return
+    end
+    unless DRCI.get_item?('packet')
+      Lich::Messaging.msg('bold', 'WorkOrders: Failed to get deed packet for deeding')
+      return
+    end
+    fput('push my ingot with packet')
+    unless DRCI.put_away_item?('packet')
+      Lich::Messaging.msg('bold', 'WorkOrders: Failed to stow deed packet')
+    end
+    unless DRCI.put_away_item?('deed')
+      Lich::Messaging.msg('bold', 'WorkOrders: Failed to stow deed')
+    end
+  end
+
+  def tinker_items(info, materials_info, item, quantity)
+    recipe = find_recipe(materials_info, item, quantity).first
+    mechanism_ingot = @workorders_materials['mechanism_ingot_type'] || 'bronze'
+
+    info['trash-room'] = nil if @worn_trashcan && @worn_trashcan_verb
+
+    DRCM.ensure_copper_on_hand(@cash_on_hand || 5000, @settings, @hometown)
+
+    if recipe['part']
+      recipe['part'].reject { |p| p =~ /mechanism/i }.uniq.each do |part|
+        total_needed = recipe['part'].count { |p| p == part } * quantity
+        existing = DRCI.count_items_in_container(part, @bag)
+        deficit = total_needed - existing
+        order_parts([part], deficit) if deficit.positive?
+      end
+
+      mechanisms_needed = recipe['part'].count { |p| p =~ /mechanism/i } * quantity
+      if mechanisms_needed.positive?
+        mech_name = "#{mechanism_ingot} mechanisms"
+        consolidate_mechanisms(mech_name)
+        existing = count_mechanisms
+        deficit = mechanisms_needed - existing
+        if deficit > 0
+          mechanism_press_speed = (@workorders_materials['mechanism_press_speed'] || 5).to_i
+          num_presses = (deficit.to_f / 3).ceil
+          buy_mechanism_ingots(mechanism_ingot, num_presses)
+          DRCC.create_mechanisms(@settings, mechanism_ingot, num_presses, mechanism_press_speed)
+          consolidate_mechanisms(mech_name)
+          actual = count_mechanisms
+          if actual < mechanisms_needed
+            Lich::Messaging.msg('bold', "WorkOrders: Only #{actual} #{mechanism_ingot} mechanisms available, need #{mechanisms_needed}. Stopping. Automated buying is only done with bronze.")
+            exit
+          end
+        end
+      end
+    end
+
+    quantity.times do |count|
+      DRCI.stow_hands if count.positive?
+
+      DRCM.ensure_copper_on_hand(@cash_on_hand || 5000, @settings, @hometown)
+      DRCT.order_item(info['stock-room'], materials_info['stock-number'])
+      while DRC.bput("count my #{materials_info['stock-name']} lumber", '^You count.*\d+', '^I could not find').scan(/\d+/).first.to_i < recipe['volume']
+        DRCM.ensure_copper_on_hand(@cash_on_hand || 5000, @settings, @hometown)
+        DRCT.order_item(info['stock-room'], materials_info['stock-number'])
+        DRC.bput('combine', 'combine')
+      end
+      DRCC.stow_crafting_item("#{materials_info['stock-name']} lumber", @bag, @belt)
+
+      DRCC.find_shaping_room(@hometown, @engineering_room)
+      DRC.wait_for_script_to_complete('tinker', [recipe['chapter'], recipe['name'], materials_info['stock-name'], recipe['noun']])
+      bundle_item(recipe['noun'], info['logbook'])
+    end
+
+    DRCI.stow_hands
+    lumber_name = "#{materials_info['stock-name']} lumber"
+    while DRCI.exists?(lumber_name)
+      DRCT.dispose(lumber_name, info['trash-room'], @worn_trashcan, @worn_trashcan_verb)
+    end
+  end
+
+  def word_count_to_i(str)
+    ones = %w[zero one two three four five six seven eight nine ten eleven
+              twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen]
+    tens = { 'twenty' => 20, 'thirty' => 30, 'forty' => 40, 'fifty' => 50,
+             'sixty' => 60, 'seventy' => 70, 'eighty' => 80, 'ninety' => 90 }
+    total = 0
+    current = 0
+    str.downcase.gsub('-', ' ').split.each do |w|
+      if w == 'hundred'
+        current *= 100
+      elsif w == 'thousand'
+        total += current * 1000
+        current = 0
+      elsif (v = ones.index(w))
+        current += v
+      elsif (v = tens[w])
+        current += v
+      end
+    end
+    total + current
+  end
+
+  def buy_mechanism_ingots(material, count)
+    crafting_data = get_data('crafting')
+    stock = crafting_data['stock'] || {}
+    candidates = stock.select { |_k, v| v.is_a?(Hash) && v['stock-name'] == material }
+    return if candidates.empty?
+    _key, entry = candidates.min_by { |_k, v| (v['volume'].to_i - 5).abs }
+    stock_room = crafting_data['blacksmithing'][@hometown]['stock-room']
+    existing = DRCI.count_items_in_container("#{material} ingot", @bag).to_i
+    to_buy = count - existing
+    to_buy.times do
+      DRCM.ensure_copper_on_hand(@cash_on_hand || 5000, @settings, @hometown)
+      DRCT.order_item(stock_room, entry['stock-number'])
+      DRCC.stow_crafting_item("#{material} ingot", @bag, nil)
+    end
+  end
+
+  def consolidate_mechanisms(mech_name)
+    loop do
+      break unless DRC.bput("get my #{mech_name} from my #{@bag}", /^You get/, /^I could not find/, /^What were/) =~ /^You get/
+      got_second = DRC.bput("get my #{mech_name} from my #{@bag}", /^You get/, /^I could not find/, /^What were/) =~ /^You get/
+      fput('combine') if got_second
+      DRCC.stow_crafting_item(mech_name, @bag, nil)
+      break unless got_second
+    end
+  end
+
+  def count_mechanisms
+    material = @workorders_materials['mechanism_ingot_type'] || 'bronze'
+    result = DRC.bput("count #{material} mechanisms in my #{@bag}",
+                      /There are .+ mechanisms left/i,
+                      /There is .+ mechanism left/i,
+                      /I could not find/i,
+                      /What were/i)
+    return 0 unless result =~ /There are (.+?) mechanisms left|There is (.+?) mechanism/i
+
+    word_count_to_i((Regexp.last_match(1) || Regexp.last_match(2)).strip)
+  end
+
+  def enchanting_items(info, _materials_info, recipe, quantity)
+    tally = 0
+
+    sigil_quantity = quantity
+
+    DRCM.ensure_copper_on_hand(@cash_on_hand || 20_000, @settings, @hometown)
+    # Enchant Sigil #1
+    # Need to check if nil so we can check for all sigils. Some recipes only use ones
+    # Tally is used to exit if 1 exists but will allow user to see which sigils they need to hunt.
+    tally += 1 unless DRCC.check_for_existing_sigil?(recipe['enchant_stock1_name'], recipe['enchant_stock1'], sigil_quantity, @bag, @belt, info)
+
+    # Enchant Sigil #2
+    # Check if the sigils are on the person or purchasable.
+    unless recipe['enchant_stock2_name'].nil?
+      sigil_quantity *= 2 if recipe['enchant_stock2_name'] == recipe['enchant_stock1_name']
+      tally += 1 unless DRCC.check_for_existing_sigil?(recipe['enchant_stock2_name'], recipe['enchant_stock2'], sigil_quantity, @bag, @belt, info)
+    end
+
+    # Enchant Sigil #3
+    # Check if the sigils are on the person or purchasable.
+    # Reset sigil_quantity to quantity to avoid possible over buying
+    sigil_quantity = quantity
+    unless recipe['enchant_stock3_name'].nil?
+      if recipe['enchant_stock3_name'] == recipe['enchant_stock1_name'] && recipe['enchant_stock3_name'] == !recipe['enchant_stock2_name']
+        sigil_quantity *= 2
+      elsif recipe['enchant_stock3_name'] == recipe['enchant_stock1_name'] && recipe['enchant_stock3_name'] == recipe['enchant_stock2_name']
+        sigil_quantity *= 3
+      end
+      tally += 1 unless DRCC.check_for_existing_sigil?(recipe['enchant_stock3_name'], recipe['enchant_stock3'], sigil_quantity, @bag, @belt, info)
+    end
+
+    # Enchant Sigil #4
+    # Check if the sigils are on the person or purchasable.
+    # Reset sigil_quantity to quantity to avoid possible over buying
+    sigil_quantity = quantity
+    unless recipe['enchant_stock4_name'].nil?
+      if recipe['enchant_stock4_name'] == recipe['enchant_stock1_name'] && recipe['enchant_stock4_name'] == !recipe['enchant_stock2_name'] && recipe['enchant_stock4_name'] == !recipe['enchant_stock3_name']
+        sigil_quantity *= 2
+      elsif recipe['enchant_stock4_name'] == recipe['enchant_stock1_name'] && recipe['enchant_stock4_name'] == recipe['enchant_stock2_name'] && recipe['enchant_stock4_name'] == !recipe['enchant_stock3_name']
+        sigil_quantity *= 3
+      elsif recipe['enchant_stock4_name'] == recipe['enchant_stock1_name'] && recipe['enchant_stock4_name'] == recipe['enchant_stock2_name'] && recipe['enchant_stock4_name'] == recipe['enchant_stock3_name']
+        sigil_quantity *= 4
+      end
+      tally += 1 unless DRCC.check_for_existing_sigil?(recipe['enchant_stock4_name'], recipe['enchant_stock4'], sigil_quantity, @bag, @belt, info)
+    end
+
+    # Exit script if one of the four sigil checks is false.
+    if tally >= 1
+      Lich::Messaging.msg('bold', "WorkOrders: Missing #{tally} required sigil type(s) for enchanting")
+      exit
+    end
+
+    # Enchant component #1
+    tmp_comp_count = 0
+    if recipe['item']
+      tmp_comp_count = DRCI.count_items_in_container(recipe['noun'].split.last, @bag)
+      if tmp_comp_count < quantity
+        need_comp = quantity - tmp_comp_count
+        Lich::Messaging.msg('plain', "WorkOrders: Need #{need_comp} more enchanting components")
+        DRCC.order_enchant(info['stock-room'], need_comp, recipe['item'], @bag, @belt)
+      end
+    end
+
+    # Parts #
+    if recipe['part']
+      recipe['part'].each do |p|
+        tmp_part_count = DRCI.count_items_in_container(p, @bag)
+        next unless tmp_part_count < quantity
+
+        need_part = quantity - tmp_part_count
+
+        Lich::Messaging.msg('plain', "WorkOrders: Need #{need_part} more parts: #{p}")
+
+        # parts are listed by only their noun
+        order_parts([p.split.last], need_part)
+      end
+    end
+
+    # Check for fount #
+    DRCC.fount(info['tool-room'], 1, info['fount'], quantity, @bag, @bag_items, @belt)
+
+    DRCI.stow_hands
+
+    # Start crafting #
+    DRCC.find_enchanting_room(@hometown, @enchanting_room)
+
+    quantity.times do |count|
+      DRC.wait_for_script_to_complete('enchant', [recipe['chapter'], recipe['name'], recipe['noun']])
+      product = if recipe['name'].include?('fount')
+                  'fount'
+                else
+                  recipe['noun'].split.last
+                end
+      bundle_item(product, info['logbook'])
+      result = DRC.bput('read my enchanting logbook', *READ_LOGBOOK_PATTERNS)
+      match = result.match(LOGBOOK_REMAINING_PATTERN)
+      if match
+        log_num = match[:remaining].to_i
+        break if count + 1 + log_num != quantity
+      end
+    end
+  end
+
+  # Bundles the held item +noun+ with the logbook, throwing it away when the
+  # logbook refuses it (BUNDLE_FAILURE_PATTERN) unless +dispose_refused+ is
+  # false, then stows the hands.
+  #
+  # @param noun [String] the item's noun
+  # @param logbook [String] the logbook's discipline
+  # @param dispose_refused [Boolean] whether to throw a refused item away
+  # @return [String, false] the bundle reply ('' when none matched), or
+  #   false when the logbook can't be got
+  def bundle_item(noun, logbook, dispose_refused: true)
+    noun = 'fount' if noun == 'small sphere'
+    unless DRCI.get_item?("#{logbook} logbook")
+      Lich::Messaging.msg('bold', "WorkOrders: Failed to get #{logbook} logbook for bundling")
+      return false
+    end
+    result = DRC.bput("bundle my #{noun} with my logbook", *BUNDLE_SUCCESS_PATTERNS)
+    if dispose_refused && BUNDLE_FAILURE_PATTERN.match?(result)
+      Lich::Messaging.msg('bold', "WorkOrders: Bundle failed - #{result}. Disposing item.")
+      DRCI.dispose_trash(noun, @worn_trashcan, @worn_trashcan_verb)
+    end
+    DRCI.stow_hands
+    result
+  end
+
+  def request_work_order(recipes, npc_rooms, npc, npc_last_name, discipline, logbook, diff, limits: nil)
+    match_names = recipes.map { |x| x['name'] }
+    diff ||= 'challenging'
+    DRCI.stow_hands
+    500.times do
+      unless find_npc(npc_rooms, npc_last_name)
+        Lich::Messaging.msg('bold', "WorkOrders: Could not find NPC #{npc_last_name} - will retry")
+        next
+      end
+      unless DRC.left_hand || DRC.right_hand
+        unless DRCI.get_item?("#{logbook} logbook")
+          Lich::Messaging.msg('bold', "WorkOrders: Failed to get #{logbook} logbook for work order request")
+          next
+        end
+      end
+      result = DRC.bput("ask #{npc} for #{diff} #{discipline} work", *WORK_ORDER_REQUEST_PATTERNS)
+      case result
+      when 'You want to ask about shadowlings'
+        pause 10
+        fput('say Hmm.')
+      when WORK_ORDER_ITEM_PATTERN, WORK_ORDER_STACKS_PATTERN
+        match = result.match(WORK_ORDER_ITEM_PATTERN) || result.match(WORK_ORDER_STACKS_PATTERN)
+        if match
+          item = match[:item]
+          quantity = match[:quantity].to_i
+          # limits: the most stacks of each remedy the store covers (turnin).
+          if @min_items <= quantity && quantity <= (limits ? limits.fetch(item, 0) : @max_items) && match_names.include?(item)
+            stow_tool('logbook')
+            Lich::Messaging.msg('plain', "WorkOrders: Accepted work order for #{quantity} #{item}")
+            return [item, quantity]
+          end
+        end
+      when 'You realize you have items bundled with the logbook'
+        unless DRCI.untie_item?('logbook')
+          Lich::Messaging.msg('bold', 'WorkOrders: Failed to untie logbook')
+        end
+        if DRC.left_hand&.include?('logbook')
+          DRCI.dispose_trash(DRC.right_hand, @worn_trashcan, @worn_trashcan_verb)
+        else
+          DRCI.dispose_trash(DRC.left_hand, @worn_trashcan, @worn_trashcan_verb)
+        end
+        unless [DRC.left_hand, DRC.right_hand].grep(/logbook/i).any?
+          unless DRCI.get_item?('logbook')
+            Lich::Messaging.msg('bold', 'WorkOrders: Failed to get logbook after untying')
+          end
+        end
+      end
+    end
+    stow_tool('logbook')
+    Lich::Messaging.msg('bold', 'WorkOrders: Failed to get a suitable work order after 500 attempts')
+    exit
+  end
+
+  def find_npc(room_list, npc)
+    room_list.each do |room_id|
+      return true if DRRoom.npcs.include?(npc)
+
+      DRCT.walk_to(room_id)
+    end
+    # Final check after walking to all rooms
+    DRRoom.npcs.include?(npc)
+  end
+end
+
+before_dying do
+  Flags.delete('proper-repair')
+end
+
+WorkOrders.new

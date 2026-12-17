@@ -1,0 +1,359 @@
+---
+### UserVar Settings
+safe_room:
+prehunt_buffing_room:
+###
+use_weak_attacks: true
+attunement_rooms: # Define my own power walk rooms to stay out of justice areas
+- 4377
+- 4376
+- 4369
+- 4368
+- 4370
+- 4371
+- 4341
+- 4342
+- 4343
+- 4344
+- 4345
+status_monitor_no_window: true
+hometown: Shard
+have_climbing_rope: false
+ignored_npcs:
+- zombie
+hunting_file_list:
+- usol
+- setup
+- defense
+- back
+hunting_buddies:
+- Crannach
+training_manager_hunting_priority: true
+training_manager_priority_skills:
+- Targeted Magic
+training_manager_town_duration: 20
+hunting_info:
+- :zone: black_goblins
+  args:
+  - setup
+  stop_on:
+  - Small Edged
+  :duration: 60
+weapon_training:
+  Crossbow: maple stonebow
+  Brawling: ''
+  Small Edged: throwing axe
+  Offhand Weapon: throwing axe
+  Light Thrown: throwing axe
+
+offensive_spells:
+- skill: Targeted Magic
+  name: Acid Splash
+  abbrev: acs
+  mana: 1
+  cambrinth:
+  - 5
+- skill: Debilitation
+  name: Viscous Solution
+  abbrev: vs
+  mana: 20
+  harmless: true
+- skill: Sorcery
+  name: Breath of Storms
+  use_auto_mana: true
+  cast_only_to_train: true
+use_harness_when_arcana_locked: true
+fatigue_regen_threshold: 85
+fatigue_regen_action: analyze
+use_stealth_attacks: false
+priority_defense: Evasion
+
+# Gear & Equipment
+
+gear:
+# Non-combat
+- :name:       rope
+  :adjective:  climbing
+# Weapons
+- :adjective:  maple
+  :name:       stonebow
+- :adjective:  oak-hafted
+  :name:       cudgel
+- :name:       nightstick
+- :name:       sling
+- :name:       shortbow
+  :adjective:  Nisha
+- :name:       sword
+  :adjective:  bastard
+  :swappable:  true
+- :name:       mace
+  :adjective:  bar
+  :swappable:  true
+- :name:       spear
+  :adjective:  haon-hafted
+  :is_worn:    true
+  :bound:      false
+- :name:       axe
+  :adjective:  throwing
+- :adjective:  small
+  :name:       shield
+  :hinders_lockpicking: true
+  :is_worn: true
+- :adjective: black
+  :name: gloves
+  :hinders_lockpicking: true
+  :is_worn: true
+- :adjective: black
+  :name: leathers
+  :is_worn: true
+- :adjective: quilted
+  :name: shirt
+  :hinders_lockpicking: true
+  :is_worn: true
+- :adjective: steel
+  :name: knuckles
+  :hinders_lockpicking: true
+  :is_worn: true
+- :adjective: elbow
+  :name: spikes
+  :is_worn: true
+- :adjective: quilted
+  :name: mask
+  :hinders_lockpicking: true
+  :is_worn: true
+- :adjective: quilted
+  :name: hood
+  :hinders_lockpicking: true
+  :is_worn: true
+- :adjective: parry
+  :name: stick
+  :is_worn: true
+- :adjective: scale
+  :name: greaves
+- :adjective: plate
+  :name: greaves
+- :adjective: ring
+  :name: greaves
+- :adjective: quilted
+  :name: pants
+- :adjective: scale
+  :name: lorica
+- :adjective: light
+  :name: vambraces
+- :adjective: plate
+  :name: mask
+  :hinders_lockpicking: true
+
+
+hand_armor: gloves
+
+gear_sets:
+  standard:
+  - small shield
+  - steel knuckles
+  - black gloves
+  - black leathers
+  - quilted hood
+  - quilted mask
+  - elbow spikes
+  - parry stick
+  - haon-hafted spear
+
+prep_scaling_factor: 0.95
+cambrinth: cambrinth armband
+cambrinth_cap: 32
+dedicated_camb_use: spell
+
+buff_spells:
+  Obfuscation:
+    abbrev: obf
+    recast: 1
+    mana: 19
+    cambrinth:
+      - 32
+  Manifest Force:
+    recast: 1
+    mana: 5
+    cambrinth:
+      - 32
+
+training_abilities:
+  Hunt: 80
+  App: 60
+  Analyze: 60
+
+skinning:
+  skin: true
+  arrange_count: 1
+  tie_bundle: true
+  arrange_all: true 
+
+# Necromancer Related
+health_threshold: -100
+ignored_npcs:
+- zombie
+- shadowling
+- Servant
+- guard
+zombie:
+  make: false
+  summon: false
+  stance: offense
+  behavior: aggressive
+stop_hunting_if_bleeding: false
+
+necromancer_healing:
+  Devour:
+    abbrev: devo
+    mana: 35
+    cambrinth:
+    - 5
+  Consume Flesh:
+    abbrev: cf
+    mana: 15
+    cambrinth:
+    - 5
+
+thanatology:
+  ritual_type: cycle
+  heal: true
+
+# Crossing-training settings
+
+training_spells:
+  Augmentation:
+    abbrev: OBF
+    symbiosis: true
+  Utility:
+    abbrev: eotb
+    symbiosis: true
+  Warding:
+    abbrev: maf
+    symbiosis: true
+
+train_with_spells: true
+
+cyclic_cycle_skills:
+- Utility
+
+cyclic_training_spells:
+  Utility:
+    abbrev: RoG
+    cyclic: true
+afk_justice_threshold: 1
+sell_loot_skip_bank: false
+combat_spell_training:
+  Warding:
+    name: Manifest Force
+    symbiosis: true
+    use_auto_mana: true
+  Augmentation:
+    name: Obfuscation
+    symbiosis: true
+    use_auto_mana: true
+  Utility:
+    name: Gauge Flow
+    symbiosis: true
+    use_auto_mana: true
+ 
+waggle_sets:
+  cfb: &cfb
+    Call from Beyond:
+      mana: 30
+      cambrinth:
+      - 32
+  ch: &ch
+    Calcified Hide:
+      mana: 15
+      cambrinth:
+      - 32
+  eotb: &eotb
+    Eyes of the Blind:
+      abbrev: eotb
+      cambrinth:
+      - 48
+  php: &php
+    Philosopher's Preservation:
+      abbrev: php
+      mana: 20
+      cambrinth:
+      - 32
+  rog: &rog
+    Rite of Grace:
+      abbrev: rog
+      mana: 12
+      cyclic: true
+  qe: &qe
+    Quicken the Earth:
+      abbrev: qe
+      mana: 52
+      cambrinth:
+      - 48
+      before:
+      - message: get my dirt
+        matches:
+        - You get some dirt
+      - message: perform cut
+        matches:
+        - Roundtime
+  town-training:
+    << : *eotb
+    << : *rog
+  zombie:
+    << : *cfb
+
+crossing_training:
+- Attunement
+- Locksmithing
+- Outdoorsmanship
+- Athletics
+- Mechanical Lore
+- Augmentation
+- Utility
+- Warding
+
+dump_junk: true
+# Looting & Selling
+
+gem_pouch_adjective: fuzzy
+spare_gem_pouch_container: haversack
+sell_loot_pouch: false
+sell_loot_money_on_hand: 3 sil
+sell_loot_bundle: true
+loot_additions:
+- shard
+- shards
+- tooth
+loot_subtractions:
+- arrow
+- trunk
+- box
+- coffer
+- strongbox
+- skippet
+gem_pouch_adjective: fuzzy
+
+storage_containers:
+- haversack
+- pack
+# Locksmithing
+stop_pick_on_mindlock: true
+picking_box_source: haversack
+picking_box_storage: haversack
+use_lockpick_ring: true
+skip_lockpick_ring_refill: true
+lockpick_type: stout iron
+harvest_traps: true
+
+# Alchemy
+crafting_container: pack
+alchemy_belt:
+  name: alchemist belt
+  items:
+  - mortar
+  - pestle
+  - bowl
+  - mixing stick
+  - sieve
+alchemy_room: 2715
+train_workorders: true

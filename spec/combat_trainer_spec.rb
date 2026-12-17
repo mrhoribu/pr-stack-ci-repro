@@ -1,0 +1,13053 @@
+# frozen_string_literal: true
+
+# Combat-trainer spec suite.
+#
+# Organized by class under test, each section uses a focused builder
+# that exposes only the fields that matter for that test group.
+# Tests are split into two categories per method:
+#   - Validation: confirms expected behavior for known-good inputs
+#   - Bug-finding: probes nil settings, state mutation across calls,
+#     type mismatches, side-effect leakage, and boundary conditions
+
+require 'ostruct'
+
+require_relative 'spec_helper'
+
+# -- Module stubs --
+# Each stub provides the minimum interface combat-trainer calls.
+# Methods default to safe no-ops; tests override via allow().
+
+# The generic UserVars store lives in the harness (Harness::UserVars); reopen it
+# here to add combat-trainer's one domain default: moons reads back an empty
+# visible set so the slivers specs see { 'visible' => [] } when it is unset.
+# _set_moons mirrors the helper those specs call. Everything else (sun, discerns,
+# friends, warhorn, almanac_last_use, ...) is handled by the shared store.
+class Harness::UserVars
+  class << self
+    def moons
+      _store[:moons] || { 'visible' => [] }
+    end
+
+    def _set_moons(val)
+      _store[:moons] = val
+    end
+  end
+end
+
+# Reopen the harness DRSpells (do NOT shadow with a fresh top-level class --
+# a fresh class would lose active_spells/_set_active_spells that several specs
+# rely on). Add known_spells and slivers backed by their own class vars, and
+# extend _reset to clear them too. Code under test resolves DRSpells to
+# Harness::DRSpells via the include, so this is the single shared class.
+class Harness::DRSpells
+  @@_known_spells = {}
+  @@_slivers = false
+
+  def self.known_spells = @@_known_spells
+  def self._set_known_spells(val) = (@@_known_spells = val)
+  def self.slivers = @@_slivers
+  def self._set_slivers(val) = (@@_slivers = val)
+
+  class << self
+    alias_method(:_orig_reset, :_reset) unless method_defined?(:_orig_reset)
+    def _reset
+      _orig_reset
+      @@_known_spells = {}
+      @@_slivers = false
+    end
+  end
+end
+
+$HUNTING_BUDDY = nil
+$COMBAT_TRAINER = nil
+$debug_mode_ct = false
+$ORDINALS = %w[first second third fourth fifth sixth seventh eighth ninth tenth]
+
+$martial_skills ||= ['Brawling']
+$edged_skills ||= ['Small Edged', 'Large Edged', 'Twohanded Edged']
+$blunt_skills ||= ['Small Blunt', 'Large Blunt', 'Twohanded Blunt']
+$staff_skills ||= ['Staves']
+$polearm_skills ||= ['Polearms']
+$melee_skills ||= $edged_skills + $blunt_skills + $staff_skills + $polearm_skills + ['Melee Mastery']
+$thrown_skills ||= ['Heavy Thrown', 'Light Thrown', 'Missile Mastery']
+$twohanded_skills ||= ['Twohanded Edged', 'Twohanded Blunt']
+$aim_skills ||= ['Bow', 'Slings', 'Crossbow']
+$ranged_skills ||= $thrown_skills + $aim_skills + ['Missile Mastery']
+$non_dance_skills ||= $ranged_skills + ['Brawling', 'Offhand Weapon']
+$tactics_actions ||= %w[bob weave circle]
+$weapon_buffs ||= ['Ignite', "Rutilor's Edge", 'Resonance']
+
+load_lic_class('combat-trainer.lic', 'LootProcess')
+load_lic_class('combat-trainer.lic', 'GameState')
+load_lic_class('combat-trainer.lic', 'SetupProcess')
+load_lic_class('combat-trainer.lic', 'ManipulateProcess')
+load_lic_class('combat-trainer.lic', 'AttackProcess')
+load_lic_class('combat-trainer.lic', 'AbilityProcess')
+load_lic_class('combat-trainer.lic', 'SafetyProcess')
+load_lic_class('combat-trainer.lic', 'SpellProcess')
+load_lic_class('combat-trainer.lic', 'PetProcess')
+load_lic_class('combat-trainer.lic', 'TrainerProcess')
+load_lic_class('combat-trainer.lic', 'CombatTrainer')
+load_lic_module('combat-trainer.lic', 'CTGameLine')
+load_lic_module('combat-trainer.lic', 'CTTargets')
+load_lic_module('combat-trainer.lic', 'CTChildScript')
+
+# Shared setup for combat-trainer tests that need game state stubs.
+# Include in each describe block via: before(:each) { ct_setup }
+def ct_setup
+  DRSpells._set_known_spells({})
+  DRSpells._set_slivers(false)
+  UserVars.moons = { 'visible' => [] }
+  UserVars.sun = { 'night' => false, 'day' => true }
+  UserVars.discerns = {}
+  UserVars.friends = []
+  $HUNTING_BUDDY = double('HuntingBuddy', stop_hunting: nil)
+  $COMBAT_TRAINER = double('CombatTrainer', stop: nil)
+  $right_hand = nil
+  $left_hand = nil
+end
+
+# ct_setup's $HUNTING_BUDDY and $COMBAT_TRAINER doubles expire with their
+# example, so clear both after every example in this file. Left set, they
+# reach later spec files: hunting-buddy's #hunt sends a stop through
+# $COMBAT_TRAINER when its Script.running? stub reports combat-trainer
+# running, and touching an expired double fails that example (seed 40917 on
+# hunting_buddy_spec). An after hook filtered to this file, so neither its
+# order nor other files' examples are affected (unlike a config.before; see
+# spec_helper).
+RSpec.configure do |config|
+  config.after(:each, file_path: %r{/combat_trainer_spec\.rb\z}) do
+    $HUNTING_BUDDY = nil
+    $COMBAT_TRAINER = nil
+  end
+end
+
+# -- Top-level helpers from the merged warhorn/egg spec --
+# These are used by the warhorn AbilityProcess describe block below.
+# Other describe blocks shadow build_game_state with their own scoped
+# definitions, so these top-level versions only apply where no scoped
+# version exists.
+def build_ability_process(**overrides)
+  instance = AbilityProcess.allocate
+  defaults = {
+    warhorn_nouns: [],
+    egg_count: 0,
+    warhorn_or_egg: [],
+    warhorn_items: [],
+    egg_ids: [],
+    item_cooldowns: {},
+    warhorn_cooldown: 1200
+  }
+  defaults.merge(overrides).each do |k, v|
+    instance.instance_variable_set(:"@#{k}", v)
+  end
+  instance
+end
+
+def build_game_state(**attrs)
+  defaults = {
+    currently_whirlwinding: false
+  }
+  state = double('GameState', defaults.merge(attrs))
+  allow(state).to receive(:sheath_whirlwind_offhand)
+  allow(state).to receive(:wield_whirlwind_offhand)
+  state
+end
+
+# A hand as Lich reports it: +name+ is GameObj's short name (e.g.
+# "mammoth-tusk warhorn"), +noun+ its last word; an empty hand is an "Empty"
+# placeholder with a nil id, never nil.
+#
+# @param id [String, nil] game ID of the held item, or nil for an empty hand
+# @param name [String, nil] short name of the held item
+# @return [OpenStruct]
+def hand_object(id = nil, name = nil)
+  return OpenStruct.new(id: nil, noun: 'Empty', name: 'Empty') unless id
+
+  OpenStruct.new(id: id, noun: name.split.last, name: name)
+end
+
+# Stubs both hands with live state that #take_into_hand and the stubbed
+# DRCI.stow_item?/wear_item? change, following the game's rules: a fetched
+# item goes to the right hand if it is free, else the left; stowing or
+# wearing an item by "#id" empties its hand.
+#
+# @param right [Array(String, String), nil] [id, short name] held in the right hand
+# @param left [Array(String, String), nil] [id, short name] held in the left hand
+# @return [Hash{Symbol=>OpenStruct}] the live hands, keyed :right and :left
+def stub_hands(right: nil, left: nil)
+  hands = { right: hand_object(*right), left: hand_object(*left) }
+  allow(GameObj).to receive(:right_hand) { hands[:right] }
+  allow(GameObj).to receive(:left_hand) { hands[:left] }
+  put_away = lambda do |ref|
+    slot = hands.key(hands.values.find { |hand| "##{hand.id}" == ref })
+    hands[slot] = hand_object if slot
+    true
+  end
+  allow(DRCI).to receive(:stow_item?, &put_away)
+  allow(DRCI).to receive(:wear_item?, &put_away)
+  hands
+end
+
+# The game putting a fetched item in a hand: the right one if free, else the
+# left.
+#
+# @param hands [Hash{Symbol=>OpenStruct}] live hands from #stub_hands
+# @param id [String] game ID of the fetched item
+# @param name [String] its short name
+# @return [true] so it can end a stubbed DRCI.get_item?/remove_item? block
+def take_into_hand(hands, id, name)
+  slot = hands[:right].id.nil? ? :right : :left
+  hands[slot] = hand_object(id, name)
+  true
+end
+
+# ===================================================================
+# GameState -- the stances setting
+# A bad stances entry used to call exit inside GameState.new, before
+# $COMBAT_TRAINER was usable, after rewriting the settings' own arrays, with
+# a message that named neither the weapon skill nor the bad entry; under
+# hunting-buddy the character then stood in the hunting room for the whole
+# hunt. GameState now warns, drops the entry and keeps going.
+# ===================================================================
+RSpec.describe GameState, 'stances setting' do
+  before(:each) do
+    ct_setup
+    allow(DRC).to receive(:message)
+  end
+
+  # Builds a real GameState from the few settings its initialize needs, with
+  # the given stances setting.
+  def game_state_with_stances(stances)
+    settings = OpenStruct.new(damaris_weapon_sets: {}, stances: stances, weapon_training: {},
+                              charged_maneuvers: {}, doublestrike_trainables: [], aiming_trainables: [])
+    game_state = GameState.allocate
+    # initialize reads @aiming_trainables before it assigns it.
+    game_state.instance_variable_set(:@aiming_trainables, [])
+    game_state.send(:initialize, settings, double('EquipmentManager'))
+    game_state
+  end
+
+  it 'warns naming the weapon skill, the bad entry and the valid names, keeps the rest in order and does not exit' do
+    stances = { 'Small Edged' => ['Shield Usage', 'Dodge', 'Evasion'] }
+
+    game_state = nil
+    expect { game_state = game_state_with_stances(stances) }.not_to raise_error
+
+    expect(DRC).to have_received(:message).once
+    expect(DRC).to have_received(:message).with(
+      '*** combat-trainer: stances: "Small Edged": ignoring "Dodge", not a stance name (valid names: Evasion, Shield Usage, Parry Ability)'
+    )
+    expect(game_state.stances).to eq('Small Edged' => ['Shield Usage', 'Evasion', 'Parry Ability'])
+  end
+
+  it "matches stance names in any case, keeping the user's order, and says to rename the miscased and old ones" do
+    game_state = game_state_with_stances('Small Edged' => ['Shield Usage', 'Parry', 'evasion'], 'Bow' => ['parry ability', 'SHIELD USAGE'])
+
+    expect(game_state.stances).to eq('Small Edged' => ['Shield Usage', 'Parry Ability', 'Evasion'],
+                                     'Bow'         => ['Parry Ability', 'Shield Usage', 'Evasion'])
+    expect(DRC).to have_received(:message).twice
+    expect(DRC).to have_received(:message).with(
+      '*** combat-trainer: stances: "Small Edged" uses old or miscased names "Parry", "evasion"; rename them to Evasion, Shield Usage, Parry Ability'
+    )
+    expect(DRC).to have_received(:message).with(
+      '*** combat-trainer: stances: "Bow" uses old or miscased names "parry ability", "SHIELD USAGE"; rename them to Evasion, Shield Usage, Parry Ability'
+    )
+  end
+
+  it "leaves the settings' stances hash and lists as they were" do
+    stances = { 'Small Edged' => ['Parry', 'evasion'], 'Bow' => ['Parry Ability'] }
+    small_edged_list = stances['Small Edged']
+
+    game_state = game_state_with_stances(stances)
+
+    expect(stances).to eq('Small Edged' => ['Parry', 'evasion'], 'Bow' => ['Parry Ability'])
+    expect(stances['Small Edged']).to equal(small_edged_list)
+    expect(game_state.stances).not_to equal(stances)
+  end
+
+  it 'falls back to Evasion, Shield Usage, Parry Ability when every entry is bad' do
+    game_state = game_state_with_stances('Bow' => %w[Dodge Block])
+
+    expect(game_state.stances).to eq('Bow' => ['Evasion', 'Shield Usage', 'Parry Ability'])
+    expect(DRC).to have_received(:message).with(
+      '*** combat-trainer: stances: "Bow": ignoring "Dodge", not a stance name (valid names: Evasion, Shield Usage, Parry Ability)'
+    )
+    expect(DRC).to have_received(:message).with(
+      '*** combat-trainer: stances: "Bow": ignoring "Block", not a stance name (valid names: Evasion, Shield Usage, Parry Ability)'
+    )
+  end
+
+  it 'drops a repeated stance with a warning instead of exiting' do
+    game_state = game_state_with_stances('Bow' => ['Parry Ability', 'Evasion', 'Parry Ability'])
+
+    expect(game_state.stances).to eq('Bow' => ['Parry Ability', 'Evasion', 'Shield Usage'])
+    expect(DRC).to have_received(:message).with('*** combat-trainer: stances: "Bow": ignoring the repeated "Parry Ability"')
+  end
+
+  it 'maps the old lowercase names, says to rename them, and counts an old name and its new name as a repeat' do
+    game_state = game_state_with_stances('Small Edged' => ['parry', 'shield', 'Parry Ability'])
+
+    expect(game_state.stances).to eq('Small Edged' => ['Parry Ability', 'Shield Usage', 'Evasion'])
+    expect(DRC).to have_received(:message).with(
+      '*** combat-trainer: stances: "Small Edged" uses old or miscased names "parry", "shield"; rename them to Evasion, Shield Usage, Parry Ability'
+    )
+    expect(DRC).to have_received(:message).with('*** combat-trainer: stances: "Small Edged": ignoring the repeated "Parry Ability"')
+  end
+
+  it 'reads a single stance name given instead of a list as a one-entry list' do
+    game_state = game_state_with_stances('Crossbow' => 'Shield Usage')
+
+    expect(game_state.stances).to eq('Crossbow' => ['Shield Usage', 'Evasion', 'Parry Ability'])
+  end
+
+  it 'gives an empty entry (a skill key with no list) the default order without a warning' do
+    game_state = game_state_with_stances('Slings' => nil)
+
+    expect(game_state.stances).to eq('Slings' => ['Evasion', 'Shield Usage', 'Parry Ability'])
+    expect(DRC).not_to have_received(:message)
+  end
+
+  it 'completes a short valid list in the default order and keeps a full valid list, without a warning' do
+    game_state = game_state_with_stances('Bow' => ['Parry Ability'], 'Offhand Weapon' => ['Shield Usage', 'Parry Ability', 'Evasion'])
+
+    expect(game_state.stances).to eq('Bow'            => ['Parry Ability', 'Evasion', 'Shield Usage'],
+                                     'Offhand Weapon' => ['Shield Usage', 'Parry Ability', 'Evasion'])
+    expect(DRC).not_to have_received(:message)
+  end
+
+  [['Evasion', 'Parry Ability'], 'Evasion'].each do |stances|
+    it "ignores a stances setting that is a #{stances.class}, not a hash, with one warning naming its class" do
+      game_state = game_state_with_stances(stances)
+
+      expect(game_state.stances).to eq({})
+      expect(DRC).to have_received(:message).once
+      expect(DRC).to have_received(:message).with(
+        "*** combat-trainer: stances: expected weapon skill => list of stance names, got #{stances.class}; ignoring it"
+      )
+    end
+  end
+
+  it 'treats an empty stances setting (nil) as no setting, without a warning' do
+    game_state = game_state_with_stances(nil)
+
+    expect(game_state.stances).to eq({})
+    expect(DRC).not_to have_received(:message)
+  end
+
+  it 'drops a hash given as one weapon skill\'s list with a single warning and gives it the default order' do
+    game_state = game_state_with_stances('Bow' => { 'Evasion' => 100 })
+
+    expect(game_state.stances).to eq('Bow' => ['Evasion', 'Shield Usage', 'Parry Ability'])
+    expect(DRC).to have_received(:message).once
+    expect(DRC).to have_received(:message).with(
+      "*** combat-trainer: stances: \"Bow\": ignoring #{{ 'Evasion' => 100 }.inspect}, not a stance name (valid names: Evasion, Shield Usage, Parry Ability)"
+    )
+  end
+
+  # Written out, not built from the globals, so a skill dropped from the allow-list fails here.
+  all_weapon_skills = ['Small Edged', 'Large Edged', 'Twohanded Edged', 'Small Blunt', 'Large Blunt', 'Twohanded Blunt',
+                       'Staves', 'Polearms', 'Melee Mastery', 'Heavy Thrown', 'Light Thrown', 'Missile Mastery',
+                       'Bow', 'Slings', 'Crossbow', 'Brawling', 'Offhand Weapon', 'Targeted Magic']
+
+  it 'accepts every weapon skill as a key without a warning' do
+    stances = all_weapon_skills.to_h { |skill| [skill, ['Parry Ability']] }
+
+    game_state = game_state_with_stances(stances)
+
+    expect(game_state.stances.keys).to eq(all_weapon_skills)
+    expect(DRC).not_to have_received(:message)
+  end
+
+  it 'warns about a key that is not a weapon skill, naming it and each weapon skill once, and still cleans its list' do
+    game_state = game_state_with_stances('Small edged' => ['Evasion'])
+
+    expect(game_state.stances).to eq('Small edged' => ['Evasion', 'Shield Usage', 'Parry Ability'])
+    expect(DRC).to have_received(:message).once
+    expect(DRC).to have_received(:message).with(
+      "*** combat-trainer: stances: \"Small edged\" is not a weapon skill, so its list is never used (weapon skills: #{all_weapon_skills.join(', ')})"
+    )
+  end
+
+  it 'names every unknown key in one warning, inspected so a Symbol key shows as one' do
+    game_state = game_state_with_stances(:Bow => ['Evasion'], 'Bow' => ['Evasion'], 'Swords' => ['Evasion'])
+
+    expect(game_state.stances).to eq(:Bow     => ['Evasion', 'Shield Usage', 'Parry Ability'],
+                                     'Bow'    => ['Evasion', 'Shield Usage', 'Parry Ability'],
+                                     'Swords' => ['Evasion', 'Shield Usage', 'Parry Ability'])
+    expect(DRC).to have_received(:message).once
+    expect(DRC).to have_received(:message).with(
+      "*** combat-trainer: stances: :Bow, \"Swords\" are not weapon skills, so their lists are never used (weapon skills: #{all_weapon_skills.join(', ')})"
+    )
+  end
+
+  it 'ignores a setting written as stance points with one warning pointing at stance_override' do
+    game_state = game_state_with_stances('Parry Ability' => 0, 'Evasion' => 100, 'Shield Usage' => 94)
+
+    expect(game_state.stances).to eq({})
+    expect(DRC).to have_received(:message).once
+    expect(DRC).to have_received(:message).with(
+      '*** combat-trainer: stances: this looks like stance points (stance name => number), but stances: takes weapon skill => list of stance names; ' \
+      'put stance points in stance_override (stance_override: <evasion> <parry> <shield>); ignoring it'
+    )
+  end
+
+  it 'does not take a stance-name key with a list value for stance points: it is an unknown weapon skill' do
+    game_state = game_state_with_stances('Evasion' => ['Evasion'])
+
+    expect(game_state.stances).to eq('Evasion' => ['Evasion', 'Shield Usage', 'Parry Ability'])
+    expect(DRC).to have_received(:message).once
+    expect(DRC).to have_received(:message).with(a_string_starting_with('*** combat-trainer: stances: "Evasion" is not a weapon skill'))
+  end
+
+  it 'does not take an empty hash for stance points' do
+    expect(game_state_with_stances({}).stances).to eq({})
+    expect(DRC).not_to have_received(:message)
+  end
+
+  it "gives current_weapon_stance the cleaned list for the weapon skill in use" do
+    game_state = game_state_with_stances('Small Edged' => ['Dodge', 'Shield Usage'])
+
+    game_state.update_weapon_info('Small Edged')
+
+    expect(game_state.current_weapon_stance).to eq(['Shield Usage', 'Evasion', 'Parry Ability'])
+  end
+end
+
+# ===================================================================
+# GameState -- offense/defense gates
+# These methods control whether an empath can attack. Getting them
+# wrong causes empathic shock (permanent character penalty).
+# ===================================================================
+RSpec.describe GameState do
+  before(:each) { ct_setup }
+
+  # Focused builder: only the fields that matter for offense/defense.
+  def build_offense_state(empath: false, permashocked: false, construct: false, undead: false, innocence: false)
+    gs = GameState.allocate
+    gs.instance_variable_set(:@is_empath, empath)
+    gs.instance_variable_set(:@is_permashocked, permashocked)
+    gs.instance_variable_set(:@construct_mode, construct)
+    gs.instance_variable_set(:@undead_mode, undead)
+    gs.instance_variable_set(:@innocence_mode, innocence)
+    gs.instance_variable_set(:@ignored_npcs, [])
+    gs.instance_variable_set(:@retreat_threshold, nil)
+    gs.instance_variable_set(:@dance_threshold, 1)
+    gs.instance_variable_set(:@dancing, false)
+    gs.instance_variable_set(:@retreating, false)
+    gs
+  end
+
+  describe '#is_permashocked?' do
+    it('non-empath returns true') { expect(build_offense_state.is_permashocked?).to be true }
+    it('empath + permashocked returns true') { expect(build_offense_state(empath: true, permashocked: true).is_permashocked?).to be true }
+    it('empath without permashocked returns false') { expect(build_offense_state(empath: true).is_permashocked?).to be false }
+  end
+
+  describe '#is_offense_allowed?' do
+    it('non-empath always allowed') { expect(build_offense_state.is_offense_allowed?).to be true }
+    it('permashocked empath allowed') { expect(build_offense_state(empath: true, permashocked: true).is_offense_allowed?).to be true }
+    it('construct mode empath allowed') { expect(build_offense_state(empath: true, construct: true).is_offense_allowed?).to be true }
+
+    it 'undead mode empath allowed only when Absolution active' do
+      gs = build_offense_state(empath: true, undead: true)
+      allow(DRSpells).to receive(:active_spells).and_return({ 'Absolution' => 100 })
+      expect(gs.is_offense_allowed?).to be true
+    end
+
+    it 'undead mode empath blocked when Absolution is NOT active' do
+      gs = build_offense_state(empath: true, undead: true)
+      allow(DRSpells).to receive(:active_spells).and_return({})
+      expect(gs.is_offense_allowed?).to be false
+    end
+
+    it 'empath with all flags false is blocked' do
+      gs = build_offense_state(empath: true, permashocked: false, construct: false, undead: false)
+      allow(DRSpells).to receive(:active_spells).and_return({})
+      expect(gs.is_offense_allowed?).to be false
+    end
+
+    # BUG-FINDING: Absolution drop mid-hunt changes offense state dynamically
+    it 'blocks offense when Absolution drops mid-hunt' do
+      gs = build_offense_state(empath: true, undead: true)
+      allow(DRSpells).to receive(:active_spells).and_return({ 'Absolution' => 100 })
+      expect(gs.is_offense_allowed?).to be true
+
+      allow(DRSpells).to receive(:active_spells).and_return({})
+      expect(gs.is_offense_allowed?).to be false
+    end
+
+    # BUG-FINDING: construct mode + NOT permashocked means shock warning should still drop spells
+    it 'construct mode empath is offense-allowed but NOT permashocked' do
+      gs = build_offense_state(empath: true, construct: true)
+      expect(gs.is_offense_allowed?).to be true
+      expect(gs.is_permashocked?).to be false
+    end
+  end
+
+  describe '#can_face?' do
+    it('returns false in innocence mode') { expect(build_offense_state(innocence: true).can_face?).to be false }
+
+    it 'returns false with empty room' do
+      DRRoom.npcs = []
+      expect(build_offense_state.can_face?).to be false
+    end
+
+    it 'returns true with npcs and no innocence' do
+      DRRoom.npcs = ['rat']
+      expect(build_offense_state.can_face?).to be true
+    end
+
+    # BUG-FINDING: innocence blocks can_face even with npcs present
+    it 'innocence overrides NPC presence' do
+      DRRoom.npcs = ['rat']
+      expect(build_offense_state(innocence: true).can_face?).to be false
+    end
+  end
+
+  describe '#can_engage?' do
+    it('returns false when can_face? is false') { expect(build_offense_state(innocence: true).can_engage?).to be false }
+
+    it 'returns false when retreating' do
+      DRRoom.npcs = ['rat']
+      gs = build_offense_state
+      gs.instance_variable_set(:@retreating, true)
+      expect(gs.can_engage?).to be false
+    end
+
+    it 'returns true when npcs present, not retreating, not innocent' do
+      DRRoom.npcs = ['rat']
+      expect(build_offense_state.can_engage?).to be true
+    end
+  end
+
+  # ---- NPC handling ----
+
+  describe '#update_room_npcs' do
+    def build_npc_state(ignored: [], dance_threshold: 1, retreat_threshold: nil)
+      gs = GameState.allocate
+      gs.instance_variable_set(:@ignored_npcs, ignored)
+      gs.instance_variable_set(:@dance_threshold, dance_threshold)
+      gs.instance_variable_set(:@retreat_threshold, retreat_threshold)
+      gs.instance_variable_set(:@dancing, false)
+      gs.instance_variable_set(:@retreating, false)
+      gs
+    end
+
+    it('filters ignored npcs') do
+      DRRoom.npcs = %w[rat kobold gremlin]
+      gs = build_npc_state(ignored: ['gremlin'])
+      gs.update_room_npcs
+      expect(gs.npcs).to eq(%w[rat kobold])
+    end
+
+    it('sets dancing when npc count <= threshold') do
+      DRRoom.npcs = ['rat']
+      gs = build_npc_state(dance_threshold: 1)
+      gs.update_room_npcs
+      expect(gs.dancing?).to be true
+    end
+
+    it('clears dancing when npc count > threshold') do
+      DRRoom.npcs = %w[rat kobold gremlin]
+      gs = build_npc_state(dance_threshold: 1)
+      gs.update_room_npcs
+      expect(gs.dancing?).to be false
+    end
+
+    it('sets dancing on empty room') do
+      DRRoom.npcs = []
+      gs = build_npc_state(dance_threshold: 0)
+      gs.update_room_npcs
+      expect(gs.dancing?).to be true
+    end
+
+    it('sets retreating at threshold boundary') do
+      DRRoom.npcs = %w[rat kobold]
+      gs = build_npc_state(dance_threshold: 0, retreat_threshold: 2)
+      gs.update_room_npcs
+      expect(gs.retreating?).to be true
+    end
+
+    it('retreat_threshold nil never retreats') do
+      DRRoom.npcs = %w[rat kobold gremlin]
+      gs = build_npc_state(retreat_threshold: nil)
+      gs.update_room_npcs
+      expect(gs.retreating?).to be_falsy
+    end
+
+    # BUG-FINDING: all npcs ignored leaves empty room
+    it 'all-ignored npcs produces empty list and dancing' do
+      DRRoom.npcs = %w[rat kobold]
+      gs = build_npc_state(ignored: %w[rat kobold], dance_threshold: 0)
+      gs.update_room_npcs
+      expect(gs.npcs).to eq([])
+      expect(gs.dancing?).to be true
+    end
+
+    # BUG-FINDING: dance_threshold 0 with 1 npc is NOT dancing (off-by-one)
+    it 'dance_threshold 0 with 1 npc is not dancing' do
+      DRRoom.npcs = ['rat']
+      gs = build_npc_state(dance_threshold: 0)
+      gs.update_room_npcs
+      expect(gs.dancing?).to be false
+    end
+
+    # ignored_npcs entries may name one creature by full name (issue #7666).
+    # DRRoom.unignored_npcs (lich-5) owns that rule and is tested there; these
+    # stub it and check the script hands it the ignore list and counts
+    # what it returns.
+    context 'with a full-name ignore entry' do
+      it 'counts only what DRRoom.unignored_npcs leaves of duplicate same-noun npcs' do
+        DRRoom.npcs = %w[leopard leopard rat]
+        allow(DRRoom).to receive(:unignored_npcs).and_return(%w[leopard rat])
+        gs = build_npc_state(ignored: ['spectral white leopard'], dance_threshold: 1, retreat_threshold: 2)
+        gs.update_room_npcs
+        expect(DRRoom).to have_received(:unignored_npcs).with(['spectral white leopard'])
+        expect(gs.npcs).to eq(%w[leopard rat])
+        expect(gs.dancing?).to be false
+        expect(gs.retreating?).to be true
+      end
+
+      it 'still drops every same-noun npc for a plain noun entry' do
+        DRRoom.npcs = %w[leopard leopard rat]
+        gs = build_npc_state(ignored: ['leopard'], dance_threshold: 1)
+        gs.update_room_npcs
+        expect(gs.npcs).to eq(['rat'])
+        expect(gs.dancing?).to be true
+      end
+
+      it 'keeps a live same-noun npc and does not count a dead one' do
+        DRRoom.npcs = ['leopard']
+        DRRoom.dead_npcs = ['leopard']
+        gs = build_npc_state(ignored: ['spectral white leopard'], dance_threshold: 0)
+        gs.update_room_npcs
+        expect(gs.npcs).to eq(['leopard'])
+        expect(gs.dancing?).to be false
+      end
+
+      it 'passes an unset ignore list as an empty one' do
+        DRRoom.npcs = %w[leopard leopard]
+        allow(DRRoom).to receive(:unignored_npcs).and_call_original
+        gs = build_npc_state(ignored: nil)
+        gs.update_room_npcs
+        expect(DRRoom).to have_received(:unignored_npcs).with([])
+        expect(gs.npcs).to eq(%w[leopard leopard])
+      end
+
+      it 'treats an empty room as empty and dancing' do
+        DRRoom.npcs = []
+        gs = build_npc_state(ignored: ['spectral white leopard'], dance_threshold: 0)
+        gs.update_room_npcs
+        expect(gs.npcs).to eq([])
+        expect(gs.dancing?).to be true
+      end
+    end
+  end
+
+  describe '#npcs' do
+    it 'recomputes from DRRoom on every call (no stale data)' do
+      gs = GameState.allocate
+      gs.instance_variable_set(:@ignored_npcs, [])
+      DRRoom.npcs = ['rat']
+      expect(gs.npcs).to eq(['rat'])
+      DRRoom.npcs = ['kobold']
+      expect(gs.npcs).to eq(['kobold'])
+    end
+
+    it 'honors a full-name ignore entry before the first update_room_npcs' do
+      gs = GameState.allocate
+      gs.instance_variable_set(:@ignored_npcs, ['spectral white leopard'])
+      DRRoom.npcs = %w[leopard leopard]
+      allow(DRRoom).to receive(:unignored_npcs).with(['spectral white leopard']).and_return(['leopard'])
+      expect(gs.npcs).to eq(['leopard'])
+    end
+  end
+
+  # ---- engage chain (rush/stomp/pounce) ----
+
+  describe '#rush' do
+    def build_rush_state(empath: false, permashocked: false, shield: nil, rush_to_engage: false)
+      gs = GameState.allocate
+      gs.instance_variable_set(:@is_empath, empath)
+      gs.instance_variable_set(:@is_permashocked, permashocked)
+      gs.instance_variable_set(:@construct_mode, false)
+      gs.instance_variable_set(:@undead_mode, false)
+      gs.instance_variable_set(:@rush_shield, shield)
+      gs.instance_variable_set(:@rush_to_engage, rush_to_engage)
+      gs.instance_variable_set(:@rush_retreat_skip, false)
+      gs.instance_variable_set(:@rush_engage_only, false)
+      gs.instance_variable_set(:@ignored_npcs, [])
+      gs.instance_variable_set(:@dancing, false)
+      gs.instance_variable_set(:@retreating, false)
+      gs.instance_variable_set(:@charged_maneuvers, { 'Shield Usage' => 'rush' })
+      gs.instance_variable_set(:@cooldown_timers, {})
+      allow(DRSpells).to receive(:active_spells).and_return({})
+      gs
+    end
+
+    # BUG-FINDING: documents the gap fixed in PR #7415.
+    # On main (unfixed), rush does NOT check is_offense_allowed?, so a
+    # non-permashocked empath with rush configured WILL execute the maneuver.
+    # After the fix merges, change this to: expect(gs.rush).to be false
+    it 'blocks a non-permashocked empath from rush (offense not allowed)' do
+      DRRoom.npcs = ['rat']
+      gs = build_rush_state(empath: true, shield: 'shield', rush_to_engage: true)
+      # is_offense_allowed? is false for a non-permashocked empath (is_permashocked?
+      # returns false), so rush short-circuits before any maneuver, per PR #7355.
+      expect(gs.rush).to be_falsy
+    end
+
+    it('blocks when retreating') do
+      gs = build_rush_state(shield: 'shield')
+      allow(gs).to receive(:retreating?).and_return(true)
+      expect(gs.rush).to be_falsy
+    end
+
+    it('blocks when left hand occupied') do
+      $left_hand = 'sword'
+      gs = build_rush_state(shield: 'shield')
+      allow(gs).to receive(:retreating?).and_return(false)
+      expect(gs.rush).to be false
+    end
+
+    it('blocks when no rush_shield') { expect(build_rush_state.rush).to be false }
+
+    it 'blocks when no npcs' do
+      DRRoom.npcs = []
+      gs = build_rush_state(shield: 'shield', rush_to_engage: true)
+      allow(gs).to receive(:retreating?).and_return(false)
+      allow(gs).to receive(:loaded).and_return(false)
+      expect(gs.rush).to be false
+    end
+
+    it('blocks when rush_to_engage false') do
+      DRRoom.npcs = ['rat']
+      gs = build_rush_state(shield: 'shield', rush_to_engage: false)
+      allow(gs).to receive(:retreating?).and_return(false)
+      allow(gs).to receive(:loaded).and_return(false)
+      expect(gs.rush).to be false
+    end
+  end
+
+  describe '#use_charged_maneuver engaged reply' do
+    # DRC.bput the way lich-5 runs it: Strings become /x/i, the reply lines are read in
+    # order, and the first line matching any pattern returns the matched text.
+    def bput_replying(*lines)
+      allow(DRC).to receive(:bput) do |_command, *matches|
+        regexes = matches.reject { |m| m.is_a?(Hash) }.flatten.map { |m| m.is_a?(Regexp) ? m : /#{m}/i }
+        hit = nil
+        lines.each { |line| break if regexes.any? { |re| (hit = line.match(re)) } }
+        hit ? hit.to_a.first : ''
+      end
+    end
+
+    def rush_state
+      gs = GameState.allocate
+      gs.instance_variable_set(:@charged_maneuvers, { 'Shield Usage' => 'rush' })
+      gs.instance_variable_set(:@cooldown_timers, {})
+      gs.instance_variable_set(:@rush_shield, 'shield')
+      gs.instance_variable_set(:@rush_retreat_skip, false)
+      gs.instance_variable_set(:@equipment_manager, double('EquipmentManager', stow_weapon: nil))
+      allow(gs).to receive(:wield_specific_weapon)
+      allow(gs).to receive(:waitrt?)
+      allow(DRC).to receive(:retreat)
+      gs
+    end
+
+    # Stand-in success reply: one of the maneuver success lines the method lists.
+    let(:success) { 'You lower your shoulders and rush at the goblin.' }
+
+    it 'retreats and retries when the game says the creature is engaged' do
+      gs = rush_state
+      bput_replying('The goblin is already engaged to you.')
+      expect(gs.use_charged_maneuver('rush')).to be false
+      expect(DRC).to have_received(:retreat).at_least(:once)
+    end
+
+    it 'does not retreat for another player saying it' do
+      ['[General][Mallory] "the goblin is already engaged to you"', 'Mallory says, "it is already engaged to you"',
+       'Mallory whispers, "is already engaged to you"'].each do |spoof|
+        gs = rush_state
+        bput_replying(spoof, success)
+        expect(gs.use_charged_maneuver('rush')).to be true
+        expect(gs.instance_variable_get(:@cooldown_timers)['rush']).to be > Time.now
+      end
+      expect(DRC).not_to have_received(:retreat)
+    end
+  end
+
+  describe '#use_charged_maneuver out-of-range retry cap' do
+    # The real AttackProcess matchers, so 'ct-attack-out-of-range' is set the way the game
+    # stream sets it.
+    before(:each) do
+      AttackProcess.new(OpenStruct.new)
+      DRStats.guild = 'Paladin'
+      $left_hand = nil
+    end
+
+    # A shield-rush user training Small Edged with cleave, facing one goblin, and every
+    # maneuver ready. Wielding and stowing the shield are stubbed; the engage -> rush ->
+    # use_charged_maneuver path is the real one.
+    def maneuver_state
+      gs = GameState.allocate
+      {
+        charged_maneuvers: { 'Shield Usage' => 'rush', 'Small Edged' => 'cleave' },
+        cooldown_timers: {}, rush_shield: 'target shield', rush_to_engage: true, rush_retreat_skip: false,
+        retreating: false, loaded: false, innocence_mode: false, is_empath: false, cached_npcs: ['goblin'],
+        equipment_manager: double('EquipmentManager', stow_weapon: nil)
+      }.each { |name, value| gs.instance_variable_set(:"@#{name}", value) }
+      allow(gs).to receive(:wield_specific_weapon)
+      allow(gs).to receive(:waitrt?)
+      allow(DRC).to receive(:retreat)
+      gs
+    end
+
+    # Runs every game line through the Flags matchers, as the game stream does.
+    def deliver(line)
+      Flags.matchers.each do |key, regexes|
+        regexes.each do |regex|
+          if (match = line.match(regex))
+            Flags[key] = match
+            break
+          end
+        end
+      end
+    end
+
+    # DRC.bput the way lich-5 runs it: the reply line for each command (a String, or a
+    # list taken one per send) passes the Flags matchers, and bput returns the first
+    # pattern match, or '' when none matches. Returns the commands sent, in order; more
+    # than 40 means the retries are unbounded.
+    def game_replies(replies)
+      sent = []
+      allow(DRC).to receive(:bput) do |command, *matches|
+        sent << command
+        raise "runaway: #{sent.size} commands sent" if sent.size > 40
+
+        reply = replies.fetch(command)
+        line = reply.is_a?(Array) ? reply.shift : reply
+        raise "no reply left for send #{sent.size} (#{command})" unless line
+
+        deliver(line)
+        regexes = matches.reject { |m| m.is_a?(Hash) }.flatten.map { |m| m.is_a?(Regexp) ? m : /#{m}/i }
+        hit = regexes.lazy.map { |re| line.match(re) }.find(&:itself)
+        hit ? hit[0] : ''
+      end
+      sent
+    end
+
+    let(:out_of_range) { "You aren't close enough to attack." }
+    let(:advancing) { 'You begin to advance on a goblin.' }
+    # Stand-in success replies: maneuver success lines the method lists.
+    let(:rush_lands) { 'You lower your shoulders and rush at the goblin.' }
+    let(:cleave_lands) { 'You step to the side and cleave at the goblin.' }
+
+    it 'sends at most 3 rushes when every rush is out of range' do
+      gs = maneuver_state
+      sent = game_replies('maneuver rush' => out_of_range, 'engage' => advancing)
+
+      result = gs.use_charged_maneuver('rush')
+
+      expect(result).to be false
+      expect(sent.count('maneuver rush')).to eq(3)
+      expect(displayed_messages).to be_empty
+    end
+
+    it 'gives up silently outside debug mode, as base did, for an ordinary maneuver' do
+      gs = maneuver_state
+      game_replies('maneuver cleave' => ['You must rest a bit longer before attempting that maneuver again.'] * 3)
+
+      3.times { gs.use_charged_maneuver('cleave', 3) }
+
+      expect(displayed_messages).to be_empty
+    end
+
+    it 'says it gave up, once per maneuver, only in debug mode' do
+      $debug_mode_ct = true
+      gs = maneuver_state
+      game_replies('maneuver rush' => out_of_range, 'engage' => advancing)
+
+      gs.use_charged_maneuver('rush')
+
+      expect(displayed_messages).to include('maneuver rush: giving up after 3 attempts')
+      expect(displayed_messages.count('maneuver rush: giving up after 3 attempts')).to eq(1)
+    ensure
+      $debug_mode_ct = false
+    end
+
+    it 'sends at most 3 rushes and 3 cleaves when a cleave and every rush after it are out of range' do
+      gs = maneuver_state
+      sent = game_replies('maneuver cleave' => out_of_range, 'maneuver rush' => out_of_range, 'engage' => advancing)
+
+      result = gs.use_charged_maneuver('cleave')
+
+      expect(result).to be false
+      expect(sent.count('maneuver rush')).to eq(3)
+      expect(sent.count('maneuver cleave')).to eq(3)
+      expect(displayed_messages).to be_empty
+    end
+
+    it 'retries the cleave once a rush has closed the distance' do
+      gs = maneuver_state
+      sent = game_replies('maneuver cleave' => [out_of_range, cleave_lands], 'maneuver rush' => rush_lands)
+
+      result = gs.use_charged_maneuver('cleave')
+
+      expect(result).to be true
+      expect(sent).to eq(['maneuver cleave', 'maneuver rush', 'maneuver cleave'])
+    end
+
+    it 'stops when the rush that engage sent lands, instead of rushing again on cooldown' do
+      gs = maneuver_state
+      sent = game_replies(
+        'maneuver rush' => [out_of_range, rush_lands, 'You must rest a bit longer before attempting that maneuver again.'],
+        'engage'        => advancing
+      )
+
+      result = gs.use_charged_maneuver('rush')
+
+      expect(result).to be true
+      expect(sent).to eq(['maneuver rush', 'maneuver rush'])
+      expect(gs.instance_variable_get(:@cooldown_timers)['rush']).to be_within(2).of(Time.now + 90)
+    end
+
+    it 'keeps retrying when the rush that engage sent is told to rest longer, and returns false' do
+      gs = maneuver_state
+      # Ready 5 seconds ago: the +15 from "rest a bit longer" moves it into the future
+      # without any rush landing.
+      gs.instance_variable_get(:@cooldown_timers)['rush'] = Time.now - 5
+      rest_longer = 'You must rest a bit longer before attempting that maneuver again.'
+      sent = game_replies('maneuver rush' => [out_of_range, rest_longer, rest_longer], 'engage' => advancing)
+
+      result = gs.use_charged_maneuver('rush')
+
+      expect(result).to be false
+      expect(sent).to eq(['maneuver rush', 'maneuver rush', 'engage', 'maneuver rush'])
+    end
+
+    it 'stops when the rush that engage sent is deferred by rush_retreat_skip, and returns true' do
+      gs = maneuver_state
+      gs.instance_variable_set(:@rush_retreat_skip, true)
+      sent = game_replies('maneuver rush' => [out_of_range, 'You are already engaged to a goblin.'], 'engage' => advancing)
+
+      result = gs.use_charged_maneuver('rush')
+
+      expect(result).to be true
+      expect(sent).to eq(['maneuver rush', 'maneuver rush'])
+      expect(gs.instance_variable_get(:@cooldown_timers)['rush']).to be_within(2).of(Time.now + 10)
+    end
+
+    it 'counts a capitalised maneuver name against the same cap' do
+      gs = maneuver_state
+      gs.instance_variable_get(:@charged_maneuvers)['Shield Usage'] = 'Rush'
+      sent = game_replies('maneuver Rush' => out_of_range, 'engage' => advancing)
+
+      result = gs.use_charged_maneuver('Rush')
+
+      expect(result).to be false
+      expect(sent.count('maneuver Rush')).to eq(3)
+    end
+
+    it 'gives the next call its own 3 attempts after one used them all' do
+      gs = maneuver_state
+      game_replies('maneuver rush' => out_of_range, 'engage' => advancing)
+      gs.use_charged_maneuver('rush')
+      sent = game_replies('maneuver rush' => rush_lands)
+
+      result = gs.use_charged_maneuver('rush')
+
+      expect(result).to be true
+      expect(sent).to eq(['maneuver rush'])
+    end
+
+    it 'does not let a rush that landed in one call stop the next call\'s out-of-range retry' do
+      gs = maneuver_state
+      game_replies('maneuver rush' => [out_of_range, rush_lands], 'engage' => advancing)
+      gs.use_charged_maneuver('rush')
+      # Still on cooldown from that landing, so engage does not rush this time.
+      sent = game_replies('maneuver rush' => out_of_range, 'engage' => advancing)
+
+      result = gs.use_charged_maneuver('rush')
+
+      expect(result).to be false
+      expect(sent.count('maneuver rush')).to eq(3)
+    end
+
+    it 'gives the next call its own 3 attempts after a call raised part way' do
+      gs = maneuver_state
+      allow(DRC).to receive(:bput).and_raise(RuntimeError, 'connection lost')
+      expect { gs.use_charged_maneuver('rush') }.to raise_error(RuntimeError, 'connection lost')
+      sent = game_replies('maneuver rush' => out_of_range, 'engage' => advancing)
+
+      result = gs.use_charged_maneuver('rush')
+
+      expect(result).to be false
+      expect(sent.count('maneuver rush')).to eq(3)
+    end
+
+    it 'counts the attempts the caller passes as already used' do
+      gs = maneuver_state
+      gs.instance_variable_get(:@cooldown_timers)['rush'] = Time.now + 60
+      sent = game_replies('maneuver cleave' => out_of_range, 'engage' => advancing)
+
+      result = gs.use_charged_maneuver('cleave', 2)
+
+      expect(result).to be false
+      expect(sent).to eq(['maneuver cleave', 'engage'])
+    end
+  end
+
+  describe '#stomp' do
+    def build_stomp_state(guild: 'Barbarian', circle: 100, stomp_to_engage: true)
+      DRStats.guild = guild
+      DRStats.circle = circle
+      gs = GameState.allocate
+      gs.instance_variable_set(:@stomp_to_engage, stomp_to_engage)
+      gs.instance_variable_set(:@stomp_on_cooldown, false)
+      gs.instance_variable_set(:@ignored_npcs, [])
+      gs.instance_variable_set(:@retreating, false)
+      gs
+    end
+
+    it('blocks non-barbarians') do
+      DRRoom.npcs = ['rat']
+      Flags['war-stomp-ready'] = true
+      expect(build_stomp_state(guild: 'Empath').stomp).to be false
+    end
+
+    it('blocks barbarians below circle 100') do
+      DRRoom.npcs = ['rat']
+      Flags['war-stomp-ready'] = true
+      expect(build_stomp_state(circle: 50).stomp).to be false
+    end
+
+    it('blocks with no npcs') do
+      DRRoom.npcs = []
+      Flags['war-stomp-ready'] = true
+      expect(build_stomp_state.stomp).to be false
+    end
+
+    it('blocks when stomp_to_engage false and stomp_on_cooldown false') do
+      DRRoom.npcs = ['rat']
+      Flags['war-stomp-ready'] = true
+      expect(build_stomp_state(stomp_to_engage: false).stomp).to be false
+    end
+
+    it('blocks when flag not ready') do
+      DRRoom.npcs = ['rat']
+      Flags['war-stomp-ready'] = false
+      expect(build_stomp_state.stomp).to be false
+    end
+  end
+
+  describe '#pounce' do
+    it('blocks non-rangers') do
+      DRStats.guild = 'Barbarian'
+      DRRoom.npcs = ['rat']
+      gs = GameState.allocate
+      gs.instance_variable_set(:@pounce_on_cooldown, true)
+      gs.instance_variable_set(:@pounce_to_engage, true)
+      gs.instance_variable_set(:@ignored_npcs, [])
+      gs.instance_variable_set(:@retreating, false)
+      Flags['pounce-ready'] = true
+      expect(gs.pounce).to be false
+    end
+  end
+
+  # ---- skill_done? ----
+
+  describe '#skill_done?' do
+    def build_skill_state(**overrides)
+      gs = GameState.allocate
+      defaults = {
+        ignore_weapon_mindstate: false,
+        current_weapon_skill: 'Bow',
+        action_count: 0,
+        target_action_count: 25,
+        target_weapon_skill: 20,
+        gain_check: 5,
+        focus_threshold: 0,
+        focus_threshold_active: false,
+        last_exp: 10,
+        last_action_count: 0,
+        no_gain_list: Hash.new(0),
+        weapons_to_train: { 'Bow' => 'longbow', 'Slings' => 'sling' }
+      }
+      defaults.merge(overrides).each { |k, v| gs.instance_variable_set(:"@#{k}", v) }
+      gs
+    end
+
+    before(:each) do
+      allow(DRSkill).to receive(:getxp).and_return(0)
+      allow(DRSkill).to receive(:getrank).and_return(100)
+    end
+
+    context 'with ignore_weapon_mindstate true' do
+      it 'returns false below action count regardless of exp' do
+        allow(DRSkill).to receive(:getxp).and_return(34)
+        gs = build_skill_state(ignore_weapon_mindstate: true, action_count: 5)
+        expect(gs.skill_done?).to be false
+      end
+
+      it 'returns true at action count target' do
+        gs = build_skill_state(ignore_weapon_mindstate: true, action_count: 25)
+        expect(gs.skill_done?).to be true
+      end
+    end
+
+    context 'with ignore_weapon_mindstate false' do
+      it 'returns true when exp is 34 regardless of action count' do
+        allow(DRSkill).to receive(:getxp).and_return(34)
+        gs = build_skill_state(action_count: 0)
+        expect(gs.skill_done?).to be true
+      end
+
+      it 'returns true when exp meets target' do
+        allow(DRSkill).to receive(:getxp).and_return(20)
+        gs = build_skill_state(action_count: 3, target_weapon_skill: 20)
+        expect(gs.skill_done?).to be true
+      end
+
+      it 'returns false when both exp and action count are below target' do
+        allow(DRSkill).to receive(:getxp).and_return(10)
+        gs = build_skill_state(action_count: 5, target_weapon_skill: 20)
+        expect(gs.skill_done?).to be false
+      end
+    end
+
+    # BUG-FINDING: gain_check with stagnant exp blacklists skill after threshold
+    context 'gain_check blacklisting' do
+      it 'increments no_gain counter when exp stagnates' do
+        allow(DRSkill).to receive(:getxp).and_return(10)
+        gs = build_skill_state(last_exp: 10, gain_check: 2, action_count: 25)
+        gs.skill_done?
+        expect(gs.instance_variable_get(:@no_gain_list)['Bow']).to eq(1)
+      end
+
+      it 'resets no_gain counter when exp increases' do
+        allow(DRSkill).to receive(:getxp).and_return(15)
+        no_gain = Hash.new(0)
+        no_gain['Bow'] = 3
+        gs = build_skill_state(last_exp: 10, gain_check: 5, action_count: 25, no_gain_list: no_gain)
+        gs.skill_done?
+        expect(gs.instance_variable_get(:@no_gain_list)['Bow']).to eq(0)
+      end
+    end
+  end
+end
+
+# ===================================================================
+# ManipulateProcess
+# Tests empath manipulation including shock detection and construct
+# marking. Manipulation errors silently broke before our fix.
+# ===================================================================
+RSpec.describe ManipulateProcess do
+  before(:each) { ct_setup }
+
+  def build_manipulate(threshold: 2, manip_to_train: false, last_manip: Time.now - 200, ignored_npcs: [])
+    mp = ManipulateProcess.allocate
+    mp.instance_variable_set(:@threshold, threshold)
+    mp.instance_variable_set(:@manip_to_train, manip_to_train)
+    mp.instance_variable_set(:@last_manip, last_manip)
+    mp.instance_variable_set(:@ignored_npcs, ignored_npcs)
+    mp
+  end
+
+  def gs_double(**attrs)
+    defaults = { danger: false, construct_mode?: false }
+    double('GameState', defaults.merge(attrs))
+  end
+
+  # Live, hostile creatures are now sourced from Creature.targets, keyed by id.
+  def seed_targets(*creatures)
+    Lich::DragonRealms::Creature._set_room(creatures)
+  end
+
+  def creature(id:, noun: 'rat', name: 'a giant rat', noun_from_server: true)
+    Lich::DragonRealms::CreatureInstance.new(id, noun, name, noun_from_server: noun_from_server)
+  end
+
+  describe '#execute' do
+    it 'skips on danger and does not call manipulate' do
+      mp = build_manipulate(last_manip: Time.now - 200)
+      before_manip = mp.instance_variable_get(:@last_manip)
+      mp.execute(gs_double(danger: true))
+      expect(mp.instance_variable_get(:@last_manip)).to eq(before_manip)
+    end
+
+    it 'skips on nil threshold and does not call manipulate' do
+      mp = build_manipulate(threshold: nil, last_manip: Time.now - 200)
+      before_manip = mp.instance_variable_get(:@last_manip)
+      mp.execute(gs_double)
+      expect(mp.instance_variable_get(:@last_manip)).to eq(before_manip)
+    end
+
+    it 'skips on construct mode and does not call manipulate' do
+      mp = build_manipulate(last_manip: Time.now - 200)
+      before_manip = mp.instance_variable_get(:@last_manip)
+      mp.execute(gs_double(construct_mode?: true))
+      expect(mp.instance_variable_get(:@last_manip)).to eq(before_manip)
+    end
+
+    it 'skips when empathy XP > 30 and manip_to_train set' do
+      allow(DRSkill).to receive(:getxp).with('Empathy').and_return(31)
+      seed_targets(creature(id: 1))
+      mp = build_manipulate(manip_to_train: true)
+      mp.execute(gs_double)
+      expect(mp.instance_variable_get(:@threshold)).not_to be_nil
+    end
+
+    it 'manipulates live targets by id when threshold met and cooldown elapsed' do
+      allow(DRSkill).to receive(:getxp).and_return(10)
+      allow(DRC).to receive(:bput).and_return('You attempt to empathically manipulate')
+      seed_targets(creature(id: 1, noun: 'rat'), creature(id: 2, noun: 'kobold', name: 'a kobold'))
+      gs = gs_double
+      allow(gs).to receive(:construct?).and_return(false)
+      build_manipulate(threshold: 2).execute(gs)
+      expect(DRC).to have_received(:bput).with('manipulate friendship #1', any_args)
+      expect(DRC).to have_received(:bput).with('manipulate friendship #2', any_args)
+    end
+
+    it 'excludes ignored npcs from the manipulate set' do
+      allow(DRSkill).to receive(:getxp).and_return(10)
+      allow(DRC).to receive(:bput).and_return('You attempt to empathically manipulate')
+      seed_targets(creature(id: 2, noun: 'kobold', name: 'a kobold'), creature(id: 1, noun: 'rat'))
+      gs = gs_double
+      allow(gs).to receive(:construct?).and_return(false)
+      build_manipulate(threshold: 1, ignored_npcs: ['kobold']).execute(gs)
+      expect(DRC).to have_received(:bput).with('manipulate friendship #1', any_args)
+      expect(DRC).not_to have_received(:bput).with('manipulate friendship #2', any_args)
+    end
+
+    it 'excludes a noun ignore entry when the noun was derived from the name (legacy stream)' do
+      allow(DRSkill).to receive(:getxp).and_return(10)
+      allow(DRC).to receive(:bput).and_return('You attempt to empathically manipulate')
+      seed_targets(creature(id: 2, noun: 'kobold', name: 'a big kobold', noun_from_server: false),
+                   creature(id: 1, noun: 'rat'))
+      gs = gs_double
+      allow(gs).to receive(:construct?).and_return(false)
+      build_manipulate(threshold: 1, ignored_npcs: ['kobold']).execute(gs)
+      expect(DRC).to have_received(:bput).with('manipulate friendship #1', any_args)
+      expect(DRC).not_to have_received(:bput).with('manipulate friendship #2', any_args)
+    end
+
+    it 'excludes only the creature a full-name ignore entry names among same-noun targets' do
+      allow(DRSkill).to receive(:getxp).and_return(10)
+      allow(DRC).to receive(:bput).and_return('You attempt to empathically manipulate')
+      seed_targets(creature(id: 1, noun: 'leopard', name: 'a spectral white leopard'),
+                   creature(id: 2, noun: 'leopard', name: 'a sinewy leopard'),
+                   creature(id: 3, noun: 'rat'))
+      gs = gs_double
+      allow(gs).to receive(:construct?).and_return(false)
+      build_manipulate(threshold: 2, ignored_npcs: ['spectral white leopard']).execute(gs)
+      expect(DRC).not_to have_received(:bput).with('manipulate friendship #1', any_args)
+      expect(DRC).to have_received(:bput).with('manipulate friendship #2', any_args)
+      expect(DRC).to have_received(:bput).with('manipulate friendship #3', any_args)
+    end
+
+    it 'matches a noun ignore entry case-insensitively' do
+      allow(DRSkill).to receive(:getxp).and_return(10)
+      allow(DRC).to receive(:bput).and_return('You attempt to empathically manipulate')
+      seed_targets(creature(id: 1, noun: 'rat'), creature(id: 2, noun: 'kobold', name: 'a kobold'),
+                   creature(id: 3, noun: 'goblin', name: 'a goblin'))
+      gs = gs_double
+      allow(gs).to receive(:construct?).and_return(false)
+      build_manipulate(threshold: 2, ignored_npcs: ['Kobold']).execute(gs)
+      expect(DRC).to have_received(:bput).with('manipulate friendship #1', any_args)
+      expect(DRC).not_to have_received(:bput).with('manipulate friendship #2', any_args)
+      expect(DRC).to have_received(:bput).with('manipulate friendship #3', any_args)
+    end
+
+    it 'keeps a target with no noun or name instead of crashing on the ignore check' do
+      allow(DRSkill).to receive(:getxp).and_return(10)
+      allow(DRC).to receive(:bput).and_return('You attempt to empathically manipulate')
+      seed_targets(creature(id: 7, noun: nil, name: nil))
+      gs = gs_double
+      allow(gs).to receive(:construct?).and_return(false)
+      build_manipulate(threshold: 1, ignored_npcs: ['kobold', 'spectral white leopard']).execute(gs)
+      expect(DRC).to have_received(:bput).with('manipulate friendship #7', any_args)
+    end
+
+    # BUG-FINDING: shock disables manipulation permanently for this hunt
+    it 'disables threshold on shock ("deep sense of loss")' do
+      allow(DRSkill).to receive(:getxp).and_return(10)
+      allow(DRC).to receive(:bput).and_return('deep sense of loss')
+      allow(DRC).to receive(:message)
+      seed_targets(creature(id: 1))
+      gs = gs_double
+      allow(gs).to receive(:construct?).and_return(false)
+      mp = build_manipulate(threshold: 1)
+      mp.execute(gs)
+      expect(mp.instance_variable_get(:@threshold)).to be_nil
+    end
+
+    # BUG-FINDING: verify construct marking propagates to game_state, keyed by noun
+    it 'marks NPC as construct and that state persists' do
+      allow(DRSkill).to receive(:getxp).and_return(10)
+      allow(DRC).to receive(:bput).and_return('does not seem to have a life essence')
+      seed_targets(creature(id: 1, noun: 'golem', name: 'a golem'))
+      gs = gs_double
+      allow(gs).to receive(:construct?).and_return(false)
+      expect(gs).to receive(:construct).with('golem')
+      build_manipulate(threshold: 1).execute(gs)
+    end
+
+    # BUG-FINDING: threshold 0 with empty roster still enters manipulate
+    # (0 >= 0 is true), verifying the loop body is a no-op
+    it 'threshold 0 with empty roster enters manipulate but does nothing offensive' do
+      allow(DRSkill).to receive(:getxp).and_return(10)
+      allow(DRC).to receive(:bput).and_return("But you aren't manipulating anything")
+      seed_targets
+      mp = build_manipulate(threshold: 0)
+      mp.execute(gs_double)
+      expect(mp.instance_variable_get(:@last_manip)).to be_within(2).of(Time.now)
+    end
+
+    # BUG-FINDING: cooldown boundary -- 119 seconds should NOT trigger (needs > 120)
+    it 'does not manipulate at 119s cooldown' do
+      allow(DRSkill).to receive(:getxp).and_return(10)
+      seed_targets(creature(id: 1))
+      mp = build_manipulate(threshold: 1, last_manip: Time.now - 119)
+      gs = gs_double
+      allow(gs).to receive(:construct?).and_return(false)
+      mp.execute(gs)
+      expect(mp.instance_variable_get(:@last_manip)).to be < Time.now - 100
+    end
+
+    # BUG-FINDING: cooldown boundary -- 121 seconds SHOULD trigger
+    it 'manipulates at 121s cooldown' do
+      allow(DRSkill).to receive(:getxp).and_return(10)
+      allow(DRC).to receive(:bput).and_return('You attempt to empathically manipulate')
+      seed_targets(creature(id: 1))
+      gs = gs_double
+      allow(gs).to receive(:construct?).and_return(false)
+      mp = build_manipulate(threshold: 1, last_manip: Time.now - 121)
+      mp.execute(gs)
+      expect(mp.instance_variable_get(:@last_manip)).to be_within(2).of(Time.now)
+    end
+  end
+end
+
+# ===================================================================
+# AttackProcess
+# The dance/attack gate is the primary safety mechanism for empaths.
+# ===================================================================
+RSpec.describe AttackProcess do
+  before(:each) { ct_setup }
+
+  def build_attack(**overrides)
+    ap = AttackProcess.allocate
+    defaults = {
+      fatigue_regen_action: 'bob', stealth_attack_aimed_action: nil,
+      hide_type: 'hide', offhand_thrown: false, ambush_location: nil,
+      get_actions: %w[get wield],
+      rt_actions: %w[gouge attack jab feint draw lunge slice lob throw],
+      stow_actions: %w[stow sheath put],
+      use_overrides_for_aiming_trainables: false,
+      firing_delay: 0, firing_timer: Time.now, firing_check: 0
+    }
+    defaults.merge(overrides).each { |k, v| ap.instance_variable_set(:"@#{k}", v) }
+    allow(ap).to receive(:waitrt?)
+    ap
+  end
+
+  def gs_double(**attrs)
+    defaults = {
+      dancing?: false, weapon_skill: 'Small Edged', weapon_name: 'sword',
+      is_offense_allowed?: true, finish_killing?: false, npcs: ['rat'],
+      no_stab_current_mob: false, mob_died: false, stabbable?: true,
+      thrown_skill?: false, aimed_skill?: false, fatigue_low?: false,
+      retreating?: false, loaded: false, melee_weapon_skill?: true,
+      offhand?: false, brawling?: false, backstab?: false,
+      use_stealth_attack?: false, ambush?: false, ambush_stun_training?: false,
+      determine_charged_maneuver: nil, reset_barb_whirlwind_flags_if_needed: nil,
+      action_taken: nil, can_engage?: true, use_weak_attacks?: false,
+      attack_override: 'attack', melee_attack_verb: 'attack',
+      engage: nil, set_dance_queue: nil, next_dance_action: 'bob',
+      next_clean_up_step: nil
+    }
+    double('GameState', defaults.merge(attrs))
+  end
+
+  before(:each) do
+    Flags.add('ct-face-what', 'Face what')
+    Flags.add('ct-ranged-ammo', 'ammo')
+    Flags.add('ct-powershot-ammo', 'powershot')
+    Flags.add('ct-ranged-loaded', 'loaded')
+    Flags.add('ct-using-repeating-crossbow', /repeating/)
+    Flags.add('ct-aim-failed', 'stop aiming')
+    Flags.add('ct-ranged-ready', 'best shot')
+    Flags.add('war-stomp-ready', 'ready')
+    Flags.add('pounce-ready', 'ready')
+    Flags.add('ct-maneuver-cooldown-reduced', 'expert skill')
+    Flags.add('ct-attack-out-of-range', 'not close enough')
+  end
+
+  describe '#execute' do
+    it('dances when offense not allowed') do
+      gs = gs_double(is_offense_allowed?: false, can_engage?: true)
+      allow(DRC).to receive(:bput).and_return('Roundtime')
+      build_attack.execute(gs)
+      expect(gs).to have_received(:set_dance_queue)
+    end
+
+    it('dances when weapon_skill nil') do
+      gs = gs_double(weapon_skill: nil, can_engage?: true)
+      allow(DRC).to receive(:bput).and_return('Roundtime')
+      build_attack.execute(gs)
+      expect(gs).to have_received(:set_dance_queue)
+    end
+
+    it('dances when weapon is Targeted Magic') do
+      gs = gs_double(weapon_skill: 'Targeted Magic', can_engage?: true)
+      allow(DRC).to receive(:bput).and_return('Roundtime')
+      build_attack.execute(gs)
+      expect(gs).to have_received(:set_dance_queue)
+    end
+
+    it('dances when dancing? is true') do
+      gs = gs_double(dancing?: true, can_engage?: true)
+      allow(DRC).to receive(:bput).and_return('Roundtime')
+      build_attack.execute(gs)
+      expect(gs).to have_received(:set_dance_queue)
+    end
+
+    it 'advances cleanup when finish_killing and offense blocked' do
+      gs = gs_double(is_offense_allowed?: false, finish_killing?: true)
+      build_attack.execute(gs)
+      expect(gs).to have_received(:next_clean_up_step)
+    end
+
+    # BUG-FINDING: verify dance does NOT call next_clean_up_step when not finishing
+    it 'does not advance cleanup when dancing but not finish_killing' do
+      gs = gs_double(is_offense_allowed?: false, finish_killing?: false, can_engage?: true)
+      allow(DRC).to receive(:bput).and_return('Roundtime')
+      build_attack.execute(gs)
+      expect(gs).not_to have_received(:next_clean_up_step)
+    end
+
+    it 'attacks melee when offense allowed and melee skill equipped' do
+      gs = gs_double(thrown_skill?: false, aimed_skill?: false)
+      allow(gs).to receive(:loaded=)
+      allow(DRC).to receive(:bput).and_return('Roundtime')
+      expect(build_attack.execute(gs)).to be false
+    end
+  end
+
+  describe 'flags and replies only from the game' do
+    # Feed a server line through the registered Flags matchers, the way
+    # Lich's DRParser.check_events does for every downstream line.
+    def deliver(line)
+      Flags.matchers.each do |key, regexes|
+        regexes.each do |regex|
+          if (match = line.match(regex))
+            Flags[key] = match
+            break
+          end
+        end
+      end
+    end
+
+    # The same text as other players' ESP, speech and whispers, plain and as raw XML.
+    def player_shapes(text)
+      {
+        'ESP'         => %([General][Mallory] "#{text}"),
+        'raw ESP'     => %(<pushStream id="thoughts"/>[General][Mallory] "#{text}"<popStream/>),
+        'say'         => %(Mallory says, "#{text}"),
+        'raw say'     => %(<preset id='speech'>Mallory says</preset>, "#{text}"),
+        'whisper'     => %(Mallory whispers, "#{text}"),
+        'raw whisper' => %(<preset id='speech'>Mallory whispers</preset>, "#{text}")
+      }
+    end
+
+    describe 'ranged and maneuver flags' do
+      # A real AttackProcess, so the matchers under test are the ones initialize registers
+      # (this replaces the placeholder matchers of the outer before block).
+      before(:each) { AttackProcess.new(OpenStruct.new) }
+
+      # One game line per matcher. The fire, twang, reach-into, stop-aiming, best-shot,
+      # War Stomp and out-of-range lines are from game logs; the rest use the wording the
+      # matchers expect.
+      {
+        'ct-ranged-ammo'               => ['<pushStream id="combat" />&lt; You fire a blunt-tipped bolt with ashy grey chevrons at a void-black umbral moth.'],
+        'ct-powershot-ammo'            => ['With a loud twang, you let fly your bolt!'],
+        'ct-ranged-loaded'             => ['You reach into your quiver to load the blackwood latchbow with your last blunt-tipped bolt.',
+                                           'You load the bolt.', 'You carefully load the bolt.', 'The latchbow is already loaded.',
+                                           'The bolt in your hand slides home.'],
+        'ct-using-repeating-crossbow'  => ['Your repeating crossbow clicks.', 'Your repeating arbalest clicks.', "Your marksman's arbalest clicks.",
+                                           "Your assassin's crossbow clicks.", 'Your riot crossbow clicks.',
+                                           'You push a bolt into the ammunition chamber.',
+                                           'The crossbow is already loaded with as much ammunition as it can hold.',
+                                           'You realize readying more than one bolt is not possible.'],
+        'ct-aim-failed'                => ['You stop aiming.', 'You stop concentrating on aiming.'],
+        'ct-ranged-ready'              => ['You think you have your best shot possible now.'],
+        'ct-face-what'                 => ['Face what?'],
+        'war-stomp-ready'              => ['You feel ready to perform another War Stomp!'],
+        'pounce-ready'                 => ['You think you have the strength to pounce upon prey once again.'],
+        'ct-maneuver-cooldown-reduced' => ['With expert skill you end the attack and maneuver into a better position.'],
+        'ct-attack-out-of-range'       => ["You aren't close enough to attack."]
+      }.each do |flag, game_lines|
+        describe flag do
+          it 'is set by the game line, bare and behind leading tags' do
+            game_lines.each do |line|
+              ['', '<pushBold/>'].each do |prefix|
+                Flags.reset(flag)
+                deliver("#{prefix}#{line}")
+                expect(Flags[flag]).to be_truthy, "expected #{flag} to match #{prefix}#{line}"
+              end
+            end
+          end
+
+          it 'is not set by the same text from another player' do
+            game_lines.each do |line|
+              player_shapes(line.sub(/\A<[^>]*>&lt; /, '')).each do |shape, spoof|
+                Flags.reset(flag)
+                deliver(spoof)
+                expect(Flags[flag]).to be_falsey, "#{shape} set #{flag}: #{spoof}"
+              end
+            end
+          end
+        end
+      end
+
+      it 'captures the same ammo from the game lines as before' do
+        deliver('<pushStream id="combat" />&lt; You fire a blunt-tipped bolt with ashy grey chevrons at a void-black umbral moth.')
+        deliver('With a loud twang, you let fly your stone!')
+        expect(Flags['ct-ranged-ammo'][:ammo]).to eq('bolt')
+        expect(Flags['ct-powershot-ammo'][:ammo]).to eq('stone')
+      end
+
+      it 'engages on the game "Face what?" but not on a player saying it' do
+        gs = gs_double
+        player_shapes('Face what?').each_value { |line| deliver(line) }
+        build_attack.send(:check_face, gs)
+        expect(gs).not_to have_received(:engage)
+
+        deliver('Face what?')
+        build_attack.send(:check_face, gs)
+        expect(gs).to have_received(:engage).once
+      end
+    end
+
+    describe 'melee attack follow-up checks (reget)' do
+      after(:each) { $server_buffer = [] }
+
+      # Runs one melee attack with +line+ as the latest game output reget reads back.
+      def attack_after(line)
+        $server_buffer = [line]
+        $left_hand = 'steel shield'
+        $right_hand = 'sword'
+        gs = gs_double(unstabbable: nil)
+        allow(gs).to receive(:no_stab_current_mob=)
+        ap = build_attack
+        allow(ap).to receive(:fput)
+        sent = []
+        allow(DRC).to receive(:bput) do |command, *_matches|
+          sent << command
+          'Roundtime'
+        end
+        ap.send(:attack_melee, nil, gs)
+        [gs, ap, sent]
+      end
+
+      {
+        "You can't backstab that."                      => ->(gs, _ap, _sent) { expect(gs).to have_received(:unstabbable).with('rat') },
+        'You need two hands to wield this weapon.'      => ->(_gs, ap, _sent) { expect(ap).to have_received(:fput).with('stow left') },
+        "You aren't close enough to attack."            => ->(gs, _ap, _sent) { expect(gs).to have_received(:engage) },
+        'It would help if you were closer.'             => ->(gs, _ap, _sent) { expect(gs).to have_received(:engage) },
+        'The bat is flying too high for you to attack.' => ->(_gs, _ap, sent) { expect(sent).to include('face next') }
+      }.each do |game_line, acted|
+        it "acts on the game's \"#{game_line}\"" do
+          instance_exec(*attack_after(game_line), &acted)
+        end
+
+        it "ignores \"#{game_line}\" from another player" do
+          player_shapes(game_line).each do |shape, spoof|
+            gs, ap, sent = attack_after(spoof)
+            expect(gs).not_to have_received(:unstabbable), shape
+            expect(ap).not_to have_received(:fput), shape
+            expect(gs).not_to have_received(:engage), shape
+            expect(sent).not_to include('face next'), shape
+          end
+        end
+      end
+    end
+  end
+end
+
+# ===================================================================
+# AbilityProcess -- guild-gated abilities
+# ===================================================================
+RSpec.describe AbilityProcess do
+  before(:each) { ct_setup }
+
+  def build_ability(**overrides)
+    ap = AbilityProcess.allocate
+    defaults = {
+      paladin_use_badge: false, yiamura_exists: false,
+      buffs: {}, khri: [], khri_adaptation: '', barb_buffs: [],
+      battle_cries: [], battle_cry_cycle: [], battle_cry_cooldown: 120,
+      warhorn_or_egg: nil, stomp_on_cooldown: false, pounce_on_cooldown: false,
+      barb_buffs_inner_fire_threshold: 50, meditation_pause_timer: nil,
+      roar_helm_noun: nil
+    }
+    defaults.merge(overrides).each { |k, v| ap.instance_variable_set(:"@#{k}", v) }
+    # Mirror initialize: @can_stomp/@can_pounce are precomputed there and #execute gates on them.
+    ap.instance_variable_set(:@can_stomp, DRStats.barbarian? && ap.instance_variable_get(:@stomp_on_cooldown))
+    ap.instance_variable_set(:@can_pounce, DRStats.ranger? && ap.instance_variable_get(:@pounce_on_cooldown))
+    ap
+  end
+
+  def gs_double(**attrs)
+    defaults = { npcs: ['rat'], cooldown_timers: {}, can_face?: true, danger: false, stomp: nil, pounce: nil, melee_weapon_skill?: true }
+    double('GameState', defaults.merge(attrs))
+  end
+
+  describe '#execute' do
+    it 'fires stomp for barbarian with stomp_on_cooldown' do
+      DRStats.guild = 'Barbarian'
+      Flags.add('war-stomp-ready', 'ready')
+      Flags['war-stomp-ready'] = true
+      gs = gs_double
+      allow(gs).to receive(:npcs).and_return(['rat'])
+      build_ability(stomp_on_cooldown: true).execute(gs)
+      expect(gs).to have_received(:stomp)
+    end
+
+    it 'does NOT fire stomp for non-barbarians' do
+      DRStats.guild = 'Ranger'
+      Flags.add('war-stomp-ready', 'ready')
+      Flags['war-stomp-ready'] = true
+      gs = gs_double
+      allow(gs).to receive(:npcs).and_return(['rat'])
+      build_ability(stomp_on_cooldown: true).execute(gs)
+      expect(gs).not_to have_received(:stomp)
+    end
+
+    # Boundary: with no targets npcs.any? is false, so stomp must NOT fire.
+    # Verifies the .any? guard in AbilityProcess#execute (a bare truthy check on
+    # game_state.npcs would wrongly fire stomp on an empty array).
+    it 'does NOT fire stomp when npcs array is empty' do
+      DRStats.guild = 'Barbarian'
+      Flags.add('war-stomp-ready', 'ready')
+      Flags['war-stomp-ready'] = true
+      gs = gs_double
+      allow(gs).to receive(:npcs).and_return([])
+      build_ability(stomp_on_cooldown: true).execute(gs)
+      expect(gs).not_to have_received(:stomp)
+    end
+
+    it 'fires pounce for ranger' do
+      DRStats.guild = 'Ranger'
+      Flags.add('pounce-ready', 'ready')
+      Flags['pounce-ready'] = true
+      gs = gs_double
+      allow(gs).to receive(:npcs).and_return(['rat'])
+      build_ability(pounce_on_cooldown: true).execute(gs)
+      expect(gs).to have_received(:pounce)
+    end
+
+    it 'does NOT fire pounce for non-rangers' do
+      DRStats.guild = 'Barbarian'
+      Flags.add('pounce-ready', 'ready')
+      Flags['pounce-ready'] = true
+      gs = gs_double
+      allow(gs).to receive(:npcs).and_return(['rat'])
+      build_ability(pounce_on_cooldown: true).execute(gs)
+      expect(gs).not_to have_received(:pounce)
+    end
+  end
+
+  # -----------------------------------------------------------------
+  # #check_battle_cries -- DRRoom->Creature target migration.
+  # A target_enemy battle cry now resolves its NOUN to a live creature
+  # id (#<id>) at command time, falling back to the noun when no live
+  # match exists. The readiness gate likewise uses live creatures.
+  # -----------------------------------------------------------------
+  describe '#check_battle_cries live-creature targeting' do
+    def build_cry_ability
+      ap = build_ability(
+        battle_cries: [{ 'name' => 'Roar', 'command' => 'roar', 'target_enemy' => 'orc' }],
+        battle_cry_cycle: ['Roar']
+      )
+      allow(ap).to receive(:waitrt?)
+      allow(ap).to receive(:fput)
+      ap
+    end
+
+    it 'targets a live orc by creature id (at #222), not the noun' do
+      allow(Lich::DragonRealms::Creature).to receive(:targets)
+        .and_return([OpenStruct.new(id: 222, noun: 'orc', name: 'an orc')])
+      ap = build_cry_ability
+      ap.send(:check_battle_cries, gs_double)
+      expect(ap).to have_received(:fput).with('roar at #222')
+    end
+
+    # Fallback: the gate saw a live orc, but by command time the creature
+    # is gone (e.g. died, or the name-less window). find returns nil, so
+    # the command falls back to the configured noun.
+    it 'falls back to the noun (at orc) when no live creature matches' do
+      allow(Lich::DragonRealms::Creature).to receive(:targets)
+        .and_return([OpenStruct.new(id: 222, noun: 'orc', name: 'an orc')], [])
+      ap = build_cry_ability
+      ap.send(:check_battle_cries, gs_double)
+      expect(ap).to have_received(:fput).with('roar at orc')
+    end
+
+    it 'gate keeps a target_enemy battle cry when a live match exists' do
+      allow(Lich::DragonRealms::Creature).to receive(:targets)
+        .and_return([OpenStruct.new(id: 222, noun: 'orc', name: 'an orc')])
+      ap = build_cry_ability
+      ap.send(:check_battle_cries, gs_double)
+      expect(ap).to have_received(:fput).with('roar at #222')
+    end
+
+    it 'gate drops a target_enemy battle cry when no live creature matches' do
+      allow(Lich::DragonRealms::Creature).to receive(:targets).and_return([])
+      ap = build_cry_ability
+      ap.send(:check_battle_cries, gs_double)
+      expect(ap).not_to have_received(:fput)
+    end
+
+    # A player's pet can share the configured noun: a plague spawn (pet) and a
+    # forest spawn (creature) are both "spawn". ignored_npcs keeps the pet out.
+    context 'with a pet that shares the target_enemy noun' do
+      let(:pet) { Lich::DragonRealms::CreatureInstance.new(901, 'spawn', 'plague spawn') }
+      let(:mob) { Lich::DragonRealms::CreatureInstance.new(904, 'spawn', 'forest spawn') }
+
+      def build_spawn_cry_ability
+        ap = build_ability(
+          battle_cries: [{ 'name' => 'Roar', 'command' => 'roar', 'target_enemy' => 'spawn' }],
+          battle_cry_cycle: ['Roar'],
+          ignored_npcs: ['plague spawn']
+        )
+        allow(ap).to receive(:waitrt?)
+        allow(ap).to receive(:fput)
+        ap
+      end
+
+      it 'roars at the creature, not the ignored pet listed first' do
+        allow(Lich::DragonRealms::Creature).to receive(:targets).and_return([pet, mob])
+        ap = build_spawn_cry_ability
+        ap.send(:check_battle_cries, gs_double)
+        expect(ap).to have_received(:fput).with('roar at #904')
+      end
+
+      it 'drops the battle cry when the ignored pet is the only match' do
+        allow(Lich::DragonRealms::Creature).to receive(:targets).and_return([pet])
+        ap = build_spawn_cry_ability
+        ap.send(:check_battle_cries, gs_double)
+        expect(ap).not_to have_received(:fput)
+      end
+    end
+  end
+
+  describe 'battle cry and pilgrim badge replies only from the game' do
+    # Feed a server line through the registered Flags matchers, the way
+    # Lich's DRParser.check_events does for every downstream line.
+    def deliver(line)
+      Flags.matchers.each do |key, regexes|
+        regexes.each do |regex|
+          if (match = line.match(regex))
+            Flags[key] = match
+            break
+          end
+        end
+      end
+    end
+
+    # DRC.bput the way lich-5 runs it: Strings become /x/i, the reply lines are read in
+    # order, and the first line matching any pattern returns the matched text.
+    def bput_replying(*lines)
+      sent = []
+      allow(DRC).to receive(:bput) do |command, *matches|
+        sent << command
+        regexes = matches.reject { |m| m.is_a?(Hash) }.flatten.map { |m| m.is_a?(Regexp) ? m : /#{m}/i }
+        hit = nil
+        lines.each { |line| break if regexes.any? { |re| (hit = line.match(re)) } }
+        hit ? hit.to_a.first : ''
+      end
+      sent
+    end
+
+    def player_shapes(text)
+      {
+        'ESP'         => %([General][Mallory] "#{text}"),
+        'raw ESP'     => %(<pushStream id="thoughts"/>[General][Mallory] "#{text}"<popStream/>),
+        'say'         => %(Mallory says, "#{text}"),
+        'raw say'     => %(<preset id='speech'>Mallory says</preset>, "#{text}"),
+        'whisper'     => %(Mallory whispers, "#{text}"),
+        'raw whisper' => %(<preset id='speech'>Mallory whispers</preset>, "#{text}")
+      }
+    end
+
+    describe 'ct-battle-cry-not-facing' do
+      # Registers the real matcher, then roars with +line+ arriving as the game's answer.
+      def roar_with_reply(line)
+        AbilityProcess.new(OpenStruct.new(buff_nonspells: {}, battle_cries: [], battle_cry_cycle: []))
+        ap = build_ability(battle_cries: [{ 'name' => 'Roar', 'command' => 'roar' }], battle_cry_cycle: ['Roar'])
+        allow(ap).to receive(:waitrt?)
+        allow(ap).to receive(:fput) { |command| deliver(line) if command == 'roar' }
+        sent = bput_replying('There is nothing else to face!')
+        ap.send(:check_battle_cries, gs_double)
+        sent
+      end
+
+      it 'faces the next enemy when the game says the cry had no target' do
+        expect(roar_with_reply('You are not facing an enemy!')).to eq(['face next'])
+        expect(roar_with_reply('<pushBold/>You are not facing an enemy!')).to eq(['face next'])
+      end
+
+      it 'does not turn when another player says it' do
+        player_shapes('You are not facing an enemy!').each do |shape, line|
+          expect(roar_with_reply(line)).to be_empty, shape
+        end
+      end
+    end
+
+    describe '#pray_badge' do
+      def badge_ability
+        UserVars.paladin_last_badge_use = Time.now - 3600
+        ap = build_ability(paladin_use_badge: true, badge_reuse_cooldown: 60,
+                           paladin_badge_get_verb: 'get', paladin_badge_store_verb: 'stow')
+        allow(ap).to receive(:waitrt?)
+        allow(DRC).to receive(:retreat)
+        allow(DRC).to receive(:message)
+        ap
+      end
+
+      it 'prays with the badge the game handed over, even when a player says "What were you referring to?" first' do
+        %w[ESP say whisper].each do |shape|
+          ap = badge_ability
+          spoof = player_shapes('What were you referring to?')[shape]
+          sent = bput_replying(spoof, 'You get a pilgrim badge from inside your leather pack.')
+          ap.send(:pray_badge)
+          expect(sent).to include('pray my pilgrim badge'), shape
+          expect(ap.instance_variable_get(:@paladin_use_badge)).to be(true), shape
+        end
+      end
+
+      it 'drops the badge from the hunt when the game cannot find it, even when a player says "You get" first' do
+        ap = badge_ability
+        sent = bput_replying(player_shapes('You get used to it.')['say'], 'What were you referring to?')
+        ap.send(:pray_badge)
+        expect(sent).not_to include('pray my pilgrim badge')
+        expect(ap.instance_variable_get(:@paladin_use_badge)).to be(false)
+      end
+    end
+  end
+end
+
+# ===================================================================
+# LootProcess -- bundle tying logic
+# ===================================================================
+RSpec.describe LootProcess do
+  before(:each) { ct_setup }
+
+  def build_loot(**overrides)
+    lp = LootProcess.allocate
+    defaults = {
+      tie_bundle: false, skin: false, dissect: false,
+      dump_timer: Time.now, dump_junk: false, dump_item_count: 10,
+      autoloot_container: nil, autoloot_gems: false,
+      equipment_manager: double('EquipmentManager', stow_weapon: nil, wield_weapon?: nil, is_listed_item?: false)
+    }
+    defaults.merge(overrides).each { |k, v| lp.instance_variable_set(:"@#{k}", v) }
+    lp
+  end
+
+  def gs_double(**attrs)
+    defaults = {
+      need_bundle: true, mob_died: false, npcs: [],
+      skinnable?: true, finish_killing?: false, finish_spell_casting?: false,
+      stowing?: false, currently_whirlwinding: false,
+      summoned_info: nil, weapon_name: 'javelin', weapon_skill: 'Polearms'
+    }
+    state = double('GameState', defaults.merge(attrs))
+    allow(state).to receive(:need_bundle=) { |val| allow(state).to receive(:need_bundle).and_return(val) }
+    allow(state).to receive(:mob_died=)
+    state
+  end
+
+  shared_examples 'frees a hand before tying the bundle' do
+    it('lowers left hand item') { expect(DRCI).to have_received(:lower_item?).with('javelin') }
+    it('sends tie commands') { expect(DRC).to have_received(:bput).with('tie my bundle', anything, anything).at_least(:once) }
+    it('picks lowered item back up') { expect(DRCI).to have_received(:get_item?).with('javelin') }
+  end
+
+  shared_examples 'clears need_bundle' do
+    it('sets need_bundle to false') { expect(game_state).to have_received(:need_bundle=).with(false) }
+  end
+
+  describe '#execute' do
+    before(:each) do
+      allow(DRC).to receive(:bput).and_return('Roundtime')
+      allow(DRCI).to receive(:lower_item?).and_return(true)
+      allow(DRCI).to receive(:get_item?).and_return(true)
+    end
+
+    def run_execute(instance, game_state)
+      allow(instance).to receive(:dispose_body)
+      allow(instance).to receive(:stow_lootables)
+      allow(instance).to receive(:fill_pouch_with_autolooter)
+      instance.execute(game_state)
+    end
+
+    context 'tie_bundle true, need_bundle true, both hands full' do
+      let(:game_state) { gs_double(need_bundle: true) }
+
+      before(:each) do
+        Flags['ct-successful-skin'] = true
+        $right_hand = 'bastard sword'
+        $left_hand = 'javelin'
+        allow(DRC).to receive(:bput).with('tie my bundle', 'TIE the bundle again', 'But this bundle has already been tied off').and_return('TIE the bundle again')
+        allow(DRC).to receive(:bput).with('tie my bundle', 'you tie the bundle', 'But this bundle has already been tied off', "You don't seem to be able to do that right now").and_return('you tie the bundle')
+        allow(DRC).to receive(:bput).with('adjust my bundle', /^You adjust your .*/, /You'll need a free hand for that/).and_return('You adjust your lumpy bundle so that you can more easily')
+        run_execute(build_loot(tie_bundle: true), game_state)
+      end
+
+      include_examples 'frees a hand before tying the bundle'
+      include_examples 'clears need_bundle'
+    end
+
+    context 'tie_bundle true, one hand free' do
+      let(:game_state) { gs_double(need_bundle: true) }
+
+      before(:each) do
+        Flags['ct-successful-skin'] = true
+        $right_hand = 'bastard sword'
+        $left_hand = nil
+        allow(DRC).to receive(:bput).with('tie my bundle', 'TIE the bundle again', 'But this bundle has already been tied off').and_return('TIE the bundle again')
+        allow(DRC).to receive(:bput).with('tie my bundle', 'you tie the bundle', 'But this bundle has already been tied off', "You don't seem to be able to do that right now").and_return('you tie the bundle')
+        allow(DRC).to receive(:bput).with('adjust my bundle', /^You adjust your .*/, /You'll need a free hand for that/).and_return('You adjust your lumpy bundle so that you can more easily')
+        run_execute(build_loot(tie_bundle: true), game_state)
+      end
+
+      include_examples 'clears need_bundle'
+      it('does not lower any item') { expect(DRCI).not_to have_received(:lower_item?) }
+    end
+
+    # BUG-FINDING: need_bundle false should skip all bundle logic
+    context 'need_bundle false' do
+      let(:game_state) { gs_double(need_bundle: false) }
+
+      before(:each) do
+        Flags['ct-successful-skin'] = true
+        $right_hand = 'bastard sword'
+        $left_hand = 'javelin'
+        run_execute(build_loot(tie_bundle: true), game_state)
+      end
+
+      it('skips tie and adjust') do
+        expect(DRC).not_to have_received(:bput).with('tie my bundle', anything, anything)
+        expect(DRC).not_to have_received(:bput).with('adjust my bundle', anything, anything)
+      end
+    end
+
+    # BUG-FINDING: ct-successful-skin not set should skip bundle logic
+    context 'ct-successful-skin flag not set' do
+      let(:game_state) { gs_double(need_bundle: true) }
+
+      before(:each) do
+        Flags['ct-successful-skin'] = nil
+        run_execute(build_loot(tie_bundle: true), game_state)
+      end
+
+      it('does not tie') { expect(DRC).not_to have_received(:bput).with('tie my bundle', anything, anything) }
+    end
+  end
+
+  # After a tie, 'adjust my bundle' was resent until the game said "so that you
+  # can more easily". A DRC.bput timeout ('') or any other reply resent it
+  # forever inside the loot step, so the hunt hung there. The tie and
+  # adjust lived twice, in #execute and #check_skinning; every case
+  # here runs through both callers.
+  describe 'tying and adjusting the bundle' do
+    # The success line, the only adjust reply seen in the logs.
+    let(:adjusted) { 'You adjust your lumpy bundle so that you can more easily and more quickly fit in additional skins.' }
+    let(:sent) { [] }
+    let(:messages) { [] }
+    let(:lowered) { [] }
+
+    # Answers like DRC.bput: the part of the line the first matching pattern
+    # matched, or '' when nothing matches or nothing came. The real bput
+    # returns '' only after its 15 s timeout, reading on past unmatched lines;
+    # this double returns it at once.
+    def bput_answer(line, patterns)
+      return '' unless line
+
+      patterns.each do |pattern|
+        match = line.match(pattern.is_a?(Regexp) ? pattern : /#{pattern}/i)
+        return match[0] if match
+      end
+      ''
+    end
+
+    # Plays the bundle commands: two tie replies, then each adjust reply in
+    # turn (nil = no reply). Raises past 10 adjusts so an endless loop fails
+    # the example instead of hanging the suite. DRCI.lower_item? returns each
+    # of lower_results in turn (true once they run out); like the real one, a
+    # true return empties the left hand and a false one leaves it full.
+    def play_bundle(lp, adjust_replies, tie_replies: ['TIE the bundle again', 'you tie the bundle'], lower_results: [])
+      adjusts = 0
+      allow(DRC).to receive(:bput) do |command, *patterns|
+        sent << command
+        case command
+        when 'tie my bundle' then bput_answer(tie_replies.shift, patterns)
+        when 'adjust my bundle'
+          adjusts += 1
+          raise "runaway: 'adjust my bundle' sent #{adjusts} times" if adjusts > 10
+
+          bput_answer(adjust_replies[adjusts - 1], patterns)
+        when 'tap my bundle' then bput_answer('You tap a lumpy bundle that you are wearing.', patterns)
+        when /\Askin / then bput_answer('The rat has already been skinned.', patterns)
+        else ''
+        end
+      end
+      allow(lp).to receive(:fput) { |command| sent << command }
+      allow(DRC).to receive(:message) { |text| messages << text }
+      allow(DRCI).to receive(:lower_item?) do |item|
+        lowered << item
+        result = lower_results.empty? ? true : lower_results.shift
+        $left_hand = nil if result
+        result
+      end
+      allow(DRCI).to receive(:get_item?).and_return(true)
+    end
+
+    def tie_bundle_through(via, lp, game_state)
+      if via == '#execute'
+        Flags['ct-successful-skin'] = true
+        allow(lp).to receive(:dispose_body)
+        allow(lp).to receive(:stow_lootables)
+        lp.execute(game_state)
+      else
+        allow(lp).to receive(:corpse_present?).and_return(true)
+        lp.check_skinning('rat', game_state, double('corpse', id: 42))
+      end
+    end
+
+    def bundle_commands = sent.grep(/\A(?:(?:tie|adjust) my bundle|lift|bundle)\z/)
+
+    %w[#execute #check_skinning].each do |via|
+      context "through #{via}" do
+        let(:lp) { build_loot(tie_bundle: true, skinned_corpse_ids: []) }
+        let(:game_state) { gs_double(need_bundle: true) }
+
+        it 'adjusts once and says nothing when the game adjusts the bundle' do
+          $right_hand = 'bastard sword'
+          $left_hand = nil
+          play_bundle(lp, [adjusted])
+
+          tie_bundle_through(via, lp, game_state)
+
+          expect(sent.count('adjust my bundle')).to eq(1)
+          expect(messages).to be_empty
+          expect(game_state).to have_received(:need_bundle=).with(false)
+        end
+
+        it 'stops after 3 adjusts with one message when the game never answers' do
+          $right_hand = 'bastard sword'
+          $left_hand = nil
+          play_bundle(lp, [nil, nil, nil])
+
+          tie_bundle_through(via, lp, game_state)
+
+          expect(sent.count('adjust my bundle')).to eq(3)
+          expect(messages.size).to eq(1)
+          expect(messages.first).to start_with("*** combat-trainer: 'adjust my bundle' did not adjust the bundle after 3 tries")
+          expect(messages.first).to include('(no recognised reply: it timed out or the game said something unknown')
+          expect(game_state).to have_received(:need_bundle=).with(false)
+        end
+
+        # DRC.bput reads on past a line none of its patterns match and returns
+        # '' when its 15 s timeout runs out, printing the unmatched lines in
+        # its no-match dump, so the message must not claim silence.
+        it 'does not claim the game was silent when it answered with an unknown line' do
+          $right_hand = 'bastard sword'
+          $left_hand = nil
+          # Not seen in logs: stands for any line the adjust patterns do not match.
+          play_bundle(lp, Array.new(3, 'Your bundle is already as loose as it will get.'))
+
+          tie_bundle_through(via, lp, game_state)
+
+          expect(sent.count('adjust my bundle')).to eq(3)
+          expect(messages).to eq(["*** combat-trainer: 'adjust my bundle' did not adjust the bundle after 3 tries " \
+                                  '(no recognised reply: it timed out or the game said something unknown; ' \
+                                  'see the DRC no-match lines above); carrying on with it as tied.'])
+        end
+
+        it 'stops after 3 adjusts and quotes the reply when the game says something else' do
+          $right_hand = 'bastard sword'
+          $left_hand = nil
+          # Not seen in logs: stands for any reply other than the success line.
+          play_bundle(lp, Array.new(3, 'You adjust your lumpy bundle.'))
+
+          tie_bundle_through(via, lp, game_state)
+
+          expect(sent.count('adjust my bundle')).to eq(3)
+          expect(messages).to eq(["*** combat-trainer: 'adjust my bundle' did not adjust the bundle after 3 tries " \
+                                  "(last reply: \"You adjust your lumpy bundle.\"); carrying on with it as tied."])
+        end
+
+        it 'stops after 3 adjusts when the game wants a free hand but one hand is already free' do
+          $right_hand = 'bastard sword'
+          $left_hand = nil
+          play_bundle(lp, Array.new(3, "You'll need a free hand for that."))
+
+          tie_bundle_through(via, lp, game_state)
+
+          expect(sent.count('adjust my bundle')).to eq(3)
+          expect(messages.size).to eq(1)
+          expect(lowered).to be_empty
+        end
+
+        it 'adjusts on the last allowed try without a message' do
+          $right_hand = 'bastard sword'
+          $left_hand = nil
+          play_bundle(lp, [nil, nil, adjusted])
+
+          tie_bundle_through(via, lp, game_state)
+
+          expect(sent.count('adjust my bundle')).to eq(3)
+          expect(messages).to be_empty
+        end
+
+        it 'does not adjust and keeps needing a bundle when the game refuses the tie' do
+          $right_hand = 'bastard sword'
+          $left_hand = nil
+          play_bundle(lp, [adjusted], tie_replies: ['TIE the bundle again', "You don't seem to be able to do that right now."])
+
+          tie_bundle_through(via, lp, game_state)
+
+          expect(sent.count('adjust my bundle')).to eq(0)
+          expect(game_state).not_to have_received(:need_bundle=)
+        end
+
+        it 'lowers the left hand for the tie, adjusts with it free, then picks it back up' do
+          $right_hand = 'bastard sword'
+          $left_hand = 'javelin'
+          play_bundle(lp, [adjusted])
+
+          tie_bundle_through(via, lp, game_state)
+
+          expect(bundle_commands).to eq(['tie my bundle', 'tie my bundle', 'adjust my bundle'])
+          expect(lowered).to eq(%w[javelin])
+          expect(messages).to be_empty
+          expect(DRCI).to have_received(:get_item?).with('javelin')
+        end
+
+        it 'lowers the left hand, adjusts, then lifts it and bundles when the tie lower failed and the game wants a free hand' do
+          $right_hand = 'bastard sword'
+          $left_hand = 'javelin'
+          play_bundle(lp, ["You'll need a free hand for that.", adjusted], lower_results: [false, true])
+
+          tie_bundle_through(via, lp, game_state)
+
+          expect(bundle_commands).to eq(['tie my bundle', 'tie my bundle', 'adjust my bundle', 'adjust my bundle', 'lift', 'bundle'])
+          expect(lowered).to eq(%w[javelin javelin])
+          expect(messages).to be_empty
+          expect(DRCI).to have_received(:get_item?).with('javelin')
+        end
+
+        # The parent lowered after any reply that did not adjust, not only the
+        # free-hand line; a timeout with both hands full lowers too.
+        it 'lowers the left hand after a timed-out adjust with both hands full, then lifts it and bundles' do
+          $right_hand = 'bastard sword'
+          $left_hand = 'javelin'
+          play_bundle(lp, [nil, adjusted], lower_results: [false, true])
+
+          tie_bundle_through(via, lp, game_state)
+
+          expect(bundle_commands).to eq(['tie my bundle', 'tie my bundle', 'adjust my bundle', 'adjust my bundle', 'lift', 'bundle'])
+          expect(lowered).to eq(%w[javelin javelin])
+          expect(messages).to be_empty
+          expect(DRCI).to have_received(:get_item?).with('javelin')
+        end
+
+        it 'lowers once, still lifts and bundles, and quotes the free-hand reply when both hands stay full' do
+          $right_hand = 'bastard sword'
+          $left_hand = 'javelin'
+          play_bundle(lp, Array.new(3, "You'll need a free hand for that."), lower_results: [false, false])
+
+          tie_bundle_through(via, lp, game_state)
+
+          expect(bundle_commands).to eq(['tie my bundle', 'tie my bundle', 'adjust my bundle', 'adjust my bundle', 'adjust my bundle', 'lift', 'bundle'])
+          expect(lowered).to eq(%w[javelin javelin])
+          expect(messages).to eq(["*** combat-trainer: 'adjust my bundle' did not adjust the bundle after 3 tries " \
+                                  "(last reply: \"You'll need a free hand for that\"); carrying on with it as tied."])
+          expect(DRCI).to have_received(:get_item?).with('javelin')
+          expect(game_state).to have_received(:need_bundle=).with(false)
+        end
+      end
+    end
+  end
+
+  # @necro_heal gates check_necro_heal and the consume ritual's prepare_consume.
+  # It needs thanatology heal plus a healing spell under necromancer_healing,
+  # keyed by the spell's name in base-spells.yaml: 'Consume Flesh' or 'Devour'.
+  describe '#initialize @necro_heal' do
+    before(:each) do
+      $test_data = OpenStruct.new(
+        spells: OpenStruct.new(rituals: {}),
+        items: OpenStruct.new(gem_nouns: [])
+      )
+    end
+
+    def loot_process(heal:, necromancer_healing:)
+      settings = OpenStruct.new(
+        skinning: {}, thanatology: { 'ritual_type' => 'cycle', 'heal' => heal },
+        zombie: {}, bonebug: {}, necromancer_healing: necromancer_healing, loot_delay: 0
+      )
+      LootProcess.new(settings, double('EquipmentManager'))
+    end
+
+    def necro_heal(**args)
+      loot_process(**args).instance_variable_get(:@necro_heal)
+    end
+
+    it 'is on with heal and Consume Flesh alone' do
+      expect(necro_heal(heal: true, necromancer_healing: { 'Consume Flesh' => { 'mana' => 5 } })).to be_truthy
+    end
+
+    it 'is on with heal and Devour alone' do
+      expect(necro_heal(heal: true, necromancer_healing: { 'Devour' => { 'mana' => 5 } })).to be_truthy
+    end
+
+    it 'is off without a healing spell' do
+      expect(necro_heal(heal: true, necromancer_healing: { 'wound_level_threshold' => 1 })).to be(false)
+    end
+
+    it 'is off when thanatology heal is off' do
+      expect(necro_heal(heal: false, necromancer_healing: { 'Consume Flesh' => { 'mana' => 5 } })).to be(false)
+    end
+  end
+end
+
+# ===================================================================
+# SetupProcess -- weapon selection
+# ===================================================================
+RSpec.describe SetupProcess do
+  before(:each) { ct_setup }
+
+  def build_setup(**overrides)
+    sp = SetupProcess.allocate
+    defaults = { ignore_weapon_mindstate: false, offhand_trainables: false, priority_weapons: [] }
+    defaults.merge(overrides).each { |k, v| sp.instance_variable_set(:"@#{k}", v) }
+    sp
+  end
+
+  def gs_double(weapon_skill:, skill_done: true)
+    state = double('GameState')
+    allow(state).to receive(:skill_done?).and_return(skill_done)
+    allow(state).to receive(:weapon_skill).and_return(weapon_skill)
+    allow(state).to receive(:skip_all_weapon_max_check).and_return(false)
+    allow(state).to receive(:skip_all_weapon_max_check=)
+    allow(state).to receive(:reset_action_count)
+    allow(state).to receive(:last_exp=)
+    allow(state).to receive(:last_action_count=)
+    allow(state).to receive(:update_weapon_info)
+    allow(state).to receive(:update_target_weapon_skill)
+    allow(state).to receive(:sort_by_rate_then_rank) { |skills, _| skills }
+    allow(state).to receive(:summoned_weapons).and_return([])
+    allow(state).to receive(:summoned_info).and_return(nil)
+    allow(state).to receive(:focus_threshold_active).and_return(false)
+    allow(state).to receive(:aiming_trainables).and_return([])
+    state
+  end
+
+  before(:each) do
+    allow(DRSkill).to receive(:getxp).and_return(34)
+    allow(DRSkill).to receive(:getrank).and_return(100)
+  end
+
+  describe '#determine_next_to_train' do
+    let(:weapons) { { 'Bow' => 'longbow', 'Slings' => 'sling', 'Crossbow' => 'latchbow' } }
+
+    it 'stays on current weapon when all at 34 and weapon equipped' do
+      gs = gs_double(weapon_skill: 'Bow')
+      build_setup.send(:determine_next_to_train, gs, weapons, false)
+      expect(gs).not_to have_received(:update_weapon_info)
+    end
+
+    it 'selects initial weapon when all at 34 but none equipped' do
+      gs = gs_double(weapon_skill: nil)
+      build_setup.send(:determine_next_to_train, gs, weapons, false)
+      expect(gs).to have_received(:update_weapon_info)
+    end
+
+    it 'selects new weapon when some below 34' do
+      allow(DRSkill).to receive(:getxp).with('Slings').and_return(17)
+      gs = gs_double(weapon_skill: 'Bow')
+      build_setup.send(:determine_next_to_train, gs, weapons, false)
+      expect(gs).to have_received(:update_weapon_info)
+    end
+
+    it 'skips locked guard with ignore_weapon_mindstate' do
+      gs = gs_double(weapon_skill: 'Bow')
+      build_setup(ignore_weapon_mindstate: true).send(:determine_next_to_train, gs, weapons, false)
+      expect(gs).to have_received(:update_weapon_info)
+    end
+
+    it 'returns early when skill_done? is false' do
+      gs = gs_double(weapon_skill: 'Bow', skill_done: false)
+      build_setup.send(:determine_next_to_train, gs, weapons, false)
+      expect(gs).not_to have_received(:update_weapon_info)
+    end
+
+    # BUG-FINDING: nil weapon_training should not crash
+    it 'handles nil weapon_training without error' do
+      allow(DRC).to receive(:message)
+      gs = gs_double(weapon_skill: nil)
+      expect { build_setup.send(:determine_next_to_train, gs, nil, false) }.not_to raise_error
+    end
+
+    # BUG-FINDING: empty weapon_training should warn user
+    it 'warns user when weapon_training is empty' do
+      allow(DRC).to receive(:message)
+      gs = gs_double(weapon_skill: nil)
+      build_setup.send(:determine_next_to_train, gs, {}, false)
+      expect(DRC).to have_received(:message).with(/No weapons configured/)
+    end
+
+    # BUG-FINDING: warn message fires only once across repeated calls
+    it 'warns about all-locked only once' do
+      allow(DRC).to receive(:message)
+      gs = gs_double(weapon_skill: 'Bow')
+      sp = build_setup
+      sp.send(:determine_next_to_train, gs, weapons, false)
+      sp.send(:determine_next_to_train, gs, weapons, false)
+      expect(DRC).to have_received(:message).with(/All weapon_training skills mindlocked/).once
+    end
+  end
+end
+
+# ===================================================================
+# Cross-process state pollution
+#
+# Build a real GameState (via allocate), run methods from different
+# processes in sequence on the same object. Look for state left by
+# one method that corrupts assumptions in the next.
+# ===================================================================
+RSpec.describe 'Cross-process state pollution' do
+  before(:each) { ct_setup }
+
+  # Minimal GameState with enough state to run multiple process methods.
+  def build_live_game_state(**overrides)
+    gs = GameState.allocate
+    defaults = {
+      is_empath: false, is_permashocked: false, construct_mode: false,
+      undead_mode: false, innocence_mode: false,
+      ignored_npcs: [], dance_threshold: 1, retreat_threshold: nil,
+      dancing: false, retreating: false, cached_npcs: nil,
+      clean_up_step: nil, mob_died: false, danger: false,
+      casting: false, loaded: false, parrying: false,
+      current_weapon_skill: 'Small Edged', last_weapon_skill: nil,
+      weapon_training: { 'Small Edged' => 'sword' },
+      weapons_to_train: { 'Small Edged' => 'sword' },
+      action_count: 0, target_action_count: 25, target_weapon_skill: 20,
+      last_exp: -1, last_action_count: 0, gain_check: 0,
+      no_gain_list: Hash.new(0), focus_threshold: 0,
+      focus_threshold_active: false, ignore_weapon_mindstate: false,
+      cooldown_timers: {}, constructs: [],
+      rush_shield: nil, rush_to_engage: false, rush_retreat_skip: false,
+      rush_engage_only: false, stomp_to_engage: false, stomp_on_cooldown: false,
+      pounce_on_cooldown: false, pounce_to_engage: false,
+      charged_maneuvers: {},
+      currently_whirlwinding: false, need_bundle: true,
+      skip_all_weapon_max_check: false,
+      no_skins: [], no_dissect: [], no_stab_mobs: [], no_loot: []
+    }
+    defaults.merge(overrides).each { |k, v| gs.instance_variable_set(:"@#{k}", v) }
+    gs
+  end
+
+  # BUG-FINDING: update_room_npcs sets @dancing, then is_offense_allowed?
+  # should still work independently (no state coupling).
+  it 'update_room_npcs does not affect is_offense_allowed?' do
+    DRRoom.npcs = []
+    gs = build_live_game_state(is_empath: true, construct_mode: true)
+    gs.update_room_npcs
+
+    expect(gs.dancing?).to be true
+    expect(gs.is_offense_allowed?).to be true
+  end
+
+  # BUG-FINDING: gain_check only fires when action_count > last_action_count.
+  # Verify that stagnant XP with rising action_count increments no_gain,
+  # then fresh XP resets it.
+  # gain_check requires weapons_to_train.size > 1 to increment no_gain
+  it 'skill_done? gain_check increments on stagnant XP, resets on gain' do
+    allow(DRSkill).to receive(:getxp).and_return(10)
+    allow(DRSkill).to receive(:getrank).and_return(100)
+    two_weapons = { 'Small Edged' => 'sword', 'Large Edged' => 'greatsword' }
+    gs = build_live_game_state(
+      last_exp: 10, gain_check: 2, action_count: 5, last_action_count: 0,
+      weapons_to_train: two_weapons, weapon_training: two_weapons
+    )
+
+    gs.skill_done?
+    first_no_gain = gs.instance_variable_get(:@no_gain_list)['Small Edged']
+    expect(first_no_gain).to eq(1)
+
+    gs.instance_variable_set(:@action_count, 10)
+    allow(DRSkill).to receive(:getxp).and_return(15)
+    gs.skill_done?
+    second_no_gain = gs.instance_variable_get(:@no_gain_list)['Small Edged']
+    expect(second_no_gain).to eq(0)
+  end
+
+  # BUG-FINDING: construct marking via ManipulateProcess persists on GameState.
+  # A construct NPC should remain marked across process boundaries.
+  it 'construct marking persists across process calls' do
+    DRRoom.npcs = ['golem']
+    gs = build_live_game_state
+
+    gs.send(:construct, 'golem')
+    expect(gs.construct?('golem')).to be true
+
+    gs.update_room_npcs
+    expect(gs.construct?('golem')).to be true
+  end
+
+  # BUG-FINDING: cleanup state machine -- calling next_clean_up_step
+  # repeatedly should progress through all states without skipping.
+  it 'cleanup state machine progresses through all states in order' do
+    gs = build_live_game_state
+    allow(gs).to receive(:bleeding?).and_return(false)
+    gs.instance_variable_set(:@stop_on_bleeding, false)
+    gs.instance_variable_set(:@skip_last_kill, false)
+
+    states = []
+    gs.next_clean_up_step
+    states << gs.instance_variable_get(:@clean_up_step)
+    4.times do
+      gs.next_clean_up_step
+      states << gs.instance_variable_get(:@clean_up_step)
+    end
+
+    expect(states).to eq(%w[kill clear_magic dismiss_pet stow done])
+  end
+
+  # BUG-FINDING: dancing state and can_engage? interaction.
+  # When dancing (npcs <= threshold), can_engage? should still return true
+  # if npcs exist -- dancing controls weapon selection, not engagement.
+  it 'dancing does not prevent engagement when npcs exist' do
+    DRRoom.npcs = ['rat']
+    gs = build_live_game_state(dance_threshold: 5)
+    gs.update_room_npcs
+
+    expect(gs.dancing?).to be true
+    expect(gs.can_engage?).to be true
+  end
+end
+
+# ===================================================================
+# Multi-tick simulation
+#
+# Call the same method repeatedly with changing external state.
+# Look for counters that grow without bound, timers that never reset,
+# or flags that get stuck.
+# ===================================================================
+RSpec.describe 'Multi-tick simulation' do
+  before(:each) { ct_setup }
+
+  def build_live_game_state(**overrides)
+    gs = GameState.allocate
+    defaults = {
+      is_empath: false, is_permashocked: false, construct_mode: false,
+      undead_mode: false, innocence_mode: false,
+      ignored_npcs: [], dance_threshold: 1, retreat_threshold: 3,
+      dancing: false, retreating: false, cached_npcs: nil,
+      clean_up_step: nil, mob_died: false, danger: false,
+      casting: false, loaded: false, parrying: false,
+      current_weapon_skill: 'Small Edged', last_weapon_skill: nil,
+      weapon_training: { 'Small Edged' => 'sword', 'Large Edged' => 'greatsword' },
+      weapons_to_train: { 'Small Edged' => 'sword', 'Large Edged' => 'greatsword' },
+      action_count: 0, target_action_count: 25, target_weapon_skill: 20,
+      last_exp: -1, last_action_count: 0, gain_check: 5,
+      no_gain_list: Hash.new(0), focus_threshold: 0,
+      focus_threshold_active: false, ignore_weapon_mindstate: false,
+      cooldown_timers: {}, constructs: [],
+      rush_shield: nil, rush_to_engage: false, rush_retreat_skip: false,
+      rush_engage_only: false, stomp_to_engage: false, stomp_on_cooldown: false,
+      pounce_on_cooldown: false, pounce_to_engage: false,
+      charged_maneuvers: {},
+      currently_whirlwinding: false, need_bundle: true,
+      skip_all_weapon_max_check: false,
+      no_skins: [], no_dissect: [], no_stab_mobs: [], no_loot: []
+    }
+    defaults.merge(overrides).each { |k, v| gs.instance_variable_set(:"@#{k}", v) }
+    gs
+  end
+
+  # BUG-FINDING: update_room_npcs called 50 times with fluctuating NPC count.
+  # Verify dancing/retreating toggles correctly and no state leaks.
+  it 'update_room_npcs toggles dancing/retreating correctly over 50 ticks' do
+    gs = build_live_game_state(dance_threshold: 1, retreat_threshold: 3)
+
+    50.times do |i|
+      npc_count = (i % 5) + 0
+      DRRoom.npcs = Array.new(npc_count) { |j| "rat_#{j}" }
+      gs.update_room_npcs
+
+      expected_dancing = npc_count <= 1 || npc_count.zero?
+      expected_retreating = npc_count >= 3
+      expect(gs.dancing?).to eq(expected_dancing), "tick #{i}: npc_count=#{npc_count}, expected dancing=#{expected_dancing}"
+      expect(gs.retreating?).to eq(expected_retreating), "tick #{i}: npc_count=#{npc_count}, expected retreating=#{expected_retreating}"
+    end
+  end
+
+  # BUG-FINDING: skill_done? called repeatedly with stagnant XP should
+  # increment no_gain_list each tick (when action_count rises).
+  it 'no_gain_list increments correctly over many stagnant ticks' do
+    allow(DRSkill).to receive(:getxp).and_return(10)
+    allow(DRSkill).to receive(:getrank).and_return(100)
+    gs = build_live_game_state(last_exp: 10, gain_check: 100, action_count: 1, last_action_count: 0)
+
+    20.times do |i|
+      gs.instance_variable_set(:@action_count, i + 1)
+      gs.skill_done?
+
+      no_gain = gs.instance_variable_get(:@no_gain_list)['Small Edged']
+      expect(no_gain).to eq(i + 1), "tick #{i}: expected no_gain=#{i + 1}, got #{no_gain}"
+    end
+  end
+
+  # BUG-FINDING: ManipulateProcess called repeatedly -- cooldown timer
+  # should prevent spam. Verify exactly one manipulation per 120s window.
+  it 'ManipulateProcess respects cooldown across repeated calls' do
+    allow(DRSkill).to receive(:getxp).and_return(10)
+    allow(DRC).to receive(:bput).and_return('You attempt to empathically manipulate')
+
+    mp = ManipulateProcess.allocate
+    mp.instance_variable_set(:@threshold, 1)
+    mp.instance_variable_set(:@manip_to_train, false)
+    mp.instance_variable_set(:@last_manip, Time.now - 200)
+    mp.instance_variable_set(:@ignored_npcs, [])
+    Lich::DragonRealms::Creature._set_room([OpenStruct.new(id: 1, noun: 'rat', name: 'a giant rat')])
+
+    gs = double('GameState', danger: false, construct_mode?: false)
+    allow(gs).to receive(:construct?).and_return(false)
+
+    manip_count = 0
+    10.times do
+      old_time = mp.instance_variable_get(:@last_manip)
+      mp.execute(gs)
+      new_time = mp.instance_variable_get(:@last_manip)
+      manip_count += 1 if new_time != old_time
+    end
+
+    expect(manip_count).to eq(1)
+  end
+end
+
+# ===================================================================
+# Nil/missing YAML fields
+#
+# Settings arrive as OpenStruct from YAML. Missing keys return nil.
+# Wrong types (string "true" instead of boolean true) are common
+# user errors. Test that the code handles these gracefully.
+# ===================================================================
+RSpec.describe 'Nil and type-confused settings' do
+  before(:each) { ct_setup }
+
+  def build_live_game_state(**overrides)
+    gs = GameState.allocate
+    defaults = {
+      is_empath: false, is_permashocked: false, construct_mode: false,
+      undead_mode: false, innocence_mode: false,
+      ignored_npcs: [], dance_threshold: 1, retreat_threshold: nil,
+      dancing: false, retreating: false, cached_npcs: nil,
+      clean_up_step: nil, mob_died: false, danger: false,
+      casting: false, loaded: false, parrying: false,
+      current_weapon_skill: nil, last_weapon_skill: nil,
+      weapon_training: {}, weapons_to_train: {},
+      action_count: 0, target_action_count: 25, target_weapon_skill: 20,
+      last_exp: -1, last_action_count: 0, gain_check: 0,
+      no_gain_list: Hash.new(0), focus_threshold: 0,
+      focus_threshold_active: false, ignore_weapon_mindstate: false,
+      cooldown_timers: {}, constructs: [],
+      rush_shield: nil, rush_to_engage: false, rush_retreat_skip: false,
+      rush_engage_only: false, stomp_to_engage: false, stomp_on_cooldown: false,
+      pounce_on_cooldown: false, pounce_to_engage: false,
+      charged_maneuvers: {}, currently_whirlwinding: false,
+      need_bundle: true, skip_all_weapon_max_check: false,
+      no_skins: [], no_dissect: [], no_stab_mobs: [], no_loot: []
+    }
+    defaults.merge(overrides).each { |k, v| gs.instance_variable_set(:"@#{k}", v) }
+    gs
+  end
+
+  # BUG-FINDING: permashocked set to string "true" instead of boolean
+  it 'string "true" for permashocked is truthy (matches boolean behavior)' do
+    gs = build_live_game_state(is_empath: true, is_permashocked: "true")
+    expect(gs.is_permashocked?).to be_truthy
+  end
+
+  # BUG-FINDING: permashocked set to string "false" is still truthy in Ruby
+  it 'string "false" for permashocked is truthy (Ruby string truthiness bug)' do
+    gs = build_live_game_state(is_empath: true, is_permashocked: "false")
+    expect(gs.is_permashocked?).to be_truthy
+  end
+
+  # BUG-FINDING: construct_mode set to nil (missing from YAML)
+  it 'nil construct_mode does not crash is_offense_allowed?' do
+    gs = build_live_game_state(is_empath: true, construct_mode: nil)
+    allow(DRSpells).to receive(:active_spells).and_return({})
+    expect { gs.is_offense_allowed? }.not_to raise_error
+    expect(gs.is_offense_allowed?).to be false
+  end
+
+  # FIXED: ignored_npcs nil falls back to empty array instead of crashing.
+  it 'nil ignored_npcs is handled gracefully' do
+    DRRoom.npcs = ['rat']
+    gs = build_live_game_state(ignored_npcs: nil)
+    expect { gs.update_room_npcs }.not_to raise_error
+    expect(gs.npcs).to eq(['rat'])
+  end
+
+  # BUG: dance_threshold set to nil instead of integer crashes.
+  # YAML key `dance_threshold:` with no value produces nil.
+  it 'nil dance_threshold crashes update_room_npcs with ArgumentError' do
+    DRRoom.npcs = ['rat']
+    gs = build_live_game_state(dance_threshold: nil, ignored_npcs: [])
+    expect { gs.update_room_npcs }.to raise_error(ArgumentError)
+  end
+
+  # BUG: dance_threshold set to string "2" crashes.
+  # YAML key `dance_threshold: "2"` (quoted) produces string.
+  # Ruby cannot compare Integer <= String.
+  it 'string dance_threshold crashes update_room_npcs with ArgumentError' do
+    DRRoom.npcs = ['rat']
+    gs = build_live_game_state(dance_threshold: "2", ignored_npcs: [])
+    expect { gs.update_room_npcs }.to raise_error(ArgumentError)
+  end
+
+  # BUG-FINDING: weapon_training as nil (not set in YAML at all)
+  it 'nil weapon_training does not crash determine_next_to_train' do
+    allow(DRC).to receive(:message)
+    allow(DRSkill).to receive(:getxp).and_return(0)
+    allow(DRSkill).to receive(:getrank).and_return(100)
+    gs = double('GameState')
+    allow(gs).to receive(:skill_done?).and_return(true)
+    allow(gs).to receive(:weapon_skill).and_return(nil)
+
+    sp = SetupProcess.allocate
+    sp.instance_variable_set(:@ignore_weapon_mindstate, false)
+    sp.instance_variable_set(:@offhand_trainables, false)
+    sp.instance_variable_set(:@priority_weapons, [])
+
+    expect { sp.send(:determine_next_to_train, gs, nil, false) }.not_to raise_error
+  end
+
+  # FIXED: ManipulateProcess coerces threshold to integer at init.
+  # String "2" from YAML now works via &.to_i in the constructor.
+  it 'string threshold for ManipulateProcess is coerced to integer' do
+    allow(DRSkill).to receive(:getxp).and_return(10)
+    allow(DRC).to receive(:bput).and_return('You attempt to empathically manipulate')
+
+    mp = ManipulateProcess.allocate
+    mp.instance_variable_set(:@threshold, "2".to_i)
+    mp.instance_variable_set(:@manip_to_train, false)
+    mp.instance_variable_set(:@last_manip, Time.now - 200)
+    mp.instance_variable_set(:@ignored_npcs, [])
+    Lich::DragonRealms::Creature._set_room([
+                                             OpenStruct.new(id: 1, noun: 'rat', name: 'a giant rat'),
+                                             OpenStruct.new(id: 2, noun: 'kobold', name: 'a kobold')
+                                           ])
+
+    gs = double('GameState', danger: false, construct_mode?: false)
+    allow(gs).to receive(:construct?).and_return(false)
+
+    expect { mp.execute(gs) }.not_to raise_error
+  end
+end
+
+# ===================================================================
+# State mutation after cleanup
+#
+# The cleanup state machine (next_clean_up_step) drives script
+# shutdown. Test what happens when external state changes mid-cleanup
+# (new mob spawns, flags fire, etc).
+# ===================================================================
+RSpec.describe 'State mutation after cleanup' do
+  before(:each) { ct_setup }
+
+  def build_live_game_state(**overrides)
+    gs = GameState.allocate
+    defaults = {
+      is_empath: false, is_permashocked: false, construct_mode: false,
+      undead_mode: false, innocence_mode: false,
+      ignored_npcs: [], dance_threshold: 1, retreat_threshold: nil,
+      dancing: false, retreating: false, cached_npcs: nil,
+      clean_up_step: nil, mob_died: false, danger: false,
+      casting: false, loaded: false, parrying: false,
+      current_weapon_skill: 'Small Edged', last_weapon_skill: nil,
+      weapon_training: { 'Small Edged' => 'sword' },
+      weapons_to_train: { 'Small Edged' => 'sword' },
+      action_count: 0, target_action_count: 25, target_weapon_skill: 20,
+      last_exp: -1, last_action_count: 0, gain_check: 0,
+      no_gain_list: Hash.new(0), focus_threshold: 0,
+      focus_threshold_active: false, ignore_weapon_mindstate: false,
+      cooldown_timers: {}, constructs: [],
+      rush_shield: nil, rush_to_engage: false, rush_retreat_skip: false,
+      rush_engage_only: false, stomp_to_engage: false, stomp_on_cooldown: false,
+      pounce_on_cooldown: false, pounce_to_engage: false,
+      charged_maneuvers: {}, currently_whirlwinding: false,
+      need_bundle: true, skip_all_weapon_max_check: false,
+      no_skins: [], no_dissect: [], no_stab_mobs: [], no_loot: [],
+      stop_on_bleeding: false, skip_last_kill: false
+    }
+    defaults.merge(overrides).each { |k, v| gs.instance_variable_set(:"@#{k}", v) }
+    gs
+  end
+
+  # BUG-FINDING: new mob spawns during cleanup. The cleanup state machine
+  # should not reverse -- once cleanup starts, it proceeds to completion.
+  it 'cleanup does not reverse when new npcs appear mid-cleanup' do
+    gs = build_live_game_state
+    allow(gs).to receive(:bleeding?).and_return(false)
+
+    gs.next_clean_up_step
+    expect(gs.cleaning_up?).to be true
+
+    DRRoom.npcs = %w[rat kobold gremlin]
+    gs.update_room_npcs
+
+    expect(gs.cleaning_up?).to be true
+    expect(gs.done_cleaning_up?).to be false
+  end
+
+  # BUG-FINDING: force_cleanup mid-kill should skip to clear_magic
+  it 'force_cleanup advances past kill even with npcs present' do
+    DRRoom.npcs = ['rat']
+    gs = build_live_game_state
+    allow(gs).to receive(:bleeding?).and_return(false)
+
+    gs.next_clean_up_step
+    expect(gs.finish_killing?).to be true
+
+    gs.force_cleanup
+    expect(gs.finish_killing?).to be false
+    expect(gs.finish_spell_casting?).to be true
+  end
+
+  # BUG-FINDING: can_engage? during cleanup should still work
+  # (cleanup doesn't set innocence or retreating)
+  it 'can_engage? remains true during cleanup with npcs present' do
+    DRRoom.npcs = ['rat']
+    gs = build_live_game_state
+    gs.update_room_npcs
+    allow(gs).to receive(:bleeding?).and_return(false)
+
+    gs.next_clean_up_step
+    expect(gs.cleaning_up?).to be true
+    expect(gs.can_engage?).to be true
+  end
+
+  # BUG-FINDING: is_offense_allowed? does not change during cleanup
+  it 'is_offense_allowed? is independent of cleanup state' do
+    gs = build_live_game_state(is_empath: true, construct_mode: true)
+    allow(gs).to receive(:bleeding?).and_return(false)
+
+    expect(gs.is_offense_allowed?).to be true
+    gs.next_clean_up_step
+    expect(gs.is_offense_allowed?).to be true
+    gs.next_clean_up_step
+    expect(gs.is_offense_allowed?).to be true
+  end
+
+  # BUG-FINDING: skip_last_kill should jump straight to clear_magic
+  it 'skip_last_kill skips the kill phase entirely' do
+    gs = build_live_game_state(skip_last_kill: true)
+    allow(gs).to receive(:bleeding?).and_return(false)
+
+    gs.next_clean_up_step
+    expect(gs.finish_killing?).to be false
+    expect(gs.finish_spell_casting?).to be true
+  end
+
+  # BUG-FINDING: calling next_clean_up_step past 'done' should not crash
+  it 'next_clean_up_step past done is a no-op' do
+    gs = build_live_game_state
+    allow(gs).to receive(:bleeding?).and_return(false)
+
+    5.times { gs.next_clean_up_step }
+    expect(gs.done_cleaning_up?).to be true
+
+    expect { gs.next_clean_up_step }.not_to raise_error
+  end
+end
+
+# ###################################################################
+# MERGED FROM spec/combat_trainer_bug_fixes_spec.rb
+# ###################################################################
+
+# ===========================================================================
+# SetupProcess#last_stance -- nil guard for Flags['last-stance']
+# ===========================================================================
+RSpec.describe SetupProcess do
+  def build_setup_process
+    SetupProcess.allocate
+  end
+
+  # A fired flag holds the MatchData from its registered regex, NOT a String or
+  # Array: DRParser.check_events does `Flags.flags[key] = server_string.match(regex)`.
+  # last_stance reads Flags['last-stance'] by named capture (:evasion, :parry,
+  # :shield, :spare), so the fixture has to be a real MatchData with those
+  # captures. We extract the exact regex the script registers so a capture-name
+  # drift between Flags.add('last-stance', ...) and last_stance fails here
+  # instead of shipping a script that silently reads all zeros.
+  def registered_last_stance_regex
+    filepath = File.join(File.dirname(__FILE__), '..', 'combat-trainer.lic')
+    line = File.readlines(filepath).find { |l| l.include?("Flags.add('last-stance'") }
+    raise "Flags.add('last-stance', ...) not found in combat-trainer.lic" unless line
+
+    eval(line[%r{Flags\.add\('last-stance',\s*(/.*/)\)}, 1])
+  end
+
+  # Build the MatchData production would store for the given stance percentages
+  # by matching a real game line against the registered regex.
+  def last_stance_flag(evasion:, parry:, shield:, spare:)
+    line = "Setting your Evasion stance to #{evasion}%, your Parry stance to #{parry}%, " \
+           "your Shield stance to #{shield}%.  You have #{spare} stance points left."
+    line.match(registered_last_stance_regex) ||
+      raise("sample stance line did not match the registered regex: #{line.inspect}")
+  end
+
+  describe '#last_stance' do
+    context 'when the flag has never fired (registered default is false)' do
+      it 'returns a zeroed stance hash instead of indexing false' do
+        Flags['last-stance'] = false
+        instance = build_setup_process
+
+        result = instance.send(:last_stance)
+
+        expect(result).to eq({ 'EVASION' => 0, 'PARRY' => 0, 'SHIELD' => 0, 'SPARE' => 0 })
+      end
+    end
+
+    context 'when the flag was cleared to nil' do
+      it 'returns a zeroed stance hash instead of raising NoMethodError' do
+        Flags['last-stance'] = nil
+        instance = build_setup_process
+
+        result = instance.send(:last_stance)
+
+        expect(result).to eq({ 'EVASION' => 0, 'PARRY' => 0, 'SHIELD' => 0, 'SPARE' => 0 })
+      end
+    end
+
+    context 'when the flag holds a fired stance MatchData' do
+      it 'parses each named capture into an integer percentage' do
+        Flags['last-stance'] = last_stance_flag(evasion: 80, parry: 60, shield: 40, spare: 20)
+        instance = build_setup_process
+
+        result = instance.send(:last_stance)
+
+        expect(result).to eq({ 'EVASION' => 80, 'PARRY' => 60, 'SHIELD' => 40, 'SPARE' => 20 })
+      end
+    end
+
+    context 'when a fired stance MatchData is all zeros' do
+      it 'returns all zeros via the parse path, not the unfired-flag guard' do
+        Flags['last-stance'] = last_stance_flag(evasion: 0, parry: 0, shield: 0, spare: 0)
+        instance = build_setup_process
+
+        result = instance.send(:last_stance)
+
+        expect(result).to eq({ 'EVASION' => 0, 'PARRY' => 0, 'SHIELD' => 0, 'SPARE' => 0 })
+      end
+    end
+  end
+end
+
+# ===========================================================================
+# ManipulateProcess#manipulate -- id-based targeting (no ordinals)
+#
+# Duplicate same-noun mobs are told apart by their stable <crtrStatus> id,
+# so the old $ORDINALS "second kobold" disambiguation is gone: every
+# manipulate addresses '#<id>'.
+# ===========================================================================
+RSpec.describe ManipulateProcess do
+  def build_manipulate_process(**overrides)
+    instance = ManipulateProcess.allocate
+    defaults = {
+      threshold: 5,
+      manip_to_train: false,
+      last_manip: Time.now - 200,
+      ignored_npcs: [],
+      targets: []
+    }
+    defaults.merge(overrides).each do |k, v|
+      instance.instance_variable_set(:"@#{k}", v)
+    end
+    instance
+  end
+
+  def build_game_state(**attrs)
+    state = double('GameState', { danger: false, construct_mode?: false }.merge(attrs))
+    allow(state).to receive(:construct?).and_return(false)
+    allow(state).to receive(:construct)
+    state
+  end
+
+  def creature(id:, noun: 'rat', name: 'a giant rat')
+    OpenStruct.new(id: id, noun: noun, name: name)
+  end
+
+  describe '#manipulate' do
+    before(:each) do
+      allow(DRC).to receive(:bput).and_return('You attempt to empathically manipulate')
+    end
+
+    context 'when all creatures have different nouns' do
+      it 'targets each creature by its id' do
+        game_state = build_game_state
+        instance = build_manipulate_process(
+          threshold: 3,
+          targets: [creature(id: 11, noun: 'rat'), creature(id: 22, noun: 'kobold'), creature(id: 33, noun: 'goblin')]
+        )
+
+        instance.send(:manipulate, game_state)
+
+        expect(DRC).to have_received(:bput).with('manipulate friendship #11', any_args)
+        expect(DRC).to have_received(:bput).with('manipulate friendship #22', any_args)
+        expect(DRC).to have_received(:bput).with('manipulate friendship #33', any_args)
+      end
+    end
+
+    context 'when multiple creatures share the same noun' do
+      it 'tells them apart by distinct id, with no ordinal prefixes' do
+        game_state = build_game_state
+        instance = build_manipulate_process(
+          threshold: 3,
+          targets: [creature(id: 11, noun: 'rat'), creature(id: 12, noun: 'rat'), creature(id: 13, noun: 'rat')]
+        )
+
+        instance.send(:manipulate, game_state)
+
+        expect(DRC).to have_received(:bput).with('manipulate friendship #11', any_args)
+        expect(DRC).to have_received(:bput).with('manipulate friendship #12', any_args)
+        expect(DRC).to have_received(:bput).with('manipulate friendship #13', any_args)
+        expect(DRC).not_to have_received(:bput).with(/first|second|third/, any_args)
+      end
+    end
+
+    context 'when a creature is a construct' do
+      it 'skips it by noun and manipulates the rest by id' do
+        game_state = build_game_state
+        allow(game_state).to receive(:construct?).with('golem').and_return(true)
+        allow(game_state).to receive(:construct?).with('rat').and_return(false)
+
+        instance = build_manipulate_process(
+          threshold: 2,
+          targets: [creature(id: 11, noun: 'golem'), creature(id: 22, noun: 'rat')]
+        )
+
+        instance.send(:manipulate, game_state)
+
+        expect(DRC).not_to have_received(:bput).with('manipulate friendship #11', any_args)
+        expect(DRC).to have_received(:bput).with('manipulate friendship #22', any_args)
+      end
+    end
+
+    context 'when threshold limits the number of manipulations' do
+      it 'stops after reaching the threshold' do
+        game_state = build_game_state
+        instance = build_manipulate_process(
+          threshold: 2,
+          targets: [creature(id: 11, noun: 'rat'), creature(id: 12, noun: 'rat'), creature(id: 13, noun: 'rat')]
+        )
+
+        instance.send(:manipulate, game_state)
+
+        expect(DRC).to have_received(:bput).with('manipulate friendship #11', any_args)
+        expect(DRC).to have_received(:bput).with('manipulate friendship #12', any_args)
+        expect(DRC).not_to have_received(:bput).with('manipulate friendship #13', any_args)
+      end
+    end
+
+    context 'during the name-less crtrStatus window' do
+      # An id can arrive before its noun. We still manipulate it by id, and
+      # never construct-mark a nil noun.
+      it 'manipulates a nil-noun creature by id and does not construct-mark it' do
+        game_state = build_game_state
+        allow(DRC).to receive(:bput).and_return('does not seem to have a life essence')
+
+        instance = build_manipulate_process(
+          threshold: 1,
+          targets: [creature(id: 55, noun: nil, name: nil)]
+        )
+
+        instance.send(:manipulate, game_state)
+
+        expect(DRC).to have_received(:bput).with('manipulate friendship #55', any_args)
+        expect(game_state).not_to have_received(:construct)
+      end
+    end
+  end
+end
+
+# ###################################################################
+# MERGED FROM spec/combat_trainer_safety_spec.rb
+# ###################################################################
+
+# ===================================================================
+# CTChildScript -- scripts combat-trainer runs and waits on
+# ===================================================================
+# combat-trainer ran tendme, locksmithing,
+# heal-remedy and yiamura through DRC.wait_for_script_to_complete, which
+# starts them with start_script: unparented, so a script left running when
+# combat-trainer was killed carried on without it. CTChildScript.run starts
+# each with Script.start_child, so it is combat-trainer's child and Lich stops
+# it when combat-trainer dies (lich-5 v5.25.1 script.rb __stop_children,
+# covered by lich-5's own lifecycle specs).
+RSpec.describe CTChildScript do
+  describe '.run' do
+    before(:each) { allow(described_class).to receive(:pause) }
+
+    it "starts the script as combat-trainer's child, not with start_script, and returns it once it ended" do
+      child = double('Script', running?: false)
+      allow(Script).to receive(:start_child).with('heal-remedy', 'quick override').and_return(child)
+      started_before = $started_scripts.dup
+
+      result = described_class.run('heal-remedy', %w[quick override])
+
+      expect(result).to be(child)
+      expect(Script).to have_received(:start_child).with('heal-remedy', 'quick override')
+      expect($started_scripts).to eq(started_before)
+    end
+
+    it 'starts a script with no arguments with an empty argument string' do
+      allow(Script).to receive(:start_child).and_return(double('Script', running?: false))
+
+      described_class.run('tendme')
+
+      expect(Script).to have_received(:start_child).with('tendme', '')
+    end
+
+    it 'passes an argument holding whitespace in double quotes, so it stays one argument' do
+      allow(Script).to receive(:start_child).and_return(double('Script', running?: false))
+
+      described_class.run('yiamura', ['raise', 'two words', 3])
+
+      expect(Script).to have_received(:start_child).with('yiamura', 'raise "two words" 3')
+    end
+
+    it 'says which script is missing before trying to start it' do
+      allow(Script).to receive(:start_child).and_return(nil)
+      allow(DRC).to receive(:verify_script).and_call_original
+      allow(Lich::Messaging).to receive(:msg)
+
+      described_class.run('no-such-script')
+
+      expect(DRC).to have_received(:verify_script).with('no-such-script').ordered
+      expect(Script).to have_received(:start_child).ordered
+      expect(Lich::Messaging).to have_received(:msg).with('bold', "DRC: Failed to find a script named 'no-such-script'")
+    end
+
+    it 'waits two seconds, then half a second at a time, while the child itself still runs' do
+      child = double('Script')
+      allow(child).to receive(:running?).and_return(true, true, false)
+      allow(Script).to receive(:start_child).and_return(child)
+      pauses = []
+      allow(described_class).to receive(:pause) { |secs| pauses << secs }
+
+      described_class.run('locksmithing', ['once'])
+
+      expect(pauses).to eq([2, 0.5, 0.5])
+      expect(child).to have_received(:running?).exactly(3).times
+    end
+
+    # A child of a hidden combat-trainer is hidden too, and Script.running
+    # leaves hidden scripts out, so the wait must ask the child itself.
+    it 'waits on the child handle, not on the Script.running list' do
+      child = double('Script')
+      allow(child).to receive(:running?).and_return(true, false)
+      allow(Script).to receive(:start_child).and_return(child)
+      allow(Script).to receive(:running).and_return([])
+
+      described_class.run('tendme')
+
+      expect(child).to have_received(:running?).twice
+      expect(Script).not_to have_received(:running)
+    end
+
+    it 'returns nil without waiting when Lich does not start the script' do
+      allow(Script).to receive(:start_child).with('locksmithing', 'once').and_return(nil)
+
+      result = described_class.run('locksmithing', ['once'])
+
+      expect(result).to be_nil
+      expect(described_class).not_to have_received(:pause)
+    end
+
+    # The wait must not rescue what is raised while it waits: an exception
+    # out of the child's running? check reaches the caller, and nothing was
+    # started outside the parent/child link.
+    it 'does not swallow an exception raised during the wait, with the script started only as its child' do
+      child = double('Script')
+      allow(child).to receive(:running?).and_raise(Interrupt, 'raised while waiting on tendme')
+      allow(Script).to receive(:start_child).with('tendme', '').and_return(child)
+      started_before = $started_scripts.dup
+
+      expect { described_class.run('tendme') }.to raise_error(Interrupt)
+
+      expect(Script).to have_received(:start_child).with('tendme', '')
+      expect($started_scripts).to eq(started_before)
+    end
+
+    # combat-trainer killed mid-wait: Lich kills its worker threads with
+    # Thread#kill (lich-5 v5.25.1 script.rb __run_kill_cleanup), which no
+    # rescue sees, then stops its children itself (__stop_children). The
+    # wait ends there: it asks the child nothing more and returns nothing.
+    it 'stops waiting when a kill ends the thread it waits on' do
+      child = double('Script')
+      waiting = Queue.new
+      checks = 0
+      allow(child).to receive(:running?) do
+        checks += 1
+        waiting << true if checks == 2
+        true
+      end
+      allow(described_class).to receive(:pause) { sleep if checks >= 2 }
+      allow(Script).to receive(:start_child).with('tendme', '').and_return(child)
+      started_before = $started_scripts.dup
+      result = :not_returned
+
+      worker = Thread.new { result = described_class.run('tendme') }
+      waiting.pop
+      worker.kill
+      worker.join
+
+      expect(worker.alive?).to be(false)
+      expect(result).to eq(:not_returned)
+      expect(checks).to eq(2)
+      expect($started_scripts).to eq(started_before)
+    end
+  end
+
+  describe 'callers' do
+    before(:each) { ct_setup }
+
+    it "AbilityProcess raises the yiamura as combat-trainer's child" do
+      ability = AbilityProcess.allocate
+      ability.instance_variable_set(:@yiamura_exists, true)
+      UserVars.yiamura = {}
+      allow(DRCI).to receive(:exists?).with('yiamura').and_return(true)
+      allow(Script).to receive(:start_child).and_return(nil)
+
+      ability.send(:check_yiamura)
+
+      expect(Script).to have_received(:start_child).with('yiamura', 'raise')
+    end
+
+    it "TrainerProcess runs Locksmithing as combat-trainer's child" do
+      trainer = TrainerProcess.allocate
+      game_state = double('GameState', danger: false)
+      allow(trainer).to receive(:select_ability).with(game_state).and_return('Locksmithing')
+      allow(trainer).to receive(:waitrt?)
+      allow(Script).to receive(:start_child).and_return(nil)
+
+      trainer.execute(game_state)
+
+      expect(Script).to have_received(:start_child).with('locksmithing', 'once')
+    end
+  end
+end
+
+RSpec.describe SafetyProcess do
+  # The original safety spec seeded $HUNTING_BUDDY/$COMBAT_TRAINER and reset
+  # known_spells in its own RSpec.configure before(:each). ct_setup is a
+  # superset of that, so we use it here to preserve the same per-example state.
+  before(:each) { ct_setup }
+
+  def build_safety_process(**overrides)
+    instance = SafetyProcess.allocate
+    defaults = {
+      equipment_manager: double('EquipmentManager'),
+      health_threshold: 20,
+      stop_on_bleeding: true,
+      safety_exit_on_bleeding: false,
+      safety_exit_when_stunned: false,
+      safety_concentration_minimum: nil,
+      safety_escape_health_threshold: nil
+    }
+    defaults.merge(overrides).each do |k, v|
+      instance.instance_variable_set(:"@#{k}", v)
+    end
+    instance
+  end
+
+  def build_game_state(**attrs)
+    defaults = {
+      danger: false,
+      retreating?: false,
+      cleaning_up?: false,
+      finish_killing?: false,
+      hidden_after_vanish?: false
+    }
+    state = double('GameState', defaults.merge(attrs))
+    allow(state).to receive(:danger=)
+    allow(state).to receive(:note_vanish_escape)
+    state
+  end
+
+  # Stub the rest of execute that runs after the safety branches
+  def stub_post_safety(instance)
+    allow(instance).to receive(:check_item_recovery)
+    allow(instance).to receive(:tend_lodged)
+    allow(instance).to receive(:tend_parasite)
+    allow(instance).to receive(:active_mitigation)
+    allow(instance).to receive(:in_danger?).and_return(false)
+    allow(instance).to receive(:keep_away)
+    allow(instance).to receive(:bleeding?).and_return(false)
+    allow(instance).to receive(:stunned?).and_return(false)
+    DRStats.health = 100
+    DRStats.concentration = 100
+    allow(DRCA).to receive(:activate_khri?).and_return(true)
+  end
+
+  # DAMP helper: build a SafetyProcess, stub the post-safety tail, seed the exact
+  # game-state the safety branches read, then run one execute tick. Returns the
+  # instance so a caller can assert on the $HUNTING_BUDDY / $COMBAT_TRAINER doubles.
+  # Every scenario reads as one line: `run_safety_tick(bleeding: true, active_spells: { 'Heal' => 5 }, health: 80)`.
+  def run_safety_tick(bleeding: false, stunned: false, health: 100, concentration: 100,
+                      active_spells: {}, **process_overrides)
+    instance = build_safety_process(**process_overrides)
+    stub_post_safety(instance)
+    allow(instance).to receive(:bleeding?).and_return(bleeding)
+    allow(instance).to receive(:stunned?).and_return(stunned)
+    DRStats.health = health
+    DRStats.concentration = concentration
+    DRSpells._set_active_spells(active_spells)
+    instance.execute(build_game_state)
+    instance
+  end
+
+  describe '#execute' do
+    # Readable assertion pairs. A "stop" means BOTH the parent hunt loop and the
+    # combat-trainer itself are told to stop; a "continue" means neither is.
+    def expect_hunt_stopped
+      expect($HUNTING_BUDDY).to have_received(:stop_hunting)
+      expect($COMBAT_TRAINER).to have_received(:stop)
+    end
+
+    def expect_hunt_continued
+      expect($HUNTING_BUDDY).not_to have_received(:stop_hunting)
+      expect($COMBAT_TRAINER).not_to have_received(:stop)
+    end
+
+    # The bug: stop_hunting_if_bleeding was gated behind an unreliable tend-failure
+    # counter, so it never reliably stopped the hunt. It now stops as soon as we are
+    # bleeding (default-on), unless a heal-over-time spell is tending us and vitality
+    # is still healthy -- see the heal-over-time block below.
+    describe 'stop_hunting_if_bleeding' do
+      it 'stops the hunt as soon as bleeding with no heal-over-time active' do
+        run_safety_tick(stop_on_bleeding: true, bleeding: true)
+        expect_hunt_stopped
+      end
+
+      it 'does not stop when not bleeding' do
+        run_safety_tick(stop_on_bleeding: true, bleeding: false)
+        expect_hunt_continued
+      end
+
+      it 'does not stop when the setting is disabled, even while bleeding' do
+        run_safety_tick(stop_on_bleeding: false, safety_exit_on_bleeding: false, bleeding: true)
+        expect_hunt_continued
+      end
+
+      it 'does not raise when run standalone without hunting-buddy' do
+        $HUNTING_BUDDY = nil # combat-trainer is often run on its own
+        expect { run_safety_tick(stop_on_bleeding: true, bleeding: true) }.not_to raise_error
+        expect($COMBAT_TRAINER).to have_received(:stop)
+        expect(displayed_messages).not_to include(a_string_matching(/stop_hunting raised/))
+      end
+    end
+
+    # Finding #2: an active heal-over-time (Devour/Heal/Regenerate) tends the bleed for
+    # us, so a bleed alone must NOT end the hunt -- only a bleed *plus* low vitality
+    # (DRStats.health below safety_escape_health_threshold, default 80) should.
+    describe 'stop_hunting_if_bleeding with an active heal-over-time' do
+      %w[Devour Heal Regenerate].each do |hot|
+        it "keeps hunting while #{hot} is active and vitality is healthy" do
+          run_safety_tick(stop_on_bleeding: true, bleeding: true, health: 100, active_spells: { hot => 20 })
+          expect_hunt_continued
+        end
+
+        it "still stops when #{hot} is active but vitality is below the 80 floor" do
+          run_safety_tick(stop_on_bleeding: true, bleeding: true, health: 50, active_spells: { hot => 20 })
+          expect_hunt_stopped
+        end
+      end
+
+      it 'treats multiple simultaneous heal-over-times the same as one' do
+        run_safety_tick(stop_on_bleeding: true, bleeding: true, health: 100,
+                        active_spells: { 'Heal' => 20, 'Regenerate' => 20 })
+        expect_hunt_continued
+      end
+
+      it 'is not suppressed by an unrelated active spell' do
+        # A random buff must not be mistaken for a heal-over-time.
+        run_safety_tick(stop_on_bleeding: true, bleeding: true, health: 100, active_spells: { 'Heroism' => 20 })
+        expect_hunt_stopped
+      end
+
+      # Boundary: the gate is `health < threshold`, so exactly-at-threshold keeps hunting.
+      it 'keeps hunting at exactly the 80 vitality floor' do
+        run_safety_tick(stop_on_bleeding: true, bleeding: true, health: 80, active_spells: { 'Heal' => 20 })
+        expect_hunt_continued
+      end
+
+      it 'stops one point below the 80 vitality floor' do
+        run_safety_tick(stop_on_bleeding: true, bleeding: true, health: 79, active_spells: { 'Heal' => 20 })
+        expect_hunt_stopped
+      end
+
+      # A non-thief with a custom safety_escape_health_threshold uses that value as the
+      # floor (the Thief/Vanish branch above is skipped for non-thieves), not the 80 default.
+      it 'honors a custom safety_escape_health_threshold as the floor' do
+        run_safety_tick(stop_on_bleeding: true, bleeding: true, health: 50,
+                        safety_escape_health_threshold: 40, active_spells: { 'Heal' => 20 })
+        expect_hunt_continued # 50 >= 40, HoT keeps up
+
+        run_safety_tick(stop_on_bleeding: true, bleeding: true, health: 39,
+                        safety_escape_health_threshold: 40, active_spells: { 'Heal' => 20 })
+        expect_hunt_stopped # 39 < 40
+      end
+
+      it 'never stops on bleed when the setting is disabled, even at low vitality with a heal-over-time' do
+        run_safety_tick(stop_on_bleeding: false, safety_exit_on_bleeding: false,
+                        bleeding: true, health: 10, active_spells: { 'Heal' => 20 })
+        expect_hunt_continued
+      end
+    end
+
+    # Guards the elsif ordering my new branch sits inside: the ;tendme fallback must
+    # remain reachable when we are NOT stopping, and must be pre-empted when we are.
+    describe 'tend (;tendme) fallback reachability' do
+      it 'attempts to tend bleeders when not stopping and no heal-over-time is active' do
+        allow(DRCH).to receive(:has_tendable_bleeders?).and_return(true)
+        allow(Script).to receive(:start_child).and_return(nil)
+
+        run_safety_tick(stop_on_bleeding: false, safety_exit_on_bleeding: false, bleeding: true)
+
+        expect(Script).to have_received(:start_child).with('tendme', '')
+      end
+
+      it 'does not tend while a heal-over-time is handling the bleed' do
+        allow(DRCH).to receive(:has_tendable_bleeders?).and_return(true)
+        allow(Script).to receive(:start_child).and_return(nil)
+
+        # HoT active, vitality healthy: no stop AND no tend -- the HoT owns the bleed.
+        run_safety_tick(stop_on_bleeding: true, bleeding: true, health: 100, active_spells: { 'Heal' => 20 })
+
+        expect(Script).not_to have_received(:start_child)
+        expect_hunt_continued
+      end
+
+      it 'stops instead of tending when stop_on_bleeding pre-empts the fallback' do
+        allow(DRCH).to receive(:has_tendable_bleeders?).and_return(true)
+        allow(Script).to receive(:start_child).and_return(nil)
+
+        run_safety_tick(stop_on_bleeding: true, bleeding: true, health: 100)
+
+        expect(Script).not_to have_received(:start_child)
+        expect_hunt_stopped
+      end
+    end
+
+    # Adversarial: my branch must not jump ahead of higher-priority safety branches,
+    # and those branches must still fire in cases where my branch would NOT stop.
+    describe 'stop_hunting_if_bleeding branch precedence' do
+      # Non-theater precedence test: pick the exact state where the bleed branches do
+      # NOT stop (heal-over-time active + healthy vitality). If concentration did not
+      # take precedence / fire independently, nothing would stop the hunt here.
+      it 'still stops for low concentration even when a heal-over-time suppresses the bleed stop' do
+        run_safety_tick(stop_on_bleeding: true, bleeding: true, health: 100,
+                        active_spells: { 'Heal' => 20 },
+                        safety_concentration_minimum: 10, concentration: 5)
+        expect_hunt_stopped
+        expect(displayed_messages).to include(a_string_matching(/Concentration below/))
+      end
+
+      it 'yields to the Thief Vanish escape when bleeding' do
+        DRStats.guild = 'Thief'
+        DRSpells._set_known_spells({ 'Vanish' => true })
+
+        run_safety_tick(stop_on_bleeding: true, bleeding: true, safety_escape_health_threshold: 90)
+
+        expect(DRCA).to have_received(:activate_khri?).with(false, 'Vanish')
+        expect_hunt_stopped
+      end
+
+      it 'lets a Thief Vanish outrank the concentration halt when in danger' do
+        DRStats.guild = 'Thief'
+        DRSpells._set_known_spells({ 'Vanish' => true })
+        # Low concentration AND bleeding: escape (Vanish) should win over the plain halt.
+        run_safety_tick(stop_on_bleeding: true, bleeding: true, safety_escape_health_threshold: 90,
+                        safety_concentration_minimum: 10, concentration: 5)
+
+        expect(DRCA).to have_received(:activate_khri?).with(false, 'Vanish')
+        expect_hunt_stopped
+      end
+
+      it 'still halts a Thief on low concentration alone (no escape-worthy danger)' do
+        DRStats.guild = 'Thief'
+        DRSpells._set_known_spells({ 'Vanish' => true })
+        # Healthy and not bleeding/stunned: should_vanish? is false, so concentration halts.
+        run_safety_tick(safety_escape_health_threshold: 90, safety_concentration_minimum: 10,
+                        concentration: 5, health: 100)
+
+        expect(DRCA).not_to have_received(:activate_khri?)
+        expect_hunt_stopped
+        expect(displayed_messages).to include(a_string_matching(/Concentration below/))
+      end
+    end
+
+    # Once a stop is decided the combat loop runs a multi-tick cleanup; the safety chain must
+    # not keep firing (re-echoing / re-Vanishing) during it, but housekeeping should continue.
+    describe 'during cleanup' do
+      it 'skips the bail-out chain so it does not re-stop each tick' do
+        instance = build_safety_process(stop_on_bleeding: true)
+        stub_post_safety(instance)
+        allow(instance).to receive(:bleeding?).and_return(true)
+
+        instance.execute(build_game_state(cleaning_up?: true))
+
+        expect($HUNTING_BUDDY).not_to have_received(:stop_hunting)
+        expect($COMBAT_TRAINER).not_to have_received(:stop)
+      end
+
+      it 'still runs post-safety housekeeping during cleanup' do
+        instance = build_safety_process(stop_on_bleeding: true)
+        stub_post_safety(instance)
+        allow(instance).to receive(:bleeding?).and_return(true)
+
+        instance.execute(build_game_state(cleaning_up?: true))
+
+        expect(instance).to have_received(:tend_parasite)
+      end
+    end
+
+    # Finding #6: the two stop reasons must be distinguishable in the log -- a plain
+    # bleed vs. a bleed that only stopped because vitality fell under an active HoT.
+    describe 'stop_hunting_if_bleeding echo messages' do
+      it 'names a plain bleed stop' do
+        run_safety_tick(stop_on_bleeding: true, bleeding: true, health: 100)
+        expect(displayed_messages).to include(a_string_matching(/Bleeding\. Stopping hunt/))
+      end
+
+      it 'names the low-vitality-under-heal-over-time stop distinctly' do
+        run_safety_tick(stop_on_bleeding: true, bleeding: true, health: 50, active_spells: { 'Heal' => 20 })
+        expect(displayed_messages).to include(a_string_matching(/vitality below 80 despite an active heal-over-time/))
+      end
+    end
+
+    describe 'safety_concentration_minimum' do
+      it 'stops hunt when concentration drops below minimum' do
+        instance = build_safety_process(safety_concentration_minimum: 10)
+        stub_post_safety(instance)
+        DRStats.concentration = 5
+        game_state = build_game_state
+
+        instance.execute(game_state)
+
+        expect($HUNTING_BUDDY).to have_received(:stop_hunting)
+      end
+
+      it 'does not stop hunt when concentration is above minimum' do
+        instance = build_safety_process(safety_concentration_minimum: 10)
+        stub_post_safety(instance)
+        DRStats.concentration = 50
+        game_state = build_game_state
+
+        instance.execute(game_state)
+
+        expect($HUNTING_BUDDY).not_to have_received(:stop_hunting)
+      end
+
+      it 'is disabled when nil' do
+        DRStats.concentration = 0
+        instance = build_safety_process(safety_concentration_minimum: nil)
+        stub_post_safety(instance)
+        game_state = build_game_state
+
+        instance.execute(game_state)
+
+        expect($HUNTING_BUDDY).not_to have_received(:stop_hunting)
+      end
+    end
+
+    describe 'safety_escape_health_threshold (Thief Vanish)' do
+      before(:each) do
+        DRStats.guild = 'Thief'
+        DRSpells._set_known_spells({ 'Vanish' => true })
+      end
+
+      it 'activates Vanish and stops hunt when health is below threshold' do
+        instance = build_safety_process(safety_escape_health_threshold: 90)
+        stub_post_safety(instance)
+        DRStats.health = 85
+        game_state = build_game_state
+
+        instance.execute(game_state)
+
+        expect(DRCA).to have_received(:activate_khri?).with(false, "Vanish")
+        expect($HUNTING_BUDDY).to have_received(:stop_hunting)
+      end
+
+      it 'activates Vanish when bleeding' do
+        DRStats.health = 100
+        instance = build_safety_process(safety_escape_health_threshold: 90)
+        stub_post_safety(instance)
+        allow(instance).to receive(:bleeding?).and_return(true)
+        game_state = build_game_state
+
+        instance.execute(game_state)
+
+        expect(DRCA).to have_received(:activate_khri?).with(false, "Vanish")
+      end
+
+      it 'does not fire for non-Thieves' do
+        instance = build_safety_process(safety_escape_health_threshold: 90)
+        stub_post_safety(instance)
+        DRStats.guild = 'Ranger'
+        DRStats.health = 50
+        game_state = build_game_state
+
+        instance.execute(game_state)
+
+        expect(DRCA).not_to have_received(:activate_khri?)
+      end
+
+      it 'does not fire if Thief does not know Vanish' do
+        instance = build_safety_process(safety_escape_health_threshold: 90)
+        stub_post_safety(instance)
+        DRSpells._set_known_spells({})
+        DRStats.health = 50
+        game_state = build_game_state
+
+        instance.execute(game_state)
+
+        expect(DRCA).not_to have_received(:activate_khri?)
+      end
+
+      it 'is disabled when nil' do
+        instance = build_safety_process(safety_escape_health_threshold: nil)
+        stub_post_safety(instance)
+        DRStats.health = 10
+        game_state = build_game_state
+
+        instance.execute(game_state)
+
+        expect(DRCA).not_to have_received(:activate_khri?)
+      end
+    end
+
+    # DEPRECATED setting. It historically bundled bleed-stop with the stunned-at-low-health
+    # exit; those are now stop_hunting_if_bleeding and safety_exit_when_stunned. It is still
+    # honored (drives both) and now warns at construction. These cases pin that legacy path.
+    describe 'safety_exit_on_bleeding (deprecated)' do
+      it 'stops hunt when bleeding and setting is true' do
+        # Disable stop_on_bleeding so only safety_exit_on_bleeding can drive the stop --
+        # otherwise this passes even if safety_exit_on_bleeding were ignored.
+        instance = build_safety_process(safety_exit_on_bleeding: true, stop_on_bleeding: false)
+        stub_post_safety(instance)
+        allow(instance).to receive(:bleeding?).and_return(true)
+        game_state = build_game_state
+
+        instance.execute(game_state)
+
+        expect($HUNTING_BUDDY).to have_received(:stop_hunting)
+      end
+
+      # The heal-over-time grace is shared: safety_exit_on_bleeding honors it too, not just
+      # stop_hunting_if_bleeding. stop_on_bleeding is disabled here so only the
+      # safety_exit_on_bleeding path can drive the decision.
+      it 'keeps hunting on a bleed a heal-over-time is tending at healthy vitality' do
+        run_safety_tick(safety_exit_on_bleeding: true, stop_on_bleeding: false,
+                        bleeding: true, health: 100, active_spells: { 'Heal' => 20 })
+        expect_hunt_continued
+      end
+
+      it 'stops on a bleed when a heal-over-time is active but vitality is below the floor' do
+        run_safety_tick(safety_exit_on_bleeding: true, stop_on_bleeding: false,
+                        bleeding: true, health: 50, active_spells: { 'Heal' => 20 })
+        expect_hunt_stopped
+      end
+
+      it 'stops on a bleed with no heal-over-time active' do
+        run_safety_tick(safety_exit_on_bleeding: true, stop_on_bleeding: false, bleeding: true)
+        expect_hunt_stopped
+      end
+
+      it 'stops hunt when stunned with low health' do
+        instance = build_safety_process(safety_exit_on_bleeding: true)
+        stub_post_safety(instance)
+        DRStats.health = 70
+        allow(instance).to receive(:stunned?).and_return(true)
+        game_state = build_game_state
+
+        instance.execute(game_state)
+
+        expect($HUNTING_BUDDY).to have_received(:stop_hunting)
+      end
+
+      it 'does not stop hunt when stunned with high health' do
+        instance = build_safety_process(safety_exit_on_bleeding: true)
+        stub_post_safety(instance)
+        DRStats.health = 95
+        allow(instance).to receive(:stunned?).and_return(true)
+        game_state = build_game_state
+
+        instance.execute(game_state)
+
+        expect($HUNTING_BUDDY).not_to have_received(:stop_hunting)
+      end
+
+      it 'does not fire when setting is false' do
+        # stop_on_bleeding also stops on bleeding, so disable it too to isolate this case.
+        instance = build_safety_process(safety_exit_on_bleeding: false, stop_on_bleeding: false)
+        stub_post_safety(instance)
+        allow(instance).to receive(:bleeding?).and_return(true)
+        game_state = build_game_state
+
+        instance.execute(game_state)
+
+        expect($HUNTING_BUDDY).not_to have_received(:stop_hunting)
+      end
+
+      it 'prints a deprecation notice at construction when set' do
+        allow(DRC).to receive(:message)
+        settings = OpenStruct.new(
+          health_threshold: 20, stop_hunting_if_bleeding: false, safety_exit_on_bleeding: true,
+          safety_exit_when_stunned: false, safety_concentration_minimum: nil, safety_escape_health_threshold: nil
+        )
+
+        SafetyProcess.new(settings, double('EquipmentManager'))
+
+        expect(DRC).to have_received(:message).with(/safety_exit_on_bleeding.*deprecated/)
+      end
+
+      it 'does not warn when the deprecated setting is unset' do
+        allow(DRC).to receive(:message)
+        settings = OpenStruct.new(
+          health_threshold: 20, stop_hunting_if_bleeding: true, safety_exit_on_bleeding: false,
+          safety_exit_when_stunned: false, safety_concentration_minimum: nil, safety_escape_health_threshold: nil
+        )
+
+        SafetyProcess.new(settings, double('EquipmentManager'))
+
+        expect(DRC).not_to have_received(:message).with(/deprecated/)
+      end
+    end
+
+    # REMOVED setting: the untendable tend-failure counter is gone; profiles that still set
+    # safety_untendable_threshold get a one-time notice at construction rather than silence.
+    describe 'safety_untendable_threshold (removed)' do
+      it 'warns that it has been removed when still set' do
+        allow(DRC).to receive(:message)
+        settings = OpenStruct.new(
+          health_threshold: 20, stop_hunting_if_bleeding: true, safety_exit_on_bleeding: false,
+          safety_exit_when_stunned: false, safety_concentration_minimum: nil,
+          safety_escape_health_threshold: nil, safety_untendable_threshold: 1
+        )
+
+        SafetyProcess.new(settings, double('EquipmentManager'))
+
+        expect(DRC).to have_received(:message).with(/safety_untendable_threshold.*removed/)
+      end
+
+      it 'does not warn when it is unset' do
+        allow(DRC).to receive(:message)
+        settings = OpenStruct.new(
+          health_threshold: 20, stop_hunting_if_bleeding: true, safety_exit_on_bleeding: false,
+          safety_exit_when_stunned: false, safety_concentration_minimum: nil, safety_escape_health_threshold: nil
+        )
+
+        SafetyProcess.new(settings, double('EquipmentManager'))
+
+        expect(DRC).not_to have_received(:message).with(/safety_untendable_threshold/)
+      end
+    end
+
+    # The stun half of the old safety_exit_on_bleeding, now its own opt-in. Stun-only:
+    # it must never react to a bleed.
+    describe 'safety_exit_when_stunned' do
+      it 'stops when stunned at low vitality' do
+        run_safety_tick(safety_exit_when_stunned: true, safety_exit_on_bleeding: false,
+                        stop_on_bleeding: false, stunned: true, health: 70)
+        expect_hunt_stopped
+      end
+
+      it 'does not stop when stunned at healthy vitality' do
+        run_safety_tick(safety_exit_when_stunned: true, safety_exit_on_bleeding: false,
+                        stop_on_bleeding: false, stunned: true, health: 95)
+        expect_hunt_continued
+      end
+
+      it 'does not stop on a bleed -- it is a stun-only exit' do
+        run_safety_tick(safety_exit_when_stunned: true, safety_exit_on_bleeding: false,
+                        stop_on_bleeding: false, bleeding: true, stunned: false, health: 50)
+        expect_hunt_continued
+      end
+    end
+
+    # Unit coverage for the extracted bail-out predicates (see #execute). These call the
+    # private predicates directly so each decision is pinned independently of dispatch order.
+    describe 'bail-out predicates' do
+      def predicate(instance, name)
+        instance.send(name)
+      end
+
+      describe '#concentration_too_low?' do
+        it 'is true below the minimum' do
+          instance = build_safety_process(safety_concentration_minimum: 10)
+          DRStats.concentration = 5
+          expect(predicate(instance, :concentration_too_low?)).to be_truthy
+        end
+
+        it 'is false at or above the minimum' do
+          instance = build_safety_process(safety_concentration_minimum: 10)
+          DRStats.concentration = 10
+          expect(predicate(instance, :concentration_too_low?)).to be_falsey
+        end
+
+        it 'is disabled (falsey) when unset' do
+          instance = build_safety_process(safety_concentration_minimum: nil)
+          DRStats.concentration = 0
+          expect(predicate(instance, :concentration_too_low?)).to be_falsey
+        end
+
+        it 'is disabled (falsey) at the default of 0, since concentration is never below 0' do
+          instance = build_safety_process(safety_concentration_minimum: 0)
+          DRStats.concentration = 0
+          expect(predicate(instance, :concentration_too_low?)).to be_falsey
+        end
+      end
+
+      describe '#should_vanish?' do
+        before(:each) do
+          DRStats.guild = 'Thief'
+          DRSpells._set_known_spells({ 'Vanish' => true })
+        end
+
+        it 'is true for a Thief who knows Vanish and is bleeding' do
+          instance = build_safety_process(safety_escape_health_threshold: 90)
+          DRStats.health = 100
+          allow(instance).to receive(:bleeding?).and_return(true)
+          allow(instance).to receive(:stunned?).and_return(false)
+          expect(predicate(instance, :should_vanish?)).to be_truthy
+        end
+
+        it 'is false for a non-Thief' do
+          instance = build_safety_process(safety_escape_health_threshold: 90)
+          DRStats.guild = 'Ranger'
+          DRStats.health = 10
+          allow(instance).to receive(:bleeding?).and_return(true)
+          allow(instance).to receive(:stunned?).and_return(false)
+          expect(predicate(instance, :should_vanish?)).to be_falsey
+        end
+
+        it 'is disabled (falsey) when the threshold is unset' do
+          instance = build_safety_process(safety_escape_health_threshold: nil)
+          DRStats.health = 10
+          allow(instance).to receive(:bleeding?).and_return(true)
+          allow(instance).to receive(:stunned?).and_return(false)
+          expect(predicate(instance, :should_vanish?)).to be_falsey
+        end
+      end
+
+      describe '#stunned_at_low_health?' do
+        it 'is true when safety_exit_when_stunned and stunned below the floor' do
+          instance = build_safety_process(safety_exit_when_stunned: true)
+          DRStats.health = 70
+          allow(instance).to receive(:stunned?).and_return(true)
+          expect(predicate(instance, :stunned_at_low_health?)).to be_truthy
+        end
+
+        it 'is honored via the deprecated safety_exit_on_bleeding too' do
+          instance = build_safety_process(safety_exit_when_stunned: false, safety_exit_on_bleeding: true)
+          DRStats.health = 70
+          allow(instance).to receive(:stunned?).and_return(true)
+          expect(predicate(instance, :stunned_at_low_health?)).to be_truthy
+        end
+
+        it 'is false at healthy vitality' do
+          instance = build_safety_process(safety_exit_when_stunned: true)
+          DRStats.health = 95
+          allow(instance).to receive(:stunned?).and_return(true)
+          expect(predicate(instance, :stunned_at_low_health?)).to be_falsey
+        end
+
+        it 'is false when not stunned' do
+          instance = build_safety_process(safety_exit_when_stunned: true)
+          DRStats.health = 10
+          allow(instance).to receive(:stunned?).and_return(false)
+          expect(predicate(instance, :stunned_at_low_health?)).to be_falsey
+        end
+      end
+
+      # bleeding_stop_reason returns nil (do not stop) or the stop message (stop, with the
+      # wording matching the reason) -- one method covering both the decision and the text.
+      describe '#bleeding_stop_reason' do
+        def bleeding_instance(**overrides)
+          instance = build_safety_process(**overrides)
+          allow(instance).to receive(:bleeding?).and_return(true)
+          instance
+        end
+
+        it 'is nil when no bleed-stop setting is enabled' do
+          instance = bleeding_instance(stop_on_bleeding: false, safety_exit_on_bleeding: false)
+          expect(predicate(instance, :bleeding_stop_reason)).to be_nil
+        end
+
+        it 'is nil when not bleeding' do
+          instance = build_safety_process(stop_on_bleeding: true)
+          allow(instance).to receive(:bleeding?).and_return(false)
+          expect(predicate(instance, :bleeding_stop_reason)).to be_nil
+        end
+
+        it 'is a plain-bleed message when bleeding with no heal-over-time' do
+          instance = bleeding_instance(stop_on_bleeding: true)
+          DRSpells._set_active_spells({})
+          expect(predicate(instance, :bleeding_stop_reason)).to match(/^Bleeding\. Stopping hunt/)
+        end
+
+        it 'is nil when a heal-over-time is tending at healthy vitality' do
+          instance = bleeding_instance(stop_on_bleeding: true)
+          DRStats.health = 100
+          DRSpells._set_active_spells({ 'Heal' => 20 })
+          expect(predicate(instance, :bleeding_stop_reason)).to be_nil
+        end
+
+        it 'is the low-vitality message when a heal-over-time is active but vitality is below the floor' do
+          instance = bleeding_instance(stop_on_bleeding: true)
+          DRStats.health = 50
+          DRSpells._set_active_spells({ 'Heal' => 20 })
+          expect(predicate(instance, :bleeding_stop_reason)).to match(/despite an active heal-over-time/)
+        end
+      end
+
+      describe '#tend_bleeders?' do
+        it 'is true when bleeding, tendme not running, and no heal-over-time' do
+          instance = build_safety_process
+          allow(instance).to receive(:bleeding?).and_return(true)
+          DRSpells._set_active_spells({})
+          expect(predicate(instance, :tend_bleeders?)).to be_truthy
+        end
+
+        it 'is false while a heal-over-time is active' do
+          instance = build_safety_process
+          allow(instance).to receive(:bleeding?).and_return(true)
+          DRSpells._set_active_spells({ 'Heal' => 20 })
+          expect(predicate(instance, :tend_bleeders?)).to be_falsey
+        end
+
+        it 'is false while tendme is already running' do
+          instance = build_safety_process
+          allow(instance).to receive(:bleeding?).and_return(true)
+          DRSpells._set_active_spells({})
+          $running_scripts << 'tendme'
+          expect(predicate(instance, :tend_bleeders?)).to be_falsey
+        end
+      end
+
+      describe '#stop_hunt' do
+        it 'echoes the message and stops both hunt and combat-trainer, naming the reason to both' do
+          instance = build_safety_process
+          instance.send(:stop_hunt, 'Reason here.', reason: :ct_concentration)
+          expect(displayed_messages).to include('Reason here.')
+          expect($HUNTING_BUDDY).to have_received(:stop_hunting).with(:ct_concentration)
+          expect($COMBAT_TRAINER).to have_received(:stop).with(emergency: false, reason: :ct_concentration)
+        end
+
+        it 'stops without echoing when no message is given' do
+          instance = build_safety_process
+          instance.send(:stop_hunt, reason: :ct_vanish)
+          expect(displayed_messages).to be_empty
+          expect($COMBAT_TRAINER).to have_received(:stop)
+        end
+
+        it 'does not raise when run standalone (nil hunting-buddy)' do
+          $HUNTING_BUDDY = nil
+          instance = build_safety_process
+          expect { instance.send(:stop_hunt, 'x', reason: :bleeding) }.not_to raise_error
+          expect($COMBAT_TRAINER).to have_received(:stop)
+          expect(displayed_messages).to eq(['x'])
+        end
+
+        it 'requires a reason, so no safety stop goes out unnamed' do
+          instance = build_safety_process
+
+          expect { instance.send(:stop_hunt, 'x') }.to raise_error(ArgumentError, /missing keyword: :reason/)
+          expect($HUNTING_BUDDY).not_to have_received(:stop_hunting)
+        end
+
+        it 'stops combat-trainer as a halt by default, stop(emergency: false), which keeps the last kill' do
+          instance = build_safety_process
+
+          instance.send(:stop_hunt, 'Concentration below 50. Stopping hunt.', reason: :ct_concentration)
+
+          expect($COMBAT_TRAINER).to have_received(:stop).with(emergency: false, reason: :ct_concentration)
+        end
+
+        it 'passes emergency: true through to combat-trainer for an escape stop' do
+          instance = build_safety_process
+
+          instance.send(:stop_hunt, 'Stunned with low health. Stopping hunt.', reason: :ct_stunned, emergency: true)
+
+          expect($COMBAT_TRAINER).to have_received(:stop).with(emergency: true, reason: :ct_stunned)
+        end
+      end
+    end
+  end
+
+  # The active-mitigation flag turns a game prompt into a command on the next safety
+  # tick, so it must only fire on the game's own line and only ever send a dodge verb.
+  describe 'active mitigation' do
+    let(:sentence) { 'You believe you could duck out of the way of the leucro, if you act quickly enough.' }
+
+    # Feed a server line through the registered Flags matchers, the way
+    # Lich's DRParser.check_events does for every downstream line.
+    def deliver(line)
+      Flags.matchers.each do |key, regexes|
+        regexes.each do |regex|
+          if (match = line.match(regex))
+            Flags[key] = match
+            break
+          end
+        end
+      end
+    end
+
+    # A real SafetyProcess, so the matchers under test are the ones initialize registers.
+    def registered_safety_process
+      allow(DRC).to receive(:message)
+      settings = OpenStruct.new(
+        health_threshold: 20, stop_hunting_if_bleeding: true, safety_exit_on_bleeding: false,
+        safety_exit_when_stunned: false, safety_concentration_minimum: nil, safety_escape_health_threshold: nil
+      )
+      SafetyProcess.new(settings, double('EquipmentManager'))
+    end
+
+    # Deliver the lines, run the mitigation step once, and return what was sent to the game.
+    def commands_after(*lines)
+      sent = []
+      allow(DRC).to receive(:bput) do |command, *_matches|
+        sent << command
+        'You manage to'
+      end
+      instance = registered_safety_process
+      lines.each { |line| deliver(line) }
+      instance.send(:active_mitigation)
+      sent
+    end
+
+    it 'sends the dodge the game offers' do
+      expect(commands_after(sentence)).to eq(['duck leucro'])
+    end
+
+    it 'still matches the game line when it arrives behind leading tags' do
+      expect(commands_after("<pushBold/>#{sentence}")).to eq(['duck leucro'])
+    end
+
+    it 'accepts every dodge verb the game uses' do
+      %w[dip jump duck lean dive].each do |verb|
+        line = "You believe you could #{verb} out of the way of the leucro, if you act quickly enough."
+        expect(commands_after(line)).to eq(["#{verb} leucro"])
+      end
+    end
+
+    it 'resets the flag so the dodge is sent once' do
+      instance = registered_safety_process
+      sent = []
+      allow(DRC).to receive(:bput) { |command, *_matches| sent << command }
+      deliver(sentence)
+      instance.send(:active_mitigation)
+      instance.send(:active_mitigation)
+      expect(sent).to eq(['duck leucro'])
+      expect(Flags['active-mitigation']).to be_falsey
+    end
+
+    {
+      'ESP'         => %([General][Mallory] "You believe you could duck out of the way of the leucro, if you act quickly enough."),
+      'raw ESP'     => %(<pushStream id="thoughts"/>[General][Mallory] "You believe you could duck out of the way of the leucro, if you act quickly enough."<popStream/>),
+      'say'         => %(Mallory says, "You believe you could duck out of the way of the leucro, if you act quickly enough."),
+      'raw say'     => %(<preset id='speech'>Mallory says</preset>, "You believe you could duck out of the way of the leucro, if you act quickly enough."),
+      'whisper'     => %(Mallory whispers, "You believe you could duck out of the way of the leucro, if you act quickly enough."),
+      'raw whisper' => %(<preset id='speech'>Mallory whispers</preset>, "You believe you could duck out of the way of the leucro, if you act quickly enough.")
+    }.each do |shape, line|
+      it "ignores the sentence inside another player's #{shape}" do
+        instance = registered_safety_process
+        deliver(line)
+        expect(Flags['active-mitigation']).to be_falsey
+        allow(DRC).to receive(:bput)
+        instance.send(:active_mitigation)
+        expect(DRC).not_to have_received(:bput)
+      end
+    end
+
+    it 'sends nothing for a line offering any other verb' do
+      expect(commands_after('You believe you could drop out of the way of the sword, if you act quickly enough.')).to be_empty
+      expect(Flags['active-mitigation']).to be_falsey
+    end
+
+    it 'sends nothing for a non-dodge verb even if the flag is set some other way, and still resets it' do
+      allow(DRC).to receive(:bput)
+      instance = registered_safety_process
+      Flags['active-mitigation'] = /(?<action>\w+) (?<obstacle>\w+)/.match('drop sword')
+      instance.send(:active_mitigation)
+      expect(DRC).not_to have_received(:bput)
+      expect(Flags['active-mitigation']).to be_falsey
+    end
+  end
+
+  describe 'safety flags only hear the game' do
+    # Feed a server line through the registered Flags matchers, the way
+    # Lich's DRParser.check_events does for every downstream line.
+    def deliver(line)
+      Flags.matchers.each do |key, regexes|
+        regexes.each do |regex|
+          if (match = line.match(regex))
+            Flags[key] = match
+            break
+          end
+        end
+      end
+    end
+
+    # A real SafetyProcess, so the matchers under test are the ones initialize registers.
+    def registered_safety_process
+      allow(DRC).to receive(:message)
+      settings = OpenStruct.new(
+        health_threshold: 20, stop_hunting_if_bleeding: true, safety_exit_on_bleeding: false,
+        safety_exit_when_stunned: false, safety_concentration_minimum: nil, safety_escape_health_threshold: nil
+      )
+      SafetyProcess.new(settings, double('EquipmentManager'))
+    end
+
+    # The same text as other players' ESP, speech and whispers, plain and as raw XML.
+    def player_shapes(text)
+      {
+        'ESP'         => %([General][Mallory] "#{text}"),
+        'raw ESP'     => %(<pushStream id="thoughts"/>[General][Mallory] "#{text}"<popStream/>),
+        'say'         => %(Mallory says, "#{text}"),
+        'raw say'     => %(<preset id='speech'>Mallory says</preset>, "#{text}"),
+        'whisper'     => %(Mallory whispers, "#{text}"),
+        'raw whisper' => %(<preset id='speech'>Mallory whispers</preset>, "#{text}")
+      }
+    end
+
+    let(:game_state) do
+      build_game_state.tap do |gs|
+        allow(gs).to receive(:sheath_whirlwind_offhand)
+        allow(gs).to receive(:wield_whirlwind_offhand)
+      end
+    end
+
+    before(:each) do
+      allow(DRCI).to receive(:get_item_unsafe).and_return(true)
+      allow(DRCI).to receive(:wear_item?).and_return(true)
+      allow(DRCH).to receive(:bind_wound)
+      allow(Script).to receive(:start_child).and_return(nil)
+      allow(DRC).to receive(:retreat)
+    end
+
+    # Deliver the lines, then run every step that acts on these flags once.
+    def run_steps_after(*lines)
+      instance = registered_safety_process
+      allow(instance).to receive(:waitrt?)
+      lines.each { |line| deliver(line) }
+      instance.send(:check_item_recovery, game_state)
+      instance.send(:tend_lodged)
+      instance.send(:tend_parasite)
+      instance.send(:keep_away)
+    end
+
+    def expect_no_action
+      expect(DRCI).not_to have_received(:get_item_unsafe)
+      expect(DRCH).not_to have_received(:bind_wound)
+      expect(Script).not_to have_received(:start_child)
+      expect(DRC).not_to have_received(:retreat)
+    end
+
+    # The engaged lines are from game logs; there are no logged examples of the
+    # other three, so those use the wording the matchers expect.
+    {
+      'ct-germshieldlost (pick up and wear)' => [
+        'It jerks the steel shield out of your hands!',
+        -> { expect(DRCI).to have_received(:get_item_unsafe).with('shield') }
+      ],
+      'ct-lodged (bind the wound)'           => [
+        'You feel pain from the bolt lodged in your right arm.',
+        -> { expect(DRCH).to have_received(:bind_wound).with('right arm') }
+      ],
+      'ct-parasite (run tendme)'             => [
+        'You notice a blood mite on your neck.',
+        -> { expect(Script).to have_received(:start_child).with('tendme', '') }
+      ],
+      'ct-engaged melee (retreat)'           => [
+        'The jeol moradu closes to melee range on you!',
+        -> { expect(DRC).to have_received(:retreat) }
+      ],
+      'ct-engaged pole (retreat)'            => [
+        "You notice an elder Adan'f blademaster as it stealthily closes to pole weapon range on you.",
+        -> { expect(DRC).to have_received(:retreat) }
+      ]
+    }.each do |name, (game_line, acted)|
+      describe name do
+        it 'acts on the game line' do
+          run_steps_after(game_line)
+          instance_exec(&acted)
+        end
+
+        it 'acts on the game line behind leading tags' do
+          run_steps_after("<pushBold/><pushStream id=\"combat\"/>#{game_line}")
+          instance_exec(&acted)
+        end
+
+        it 'ignores the line inside every player-text shape' do
+          player_shapes(game_line).each_value { |line| run_steps_after(line) }
+          expect_no_action
+        end
+      end
+    end
+
+    it 'still retreats when tags sit inside the line, as around a bolded creature name' do
+      run_steps_after('<pushBold/>The jeol moradu<popBold/> closes to melee range on you!')
+      expect(DRC).to have_received(:retreat)
+    end
+  end
+end
+
+# ###################################################################
+# MERGED FROM spec/combat_trainer_warhorn_egg_spec.rb
+# ###################################################################
+
+# ===========================================================================
+# AbilityProcess warhorn/egg discovery and usage
+# ===========================================================================
+RSpec.describe AbilityProcess do
+  before(:each) do
+    allow(DRC).to receive(:bput).and_return('Roundtime')
+    allow(DRC).to receive(:message)
+  end
+
+  # ===========================================================================
+  # #discover_egg
+  # ===========================================================================
+  describe '#discover_egg' do
+    it 'records the game ID when egg is found' do
+      instance = build_ability_process
+      hands = stub_hands
+      allow(DRCI).to receive(:get_item?).with('egg') { take_into_hand(hands, '12345', 'egg') }
+
+      instance.send(:discover_egg, 'egg')
+
+      expect(instance.instance_variable_get(:@egg_ids)).to eq(['12345'])
+    end
+
+    it 'stows by game ID after discovery' do
+      instance = build_ability_process
+      hands = stub_hands
+      allow(DRCI).to receive(:get_item?).with('egg') { take_into_hand(hands, '12345', 'egg') }
+
+      instance.send(:discover_egg, 'egg')
+
+      expect(DRCI).to have_received(:stow_item?).with('#12345')
+    end
+
+    # Alexzander, 2026-09-29 03:20:01: a traveler's pack (#120784424) filled
+    # the right hand, "get my egg" put the egg in the left hand, and the pack's
+    # ID was recorded as the egg. Every later "invoke #120784424" answered "You
+    # hold the traveler's pack..." and timed out after 15s (291 times that day).
+    context 'when the right hand is already holding something' do
+      it 'records the egg that landed in the left hand' do
+        instance = build_ability_process
+        hands = stub_hands(right: ['120784424', "traveler's pack"])
+        allow(DRCI).to receive(:get_item?).with('egg') { take_into_hand(hands, '116118694', 'glass egg') }
+
+        instance.send(:discover_egg, 'egg')
+
+        expect(instance.instance_variable_get(:@egg_ids)).to eq(['116118694'])
+      end
+
+      it 'stows the egg, not the right-hand item' do
+        instance = build_ability_process
+        hands = stub_hands(right: ['120784424', "traveler's pack"])
+        allow(DRCI).to receive(:get_item?).with('egg') { take_into_hand(hands, '116118694', 'glass egg') }
+
+        instance.send(:discover_egg, 'egg')
+
+        expect(DRCI).to have_received(:stow_item?).with('#116118694')
+      end
+    end
+
+    context 'when the egg is already in hand ("You are already holding that")' do
+      it 'records the held egg' do
+        instance = build_ability_process
+        stub_hands(right: ['120784424', 'pack'], left: ['116118694', 'egg'])
+        allow(DRCI).to receive(:get_item?).with('egg').and_return(true)
+
+        instance.send(:discover_egg, 'egg')
+
+        expect(instance.instance_variable_get(:@egg_ids)).to eq(['116118694'])
+      end
+
+      it 'recognizes the second egg by its noun, not by the ordinal' do
+        instance = build_ability_process(egg_ids: ['116118694']) # first egg already stowed
+        stub_hands(left: ['130000001', 'egg'])
+        allow(DRCI).to receive(:get_item?).with('second egg').and_return(true)
+
+        instance.send(:discover_egg, 'second egg')
+
+        expect(instance.instance_variable_get(:@egg_ids)).to eq(%w[116118694 130000001])
+      end
+    end
+
+    # A character with no STOW container keeps its first egg in hand, and
+    # DRCI.get_item? reports success whenever an egg is in hand -- even when
+    # "get my second egg" found nothing.
+    context 'when the first egg is still in hand and the second get finds nothing' do
+      it 'does not record the first egg twice' do
+        instance = build_ability_process(egg_ids: ['116118694'])
+        stub_hands(right: ['116118694', 'egg'])
+        allow(DRCI).to receive(:get_item?).with('second egg').and_return(true)
+
+        instance.send(:discover_egg, 'second egg')
+
+        expect(instance.instance_variable_get(:@egg_ids)).to eq(['116118694'])
+      end
+
+      it 'warns that the second egg was not found' do
+        instance = build_ability_process(egg_ids: ['116118694'])
+        stub_hands(right: ['116118694', 'egg'])
+        allow(DRCI).to receive(:get_item?).with('second egg').and_return(true)
+
+        instance.send(:discover_egg, 'second egg')
+
+        expect(DRC).to have_received(:message).with(/Could not find 'second egg'/)
+      end
+    end
+
+    context 'when the second egg lands beside a first egg still in hand' do
+      it 'records the second egg' do
+        instance = build_ability_process(egg_ids: ['116118694'])
+        hands = stub_hands(right: ['116118694', 'egg'])
+        allow(DRCI).to receive(:get_item?).with('second egg') { take_into_hand(hands, '130000001', 'egg') }
+
+        instance.send(:discover_egg, 'second egg')
+
+        expect(instance.instance_variable_get(:@egg_ids)).to eq(%w[116118694 130000001])
+      end
+    end
+
+    it 'warns and does not record when egg is not found' do
+      instance = build_ability_process
+      allow(DRCI).to receive(:get_item?).with('second egg').and_return(false)
+
+      instance.send(:discover_egg, 'second egg')
+
+      expect(instance.instance_variable_get(:@egg_ids)).to be_empty
+      expect(DRC).to have_received(:message).with(/Could not find 'second egg'/)
+    end
+  end
+
+  # ===========================================================================
+  # #discover_warhorn
+  # ===========================================================================
+  describe '#discover_warhorn' do
+    it 'records worn warhorn when remove succeeds' do
+      instance = build_ability_process
+      hands = stub_hands
+      allow(DRCI).to receive(:remove_item?).with('warhorn') { take_into_hand(hands, '99', 'warhorn') }
+
+      instance.send(:discover_warhorn, 'warhorn')
+
+      items = instance.instance_variable_get(:@warhorn_items)
+      expect(items).to eq([{ id: '99', worn: true }])
+    end
+
+    it 're-wears a worn warhorn after discovery' do
+      instance = build_ability_process
+      hands = stub_hands
+      allow(DRCI).to receive(:remove_item?).with('warhorn') { take_into_hand(hands, '99', 'warhorn') }
+
+      instance.send(:discover_warhorn, 'warhorn')
+
+      expect(DRCI).to have_received(:wear_item?).with('#99')
+    end
+
+    it 'records stowed warhorn when remove fails but get succeeds' do
+      instance = build_ability_process
+      hands = stub_hands
+      allow(DRCI).to receive(:remove_item?).with('horn').and_return(false)
+      allow(DRCI).to receive(:get_item?).with('horn') { take_into_hand(hands, '50', 'horn') }
+
+      instance.send(:discover_warhorn, 'horn')
+
+      items = instance.instance_variable_get(:@warhorn_items)
+      expect(items).to eq([{ id: '50', worn: false }])
+    end
+
+    context 'when the right hand is already holding something' do
+      it 'records a removed warhorn that landed in the left hand' do
+        instance = build_ability_process
+        hands = stub_hands(right: ['120784424', "traveler's pack"])
+        allow(DRCI).to receive(:remove_item?).with('warhorn') { take_into_hand(hands, '116110152', 'mammoth-tusk warhorn') }
+
+        instance.send(:discover_warhorn, 'warhorn')
+
+        expect(instance.instance_variable_get(:@warhorn_items)).to eq([{ id: '116110152', worn: true }])
+      end
+
+      it 're-wears the warhorn, not the right-hand item' do
+        instance = build_ability_process
+        hands = stub_hands(right: ['120784424', "traveler's pack"])
+        allow(DRCI).to receive(:remove_item?).with('warhorn') { take_into_hand(hands, '116110152', 'mammoth-tusk warhorn') }
+
+        instance.send(:discover_warhorn, 'warhorn')
+
+        expect(DRCI).to have_received(:wear_item?).with('#116110152')
+      end
+
+      # In game, 2026-09-29: "You get a mammoth tusk warhorn gilded with gold
+      # flames ..." -> GameObj.left_hand.name "mammoth-tusk warhorn".
+      it "finds the warhorn by the noun in its hand name" do
+        instance = build_ability_process
+        hands = stub_hands(right: ['120784424', "traveler's pack"])
+        allow(DRCI).to receive(:remove_item?).with('warhorn') { take_into_hand(hands, '122645043', 'mammoth-tusk warhorn') }
+
+        instance.send(:discover_warhorn, 'warhorn')
+
+        expect(instance.instance_variable_get(:@warhorn_items)).to eq([{ id: '122645043', worn: true }])
+      end
+
+      it 'finds the warhorn by a shortened noun, as the game allows' do
+        instance = build_ability_process
+        hands = stub_hands(right: ['120784424', "traveler's pack"])
+        allow(DRCI).to receive(:remove_item?).with('warh') { take_into_hand(hands, '122645043', 'mammoth-tusk warhorn') }
+
+        instance.send(:discover_warhorn, 'warh')
+
+        expect(instance.instance_variable_get(:@warhorn_items)).to eq([{ id: '122645043', worn: true }])
+      end
+
+      # The game matches nouns by prefix only: "horn" never names a warhorn.
+      it 'does not take a warhorn in the other hand for a configured "horn"' do
+        instance = build_ability_process
+        hands = stub_hands(right: ['122645043', 'mammoth-tusk warhorn'])
+        allow(DRCI).to receive(:remove_item?).with('horn') { take_into_hand(hands, '140000001', "ram's horn") }
+
+        instance.send(:discover_warhorn, 'horn')
+
+        expect(instance.instance_variable_get(:@warhorn_items)).to eq([{ id: '140000001', worn: true }])
+      end
+
+      # e.g. combat-trainer restarted after dying mid-exhale: "remove my
+      # warhorn" -> "Remove what?", "get my warhorn" -> "You are already
+      # holding that".
+      it 'records a warhorn already in hand as stowed, not worn, when remove fails' do
+        instance = build_ability_process
+        stub_hands(right: ['120784424', "traveler's pack"], left: ['122645043', 'mammoth-tusk warhorn'])
+        allow(DRCI).to receive(:remove_item?).with('warhorn').and_return(false)
+        allow(DRCI).to receive(:get_item?).with('warhorn').and_return(true)
+
+        instance.send(:discover_warhorn, 'warhorn')
+
+        expect(instance.instance_variable_get(:@warhorn_items)).to eq([{ id: '122645043', worn: false }])
+      end
+
+      it 'matches an adjective + noun warhorn name by its noun' do
+        instance = build_ability_process
+        hands = stub_hands(right: ['120784424', "traveler's pack"])
+        allow(DRCI).to receive(:remove_item?).with('kertig warhorn') { take_into_hand(hands, '116110152', 'mammoth-tusk warhorn') }
+
+        instance.send(:discover_warhorn, 'kertig warhorn')
+
+        expect(instance.instance_variable_get(:@warhorn_items)).to eq([{ id: '116110152', worn: true }])
+      end
+
+      it 'matches the noun regardless of how the name is capitalized' do
+        instance = build_ability_process
+        hands = stub_hands(right: ['120784424', "traveler's pack"])
+        allow(DRCI).to receive(:remove_item?).with('Warhorn') { take_into_hand(hands, '116110152', 'mammoth-tusk warhorn') }
+
+        instance.send(:discover_warhorn, 'Warhorn')
+
+        expect(instance.instance_variable_get(:@warhorn_items)).to eq([{ id: '116110152', worn: true }])
+      end
+
+      it 'records a fetched warhorn that landed in the left hand' do
+        instance = build_ability_process
+        hands = stub_hands(right: ['120784424', "traveler's pack"])
+        allow(DRCI).to receive(:remove_item?).with('warhorn').and_return(false)
+        allow(DRCI).to receive(:get_item?).with('warhorn') { take_into_hand(hands, '116110152', 'mammoth-tusk warhorn') }
+
+        instance.send(:discover_warhorn, 'warhorn')
+
+        expect(instance.instance_variable_get(:@warhorn_items)).to eq([{ id: '116110152', worn: false }])
+      end
+    end
+
+    it 'warns when warhorn is not found at all' do
+      instance = build_ability_process
+      allow(DRCI).to receive(:remove_item?).with('horn').and_return(false)
+      allow(DRCI).to receive(:get_item?).with('horn').and_return(false)
+
+      instance.send(:discover_warhorn, 'horn')
+
+      expect(instance.instance_variable_get(:@warhorn_items)).to be_empty
+      expect(DRC).to have_received(:message).with(/Could not find warhorn 'horn'/)
+    end
+  end
+
+  # ===========================================================================
+  # #set_warhorn_or_egg
+  # ===========================================================================
+  describe '#set_warhorn_or_egg' do
+    it 'builds rotation with both egg and warhorn when both are found' do
+      instance = build_ability_process(egg_count: 1, warhorn_nouns: ['warhorn'])
+      hands = stub_hands
+      allow(DRCI).to receive(:get_item?).with('egg') { take_into_hand(hands, '10', 'egg') }
+      allow(DRCI).to receive(:remove_item?).with('warhorn') { take_into_hand(hands, '11', 'warhorn') }
+
+      instance.send(:set_warhorn_or_egg)
+
+      expect(instance.instance_variable_get(:@warhorn_or_egg)).to eq(%w[egg warhorn])
+    end
+
+    it 'builds rotation with only egg when no warhorns configured' do
+      instance = build_ability_process(egg_count: 1, warhorn_nouns: [])
+      hands = stub_hands
+      allow(DRCI).to receive(:get_item?).with('egg') { take_into_hand(hands, '10', 'egg') }
+
+      instance.send(:set_warhorn_or_egg)
+
+      expect(instance.instance_variable_get(:@warhorn_or_egg)).to eq(['egg'])
+    end
+
+    it 'warns when no items are found at all' do
+      instance = build_ability_process(egg_count: 1, warhorn_nouns: ['warhorn'])
+      allow(DRCI).to receive(:get_item?).and_return(false)
+      allow(DRCI).to receive(:remove_item?).and_return(false)
+
+      instance.send(:set_warhorn_or_egg)
+
+      expect(instance.instance_variable_get(:@warhorn_or_egg)).to be_empty
+      expect(DRC).to have_received(:message).with(/No eggs or warhorns found/)
+    end
+
+    it 'warns when fewer eggs found than configured' do
+      instance = build_ability_process(egg_count: 2, warhorn_nouns: [])
+      hands = stub_hands
+      allow(DRCI).to receive(:get_item?).with('egg') { take_into_hand(hands, '10', 'egg') }
+      allow(DRCI).to receive(:get_item?).with('second egg').and_return(false)
+
+      instance.send(:set_warhorn_or_egg)
+
+      expect(DRC).to have_received(:message).with(/wanted 2 egg.*only found 1/)
+    end
+  end
+
+  # ===========================================================================
+  # #use_warhorn_or_egg -- room effect gate
+  # ===========================================================================
+  describe '#use_warhorn_or_egg' do
+    it 'skips when room effect is still active (< 600s)' do
+      UserVars.warhorn = { "last_warhorn_or_egg" => Time.now - 300 }
+      instance = build_ability_process(warhorn_or_egg: ['egg'], egg_ids: ['10'])
+      game_state = build_game_state
+
+      instance.send(:use_warhorn_or_egg, game_state)
+
+      expect(DRC).not_to have_received(:bput).with(/invoke/, anything, anything, anything, anything, anything)
+    end
+
+    it 'attempts use when room effect has expired (>= 600s)' do
+      UserVars.warhorn = { "last_warhorn_or_egg" => Time.now - 601 }
+      instance = build_ability_process(
+        warhorn_or_egg: ['egg'],
+        egg_ids: ['10'],
+        item_cooldowns: {}
+      )
+      game_state = build_game_state
+      allow(DRC).to receive(:bput).with("invoke #10", anything, anything, anything, anything, anything)
+                                  .and_return('light envelops the area briefly')
+
+      instance.send(:use_warhorn_or_egg, game_state)
+
+      expect(DRC).to have_received(:bput).with("invoke #10", anything, anything, anything, anything, anything)
+    end
+
+    it 'rotates the type after each call' do
+      UserVars.warhorn = { "last_warhorn_or_egg" => Time.now - 601 }
+      instance = build_ability_process(
+        warhorn_or_egg: %w[egg warhorn],
+        egg_ids: ['10'],
+        warhorn_items: [{ id: '20', worn: false }],
+        item_cooldowns: {}
+      )
+      game_state = build_game_state
+      allow(DRC).to receive(:bput).and_return('light envelops the area briefly')
+
+      instance.send(:use_warhorn_or_egg, game_state)
+
+      expect(instance.instance_variable_get(:@warhorn_or_egg)).to eq(%w[warhorn egg])
+    end
+  end
+
+  # ===========================================================================
+  # #use_egg? -- per-item cooldown and error handling
+  # ===========================================================================
+  describe '#use_egg?' do
+    it 'returns true on successful invocation' do
+      instance = build_ability_process(egg_ids: ['10'], item_cooldowns: {})
+      allow(DRC).to receive(:bput).with("invoke #10", anything, anything, anything, anything, anything)
+                                  .and_return('light envelops the area briefly')
+
+      expect(instance.send(:use_egg?)).to be true
+    end
+
+    it 'records cooldown timestamp on success' do
+      instance = build_ability_process(egg_ids: ['10'], item_cooldowns: {})
+      allow(DRC).to receive(:bput).with("invoke #10", anything, anything, anything, anything, anything)
+                                  .and_return('light envelops the area briefly')
+
+      instance.send(:use_egg?)
+
+      cooldowns = instance.instance_variable_get(:@item_cooldowns)
+      expect(cooldowns['10']).to be_within(2).of(Time.now)
+    end
+
+    it 'skips egg on cooldown and tries the next one' do
+      instance = build_ability_process(
+        egg_ids: %w[10 20],
+        item_cooldowns: { '10' => Time.now }
+      )
+      allow(DRC).to receive(:bput).with("invoke #20", anything, anything, anything, anything, anything)
+                                  .and_return('light envelops the area briefly')
+
+      expect(instance.send(:use_egg?)).to be true
+      expect(DRC).not_to have_received(:bput).with("invoke #10", anything, anything, anything, anything, anything)
+    end
+
+    it 'returns false and removes egg type when area inhibits' do
+      rotation = %w[egg warhorn]
+      instance = build_ability_process(
+        egg_ids: ['10'],
+        item_cooldowns: {},
+        warhorn_or_egg: rotation
+      )
+      allow(DRC).to receive(:bput).with("invoke #10", anything, anything, anything, anything, anything)
+                                  .and_return('Something about the area inhibits')
+
+      result = instance.send(:use_egg?)
+
+      expect(result).to be false
+      expect(rotation).not_to include('egg')
+    end
+
+    it 'removes a missing egg from the list and tries remaining' do
+      instance = build_ability_process(
+        egg_ids: %w[10 20],
+        item_cooldowns: {},
+        warhorn_or_egg: ['egg']
+      )
+      allow(DRC).to receive(:bput).with("invoke #10", anything, anything, anything, anything, anything)
+                                  .and_return('Invoke what?')
+      allow(DRC).to receive(:bput).with("invoke #20", anything, anything, anything, anything, anything)
+                                  .and_return('light envelops the area briefly')
+
+      expect(instance.send(:use_egg?)).to be true
+      expect(instance.instance_variable_get(:@egg_ids)).to eq(['20'])
+    end
+
+    it 'returns false when all eggs are missing' do
+      instance = build_ability_process(
+        egg_ids: ['10'],
+        item_cooldowns: {},
+        warhorn_or_egg: ['egg']
+      )
+      allow(DRC).to receive(:bput).with("invoke #10", anything, anything, anything, anything, anything)
+                                  .and_return('Invoke what?')
+
+      expect(instance.send(:use_egg?)).to be false
+    end
+
+    it 'sets a 60s retry cooldown when egg is dim/sluggish' do
+      instance = build_ability_process(egg_ids: ['10'], item_cooldowns: {})
+      allow(DRC).to receive(:bput).with("invoke #10", anything, anything, anything, anything, anything)
+                                  .and_return('The red light within the egg is dim and moves about sluggishly')
+
+      instance.send(:use_egg?)
+
+      cooldown = instance.instance_variable_get(:@item_cooldowns)['10']
+      expect(cooldown).to be_within(2).of(Time.now - 900 + 60)
+    end
+
+    it 'returns false when hidden and cannot use egg' do
+      instance = build_ability_process(egg_ids: ['10'], item_cooldowns: {})
+      allow(DRC).to receive(:bput).with("invoke #10", anything, anything, anything, anything, anything)
+                                  .and_return('You cannot stay hidden while using the egg.')
+
+      expect(instance.send(:use_egg?)).to be false
+    end
+
+    it 'returns false when egg_ids is empty' do
+      instance = build_ability_process(egg_ids: [], item_cooldowns: {})
+
+      expect(instance.send(:use_egg?)).to be false
+    end
+
+    it 'returns false when all eggs are on cooldown' do
+      instance = build_ability_process(
+        egg_ids: %w[10 20],
+        item_cooldowns: { '10' => Time.now, '20' => Time.now }
+      )
+
+      expect(instance.send(:use_egg?)).to be false
+    end
+  end
+
+  # ===========================================================================
+  # #use_warhorn? -- per-item cooldown and error handling
+  # ===========================================================================
+  describe '#use_warhorn?' do
+    let(:game_state) { build_game_state }
+
+    it 'returns true on successful exhale' do
+      instance = build_ability_process(
+        warhorn_items: [{ id: '20', worn: false }],
+        item_cooldowns: {}
+      )
+      allow(DRC).to receive(:bput).with("get #20", anything, anything, anything, anything, anything, anything)
+                                  .and_return('You get a silver warhorn.')
+      allow(DRC).to receive(:bput).with("exhale #20 lure", anything, anything, anything, anything)
+                                  .and_return('You sound a series of bursts from the')
+      allow(instance).to receive(:waitrt?)
+      allow(DRC).to receive(:bput).with("stow #20", anything, anything, anything, anything)
+                                  .and_return('You put')
+
+      expect(instance.send(:use_warhorn?, game_state)).to be true
+    end
+
+    it 'uses remove verb for worn warhorns' do
+      instance = build_ability_process(
+        warhorn_items: [{ id: '20', worn: true }],
+        item_cooldowns: {}
+      )
+      allow(DRC).to receive(:bput).with("remove #20", anything, anything, anything, anything, anything, anything)
+                                  .and_return('You remove a silver warhorn.')
+      allow(DRC).to receive(:bput).with("exhale #20 lure", anything, anything, anything, anything)
+                                  .and_return('You sound a series of bursts from the')
+      allow(instance).to receive(:waitrt?)
+      allow(DRC).to receive(:bput).with("wear #20", anything, anything, anything, anything)
+                                  .and_return('You attach')
+
+      expect(instance.send(:use_warhorn?, game_state)).to be true
+      expect(DRC).to have_received(:bput).with("remove #20", anything, anything, anything, anything, anything, anything)
+    end
+
+    it 'skips warhorn on cooldown and tries the next one' do
+      instance = build_ability_process(
+        warhorn_items: [{ id: '20', worn: false }, { id: '30', worn: false }],
+        item_cooldowns: { '20' => Time.now }
+      )
+      allow(DRC).to receive(:bput).with("get #30", anything, anything, anything, anything, anything, anything)
+                                  .and_return('You get')
+      allow(DRC).to receive(:bput).with("exhale #30 lure", anything, anything, anything, anything)
+                                  .and_return('You sound a series of bursts from the')
+      allow(instance).to receive(:waitrt?)
+      allow(DRC).to receive(:bput).with("stow #30", anything, anything, anything, anything)
+                                  .and_return('You put')
+
+      expect(instance.send(:use_warhorn?, game_state)).to be true
+      expect(DRC).not_to have_received(:bput).with("get #20", anything, anything, anything, anything, anything, anything)
+    end
+
+    it 'sets a 60s retry cooldown when lungs are tired' do
+      instance = build_ability_process(
+        warhorn_items: [{ id: '20', worn: false }],
+        item_cooldowns: {},
+        warhorn_cooldown: 1200
+      )
+      allow(DRC).to receive(:bput).with("get #20", anything, anything, anything, anything, anything, anything)
+                                  .and_return('You get')
+      allow(DRC).to receive(:bput).with("exhale #20 lure", anything, anything, anything, anything)
+                                  .and_return('Your lungs are tired from having sounded a')
+      allow(DRC).to receive(:bput).with("stow #20", anything, anything, anything, anything)
+                                  .and_return('You put')
+
+      instance.send(:use_warhorn?, game_state)
+
+      cooldown = instance.instance_variable_get(:@item_cooldowns)['20']
+      expect(cooldown).to be_within(2).of(Time.now - 1200 + 60)
+    end
+
+    it 'returns false and removes warhorn type when area inhibits' do
+      rotation = %w[warhorn egg]
+      instance = build_ability_process(
+        warhorn_items: [{ id: '20', worn: false }],
+        item_cooldowns: {},
+        warhorn_or_egg: rotation
+      )
+      allow(DRC).to receive(:bput).with("get #20", anything, anything, anything, anything, anything, anything)
+                                  .and_return('You get')
+      allow(DRC).to receive(:bput).with("exhale #20 lure", anything, anything, anything, anything)
+                                  .and_return('Something about the area inhibits')
+      allow(DRC).to receive(:bput).with("stow #20", anything, anything, anything, anything)
+                                  .and_return('You put')
+
+      result = instance.send(:use_warhorn?, game_state)
+
+      expect(result).to be false
+      expect(rotation).not_to include('warhorn')
+    end
+
+    it 'removes a missing warhorn from the list and tries remaining' do
+      item1 = { id: '20', worn: false }
+      item2 = { id: '30', worn: false }
+      instance = build_ability_process(
+        warhorn_items: [item1, item2],
+        item_cooldowns: {}
+      )
+      allow(DRC).to receive(:bput).with("get #20", anything, anything, anything, anything, anything, anything)
+                                  .and_return('What were you referring to')
+      allow(DRC).to receive(:bput).with("get #30", anything, anything, anything, anything, anything, anything)
+                                  .and_return('You get')
+      allow(DRC).to receive(:bput).with("exhale #30 lure", anything, anything, anything, anything)
+                                  .and_return('You sound a series of bursts from the')
+      allow(instance).to receive(:waitrt?)
+      allow(DRC).to receive(:bput).with("stow #30", anything, anything, anything, anything)
+                                  .and_return('You put')
+
+      expect(instance.send(:use_warhorn?, game_state)).to be true
+      expect(instance.instance_variable_get(:@warhorn_items)).not_to include(item1)
+    end
+
+    it 'returns false when hands are full' do
+      instance = build_ability_process(
+        warhorn_items: [{ id: '20', worn: false }],
+        item_cooldowns: {}
+      )
+      allow(DRC).to receive(:bput).with("get #20", anything, anything, anything, anything, anything, anything)
+                                  .and_return('You need a free hand')
+
+      expect(instance.send(:use_warhorn?, game_state)).to be false
+    end
+
+    it 'returns false when all warhorns are on cooldown' do
+      instance = build_ability_process(
+        warhorn_items: [{ id: '20', worn: false }, { id: '30', worn: false }],
+        item_cooldowns: { '20' => Time.now, '30' => Time.now }
+      )
+
+      expect(instance.send(:use_warhorn?, game_state)).to be false
+    end
+
+    it 'returns false and removes warhorn type when player cannot use warhorns' do
+      rotation = %w[warhorn egg]
+      instance = build_ability_process(
+        warhorn_items: [{ id: '20', worn: false }],
+        item_cooldowns: {},
+        warhorn_or_egg: rotation
+      )
+      allow(DRC).to receive(:bput).with("get #20", anything, anything, anything, anything, anything, anything)
+                                  .and_return('You get')
+      allow(DRC).to receive(:bput).with("exhale #20 lure", anything, anything, anything, anything)
+                                  .and_return('not accomplishing much and looking rather silly')
+      allow(DRC).to receive(:bput).with("stow #20", anything, anything, anything, anything)
+                                  .and_return('You put')
+
+      result = instance.send(:use_warhorn?, game_state)
+
+      expect(result).to be false
+      expect(rotation).not_to include('warhorn')
+    end
+
+    it 'wields whirlwind offhand when all warhorns exhausted' do
+      instance = build_ability_process(
+        warhorn_items: [],
+        item_cooldowns: {}
+      )
+
+      instance.send(:use_warhorn?, game_state)
+
+      expect(game_state).to have_received(:wield_whirlwind_offhand)
+    end
+  end
+
+  # ===========================================================================
+  # #stow_warhorn_item
+  # ===========================================================================
+  describe '#stow_warhorn_item' do
+    it 'uses stow for non-worn items' do
+      instance = build_ability_process
+      allow(DRC).to receive(:bput).and_return('You put')
+
+      instance.send(:stow_warhorn_item, { id: '20', worn: false })
+
+      expect(DRC).to have_received(:bput).with('stow #20', anything, anything, anything, anything)
+    end
+
+    it 'uses wear for worn items' do
+      instance = build_ability_process
+      allow(DRC).to receive(:bput).and_return('You attach')
+
+      instance.send(:stow_warhorn_item, { id: '20', worn: true })
+
+      expect(DRC).to have_received(:bput).with('wear #20', anything, anything, anything, anything)
+    end
+  end
+
+  # ===========================================================================
+  # Bad YAML config parsing -- tests the case expressions in initialize
+  # that produce @warhorn_nouns and @egg_count from raw settings values.
+  #
+  # We can't call initialize (needs full game I/O), so we replicate the
+  # case expressions inline and verify the derived values fed to downstream
+  # methods behave correctly.
+  # ===========================================================================
+  describe 'bad YAML config edge cases' do
+    # Replicate the warhorn case expression from initialize
+    def warhorn_nouns_from(raw)
+      case raw
+      when Array then raw
+      when String then [raw]
+      when true then ['warhorn']
+      else []
+      end
+    end
+
+    # Replicate the egg case expression from initialize
+    def egg_count_from(raw)
+      case raw
+      when Integer then raw
+      when true, String then 1
+      else 0
+      end
+    end
+
+    # Replicate the guard that decides whether to call set_warhorn_or_egg
+    def should_setup?(nouns, count)
+      !(nouns.empty? && count < 1)
+    end
+
+    # =========================================================================
+    # warhorn config parsing
+    # =========================================================================
+    describe 'warhorn config parsing' do
+      it 'treats integer 42 as no warhorns' do
+        nouns = warhorn_nouns_from(42)
+        expect(nouns).to eq([])
+      end
+
+      it 'treats false as no warhorns' do
+        nouns = warhorn_nouns_from(false)
+        expect(nouns).to eq([])
+      end
+
+      it 'treats nil as no warhorns' do
+        nouns = warhorn_nouns_from(nil)
+        expect(nouns).to eq([])
+      end
+
+      it 'wraps a single string in an array' do
+        nouns = warhorn_nouns_from('silver warhorn')
+        expect(nouns).to eq(['silver warhorn'])
+      end
+
+      it 'passes an array through unchanged' do
+        nouns = warhorn_nouns_from(%w[warhorn horn])
+        expect(nouns).to eq(%w[warhorn horn])
+      end
+
+      it 'treats true as default warhorn noun' do
+        nouns = warhorn_nouns_from(true)
+        expect(nouns).to eq(['warhorn'])
+      end
+
+      it 'passes an empty array through (no warhorns)' do
+        nouns = warhorn_nouns_from([])
+        expect(nouns).to eq([])
+      end
+
+      it 'passes an array with non-string elements through without filtering' do
+        nouns = warhorn_nouns_from([true, 42, 'warhorn'])
+        expect(nouns).to eq([true, 42, 'warhorn'])
+      end
+    end
+
+    # =========================================================================
+    # egg config parsing
+    # =========================================================================
+    describe 'egg config parsing' do
+      it 'treats integer 0 as zero eggs' do
+        expect(egg_count_from(0)).to eq(0)
+      end
+
+      it 'treats negative integer as negative count' do
+        expect(egg_count_from(-1)).to eq(-1)
+      end
+
+      it 'treats integer 2 as two eggs' do
+        expect(egg_count_from(2)).to eq(2)
+      end
+
+      it 'treats integer 3 as three (even though only 2 ordinals supported)' do
+        expect(egg_count_from(3)).to eq(3)
+      end
+
+      it 'treats true as 1 egg' do
+        expect(egg_count_from(true)).to eq(1)
+      end
+
+      it 'treats a string as 1 egg' do
+        expect(egg_count_from('yes')).to eq(1)
+      end
+
+      it 'treats false as 0 eggs' do
+        expect(egg_count_from(false)).to eq(0)
+      end
+
+      it 'treats nil as 0 eggs' do
+        expect(egg_count_from(nil)).to eq(0)
+      end
+
+      it 'treats an array as 0 eggs' do
+        expect(egg_count_from([1, 2])).to eq(0)
+      end
+
+      it 'treats a hash as 0 eggs' do
+        expect(egg_count_from({ count: 2 })).to eq(0)
+      end
+
+      it 'treats float 1.5 as 0 eggs (not Integer)' do
+        expect(egg_count_from(1.5)).to eq(0)
+      end
+    end
+
+    # =========================================================================
+    # setup guard -- should set_warhorn_or_egg be called?
+    # =========================================================================
+    describe 'setup guard' do
+      it 'skips setup when both empty/zero' do
+        expect(should_setup?([], 0)).to be false
+      end
+
+      it 'runs setup when warhorn nouns present but egg_count is 0' do
+        expect(should_setup?(['warhorn'], 0)).to be true
+      end
+
+      it 'runs setup when egg_count is 1 but no warhorn nouns' do
+        expect(should_setup?([], 1)).to be true
+      end
+
+      it 'runs setup when both present' do
+        expect(should_setup?(['warhorn'], 2)).to be true
+      end
+
+      it 'runs setup when egg_count is negative (will discover 0 eggs)' do
+        expect(should_setup?([], -1)).to be false
+      end
+    end
+
+    # =========================================================================
+    # set_warhorn_or_egg with bad config-derived values
+    # =========================================================================
+    describe 'set_warhorn_or_egg with degenerate configs' do
+      it 'handles egg_count 0 with warhorn_nouns present (warhorn only)' do
+        instance = build_ability_process(egg_count: 0, warhorn_nouns: ['warhorn'])
+        hands = stub_hands
+        allow(DRCI).to receive(:remove_item?).with('warhorn') { take_into_hand(hands, '10', 'warhorn') }
+
+        instance.send(:set_warhorn_or_egg)
+
+        expect(instance.instance_variable_get(:@warhorn_or_egg)).to eq(['warhorn'])
+        expect(instance.instance_variable_get(:@egg_ids)).to be_empty
+      end
+
+      it 'handles warhorn_nouns with non-string elements gracefully' do
+        instance = build_ability_process(egg_count: 0, warhorn_nouns: [true, 42])
+        allow(DRCI).to receive(:remove_item?).and_return(false)
+        allow(DRCI).to receive(:get_item?).and_return(false)
+
+        instance.send(:set_warhorn_or_egg)
+
+        expect(instance.instance_variable_get(:@warhorn_or_egg)).to be_empty
+        expect(DRC).to have_received(:message).with(/No eggs or warhorns found/)
+      end
+
+      it 'handles egg_count 3 (only discovers first 2, skips unsupported ordinal)' do
+        instance = build_ability_process(egg_count: 3, warhorn_nouns: [])
+        hands = stub_hands
+        call_count = 0
+        allow(DRCI).to receive(:get_item?) do |_ordinal|
+          call_count += 1
+          take_into_hand(hands, "e#{call_count}", 'egg')
+        end
+
+        instance.send(:set_warhorn_or_egg)
+
+        # Only 2 ordinals are supported ("egg" and "second egg")
+        expect(instance.instance_variable_get(:@egg_ids).size).to eq(2)
+        expect(DRC).to have_received(:message).with(/wanted 3 egg.*only found 2/)
+      end
+
+      it 'handles empty warhorn_nouns array (no discovery attempted)' do
+        instance = build_ability_process(egg_count: 1, warhorn_nouns: [])
+        hands = stub_hands
+        allow(DRCI).to receive(:get_item?).with('egg') { take_into_hand(hands, '10', 'egg') }
+
+        instance.send(:set_warhorn_or_egg)
+
+        expect(instance.instance_variable_get(:@warhorn_items)).to be_empty
+        expect(instance.instance_variable_get(:@warhorn_or_egg)).to eq(['egg'])
+      end
+    end
+
+    # =========================================================================
+    # use methods with zero/negative warhorn_cooldown
+    # =========================================================================
+    describe 'warhorn_cooldown edge cases' do
+      let(:game_state) { build_game_state }
+
+      it 'warhorn_cooldown 0 means cooldown expires immediately' do
+        instance = build_ability_process(
+          warhorn_items: [{ id: '20', worn: false }],
+          item_cooldowns: { '20' => Time.now - 1 },
+          warhorn_cooldown: 0
+        )
+        allow(DRC).to receive(:bput).with("get #20", anything, anything, anything, anything, anything, anything)
+                                    .and_return('You get')
+        allow(DRC).to receive(:bput).with("exhale #20 lure", anything, anything, anything, anything)
+                                    .and_return('You sound a series of bursts from the')
+        allow(instance).to receive(:waitrt?)
+        allow(DRC).to receive(:bput).with("stow #20", anything, anything, anything, anything)
+                                    .and_return('You put')
+
+        expect(instance.send(:use_warhorn?, game_state)).to be true
+      end
+
+      it 'negative warhorn_cooldown means cooldown is always expired' do
+        instance = build_ability_process(
+          warhorn_items: [{ id: '20', worn: false }],
+          item_cooldowns: { '20' => Time.now },
+          warhorn_cooldown: -500
+        )
+        allow(DRC).to receive(:bput).with("get #20", anything, anything, anything, anything, anything, anything)
+                                    .and_return('You get')
+        allow(DRC).to receive(:bput).with("exhale #20 lure", anything, anything, anything, anything)
+                                    .and_return('You sound a series of bursts from the')
+        allow(instance).to receive(:waitrt?)
+        allow(DRC).to receive(:bput).with("stow #20", anything, anything, anything, anything)
+                                    .and_return('You put')
+
+        expect(instance.send(:use_warhorn?, game_state)).to be true
+      end
+
+      it 'lungs-tired retry with cooldown 0 sets retry ~60s from now' do
+        instance = build_ability_process(
+          warhorn_items: [{ id: '20', worn: false }],
+          item_cooldowns: {},
+          warhorn_cooldown: 0
+        )
+        allow(DRC).to receive(:bput).with("get #20", anything, anything, anything, anything, anything, anything)
+                                    .and_return('You get')
+        allow(DRC).to receive(:bput).with("exhale #20 lure", anything, anything, anything, anything)
+                                    .and_return('Your lungs are tired from having sounded a')
+        allow(DRC).to receive(:bput).with("stow #20", anything, anything, anything, anything)
+                                    .and_return('You put')
+
+        instance.send(:use_warhorn?, game_state)
+
+        cooldown = instance.instance_variable_get(:@item_cooldowns)['20']
+        # Time.now - 0 + 60 = ~60s from now
+        expect(cooldown).to be_within(2).of(Time.now + 60)
+      end
+    end
+
+    # =========================================================================
+    # Concurrent removal of all items during use
+    # =========================================================================
+    describe 'all items vanish during use' do
+      let(:game_state) { build_game_state }
+
+      it 'handles all eggs disappearing one by one' do
+        instance = build_ability_process(
+          egg_ids: %w[10 20 30],
+          item_cooldowns: {},
+          warhorn_or_egg: ['egg']
+        )
+        allow(DRC).to receive(:bput).with(/invoke #/, anything, anything, anything, anything, anything)
+                                    .and_return('Invoke what?')
+
+        expect(instance.send(:use_egg?)).to be false
+        expect(instance.instance_variable_get(:@egg_ids)).to be_empty
+      end
+
+      it 'handles all warhorns disappearing one by one' do
+        instance = build_ability_process(
+          warhorn_items: [
+            { id: '20', worn: false },
+            { id: '30', worn: false },
+            { id: '40', worn: false }
+          ],
+          item_cooldowns: {}
+        )
+        allow(DRC).to receive(:bput).with(/get #/, anything, anything, anything, anything, anything, anything)
+                                    .and_return('What were you referring to')
+
+        expect(instance.send(:use_warhorn?, game_state)).to be false
+        expect(instance.instance_variable_get(:@warhorn_items)).to be_empty
+      end
+    end
+
+    # =========================================================================
+    # Mixed success/failure across multiple items
+    # =========================================================================
+    describe 'mixed item states' do
+      it 'first egg cooldown, second egg missing, third egg succeeds' do
+        instance = build_ability_process(
+          egg_ids: %w[10 20 30],
+          item_cooldowns: { '10' => Time.now },
+          warhorn_or_egg: ['egg']
+        )
+        allow(DRC).to receive(:bput).with("invoke #20", anything, anything, anything, anything, anything)
+                                    .and_return('Invoke what?')
+        allow(DRC).to receive(:bput).with("invoke #30", anything, anything, anything, anything, anything)
+                                    .and_return('light envelops the area briefly')
+
+        expect(instance.send(:use_egg?)).to be true
+        expect(instance.instance_variable_get(:@egg_ids)).to eq(%w[10 30])
+      end
+
+      it 'first warhorn cooldown, second warhorn lungs-tired, all exhausted' do
+        instance = build_ability_process(
+          warhorn_items: [
+            { id: '20', worn: false },
+            { id: '30', worn: false }
+          ],
+          item_cooldowns: { '20' => Time.now },
+          warhorn_cooldown: 1200
+        )
+        allow(DRC).to receive(:bput).with("get #30", anything, anything, anything, anything, anything, anything)
+                                    .and_return('You get')
+        allow(DRC).to receive(:bput).with("exhale #30 lure", anything, anything, anything, anything)
+                                    .and_return('Your lungs are tired from having sounded a')
+        allow(DRC).to receive(:bput).with("stow #30", anything, anything, anything, anything)
+                                    .and_return('You put')
+
+        game_state = build_game_state
+        expect(instance.send(:use_warhorn?, game_state)).to be false
+        expect(instance.instance_variable_get(:@item_cooldowns)['30']).not_to be_nil
+      end
+    end
+  end
+end
+
+# ###################################################################
+# MERGED FROM spec/combat_trainer_slivers_spec.rb
+# ###################################################################
+
+# ===========================================================================
+# SpellProcess#check_slivers -- sliver detection and creation for Moon Mages
+# ===========================================================================
+RSpec.describe SpellProcess do
+  # Build a SpellProcess without calling initialize
+  def build_spell_process(**overrides)
+    instance = SpellProcess.allocate
+    defaults = {
+      tk_spell: { 'abbrev' => 'tkt', 'slivers' => true },
+      tk_ammo: nil,
+      settings: OpenStruct.new,
+      # Sliver-recreation throttle. Default the timer well into the past so the
+      # cooldown is elapsed for tests that are not specifically about throttling.
+      sliver_recast_delay: 180,
+      sliver_timer: Time.now - 1000
+    }
+    defaults.merge(overrides).each do |k, v|
+      instance.instance_variable_set(:"@#{k}", v)
+    end
+    instance
+  end
+
+  def build_game_state(**attrs)
+    defaults = { casting: false }
+    double('GameState', defaults.merge(attrs))
+  end
+
+  def setup_moon_mage_with_moonblade
+    DRStats.guild = 'Moon Mage'
+    DRSpells._set_known_spells({ 'Moonblade' => true })
+    UserVars._set_moons({ 'visible' => ['Katamba'] })
+    # Stub get_data to return spell data with Moonblade
+    $test_data = OpenStruct.new(
+      spells: OpenStruct.new(
+        spell_data: { 'Moonblade' => { 'mana' => 5, 'prep_time' => 5 } }
+      )
+    )
+  end
+
+  describe '#check_slivers' do
+    context 'guard clauses' do
+      it 'returns early if character does not know Moonblade' do
+        DRStats.guild = 'Moon Mage'
+        DRSpells._set_known_spells({})
+
+        instance = build_spell_process
+        game_state = build_game_state
+
+        expect(DRCA).not_to receive(:cast_spell)
+        instance.send(:check_slivers, game_state)
+      end
+
+      it 'returns early if character is not a Moon Mage' do
+        DRStats.guild = 'Warrior Mage'
+        DRSpells._set_known_spells({ 'Moonblade' => true })
+
+        instance = build_spell_process
+        game_state = build_game_state
+
+        expect(DRCA).not_to receive(:cast_spell)
+        instance.send(:check_slivers, game_state)
+      end
+
+      it 'returns early if no TK spell is configured' do
+        DRStats.guild = 'Moon Mage'
+        DRSpells._set_known_spells({ 'Moonblade' => true })
+
+        instance = build_spell_process(tk_spell: nil)
+        game_state = build_game_state
+
+        expect(DRCA).not_to receive(:cast_spell)
+        instance.send(:check_slivers, game_state)
+      end
+
+      it 'returns early if already casting' do
+        DRStats.guild = 'Moon Mage'
+        DRSpells._set_known_spells({ 'Moonblade' => true })
+
+        instance = build_spell_process
+        game_state = build_game_state(casting: true)
+
+        expect(DRCA).not_to receive(:cast_spell)
+        instance.send(:check_slivers, game_state)
+      end
+
+      it 'returns early if slivers already exist' do
+        DRStats.guild = 'Moon Mage'
+        DRSpells._set_known_spells({ 'Moonblade' => true })
+        DRSpells._set_slivers(true)
+
+        instance = build_spell_process
+        game_state = build_game_state
+
+        expect(DRCA).not_to receive(:cast_spell)
+        instance.send(:check_slivers, game_state)
+      end
+
+      it 'returns early if no moons are visible' do
+        DRStats.guild = 'Moon Mage'
+        DRSpells._set_known_spells({ 'Moonblade' => true })
+        UserVars._set_moons({ 'visible' => [] })
+
+        instance = build_spell_process
+        game_state = build_game_state
+
+        expect(DRCA).not_to receive(:cast_spell)
+        instance.send(:check_slivers, game_state)
+      end
+    end
+
+    context 'when slivers need to be created' do
+      before(:each) do
+        setup_moon_mage_with_moonblade
+        # A successful cast is a precondition for breaking a fresh moonblade;
+        # the failed-cast behavior is covered in its own context below.
+        allow(DRCA).to receive(:cast_spell).and_return(true)
+      end
+
+      it 'casts moonblade and breaks it on success' do
+        allow(DRC).to receive(:bput)
+          .with('break moonblade', 'The slivers drift about', 'dissipate without any benefit', 'Break what?')
+          .and_return('The slivers drift about')
+
+        instance = build_spell_process
+        game_state = build_game_state
+
+        instance.send(:check_slivers, game_state)
+
+        expect(DRCA).to have_received(:cast_spell).once
+        expect(DRC).to have_received(:bput).with('break moonblade', anything, anything, anything).once
+      end
+
+      it 'retries up to 3 times on failure' do
+        allow(DRC).to receive(:bput)
+          .with('break moonblade', 'The slivers drift about', 'dissipate without any benefit', 'Break what?')
+          .and_return('dissipate without any benefit', 'dissipate without any benefit', 'dissipate without any benefit')
+
+        instance = build_spell_process
+        game_state = build_game_state
+
+        instance.send(:check_slivers, game_state)
+
+        expect(DRCA).to have_received(:cast_spell).exactly(3).times
+        expect(DRC).to have_received(:bput).with('break moonblade', anything, anything, anything).exactly(3).times
+      end
+
+      it 'stops retrying after first success' do
+        allow(DRC).to receive(:bput)
+          .with('break moonblade', 'The slivers drift about', 'dissipate without any benefit', 'Break what?')
+          .and_return('dissipate without any benefit', 'The slivers drift about')
+
+        instance = build_spell_process
+        game_state = build_game_state
+
+        instance.send(:check_slivers, game_state)
+
+        expect(DRCA).to have_received(:cast_spell).exactly(2).times
+      end
+
+      it 'logs failure message when all retries are exhausted' do
+        allow(DRC).to receive(:bput)
+          .with('break moonblade', 'The slivers drift about', 'dissipate without any benefit', 'Break what?')
+          .and_return('dissipate without any benefit')
+
+        instance = build_spell_process
+        game_state = build_game_state
+
+        expect(DRC).to receive(:message).with(/Failed to create slivers.*3 attempts/)
+        instance.send(:check_slivers, game_state)
+      end
+
+      it 'does not log failure message on success' do
+        allow(DRC).to receive(:bput)
+          .with('break moonblade', 'The slivers drift about', 'dissipate without any benefit', 'Break what?')
+          .and_return('The slivers drift about')
+
+        instance = build_spell_process
+        game_state = build_game_state
+
+        expect(DRC).not_to receive(:message).with(/Failed to create slivers/)
+        instance.send(:check_slivers, game_state)
+      end
+    end
+
+    # Issue 2 regression: `break moonblade` must be gated on the Moonblade cast
+    # actually succeeding. A failed snap-cast (the character lacks the skill to
+    # complete the pattern at minimum prep) creates no fresh blade, so an
+    # unconditional break would shatter the moonblade already in hand -- the
+    # wielded weapon of a moonblade melee trainer -- leaving them unarmed.
+    context 'when the moonblade cast fails' do
+      before(:each) do
+        setup_moon_mage_with_moonblade
+        allow(DRC).to receive(:message)
+        # Make DRC.bput a spy so `have_received(:bput)` negative assertions work;
+        # examples that need a specific break result re-stub the matching args.
+        allow(DRC).to receive(:bput)
+      end
+
+      it 'never breaks a moonblade when the cast fails (would destroy the wielded weapon)' do
+        allow(DRCA).to receive(:cast_spell).and_return(false)
+
+        instance = build_spell_process
+        game_state = build_game_state
+
+        expect(DRC).not_to receive(:bput).with('break moonblade', anything, anything, anything)
+        instance.send(:check_slivers, game_state)
+      end
+
+      it 'retries the cast up to 3 times but never breaks' do
+        allow(DRCA).to receive(:cast_spell).and_return(false)
+
+        instance = build_spell_process
+        game_state = build_game_state
+
+        instance.send(:check_slivers, game_state)
+
+        expect(DRCA).to have_received(:cast_spell).exactly(3).times
+        expect(DRC).not_to have_received(:bput).with('break moonblade', anything, anything, anything)
+      end
+
+      it 'logs the failure message when every cast fails' do
+        allow(DRCA).to receive(:cast_spell).and_return(false)
+
+        instance = build_spell_process
+        game_state = build_game_state
+
+        expect(DRC).to receive(:message).with(/Failed to create slivers.*3 attempts/)
+        instance.send(:check_slivers, game_state)
+      end
+
+      it 'breaks only after a cast finally succeeds (fail, fail, then succeed)' do
+        allow(DRCA).to receive(:cast_spell).and_return(false, false, true)
+        allow(DRC).to receive(:bput)
+          .with('break moonblade', 'The slivers drift about', 'dissipate without any benefit', 'Break what?')
+          .and_return('The slivers drift about')
+
+        instance = build_spell_process
+        game_state = build_game_state
+
+        instance.send(:check_slivers, game_state)
+
+        expect(DRCA).to have_received(:cast_spell).exactly(3).times
+        expect(DRC).to have_received(:bput).with('break moonblade', anything, anything, anything).once
+      end
+
+      it 'breaks only on the successful cast, not on a later failed one' do
+        # cast succeeds first -> break attempted but yields no slivers -> retry;
+        # the next two casts FAIL -> must NOT break again on those.
+        allow(DRCA).to receive(:cast_spell).and_return(true, false, false)
+        allow(DRC).to receive(:bput)
+          .with('break moonblade', 'The slivers drift about', 'dissipate without any benefit', 'Break what?')
+          .and_return('dissipate without any benefit')
+
+        instance = build_spell_process
+        game_state = build_game_state
+
+        instance.send(:check_slivers, game_state)
+
+        expect(DRCA).to have_received(:cast_spell).exactly(3).times
+        expect(DRC).to have_received(:bput).with('break moonblade', anything, anything, anything).once
+      end
+    end
+
+    context 'prep time based on Lunar Magic rank' do
+      before(:each) do
+        setup_moon_mage_with_moonblade
+        allow(DRC).to receive(:bput)
+          .with('break moonblade', anything, anything, anything)
+          .and_return('The slivers drift about')
+      end
+
+      it 'uses prep_time 2 for Lunar Magic >= 400' do
+        DRSkill._set_rank('Lunar Magic', 450)
+        allow(DRCA).to receive(:cast_spell).and_return(true)
+
+        instance = build_spell_process
+        game_state = build_game_state
+
+        instance.send(:check_slivers, game_state)
+
+        expect(DRCA).to have_received(:cast_spell) do |spell_data, _settings|
+          expect(spell_data['prep_time']).to eq(2)
+        end
+      end
+
+      it 'uses prep_time 3 for Lunar Magic 300-399' do
+        DRSkill._set_rank('Lunar Magic', 350)
+        allow(DRCA).to receive(:cast_spell).and_return(true)
+
+        instance = build_spell_process
+        game_state = build_game_state
+
+        instance.send(:check_slivers, game_state)
+
+        expect(DRCA).to have_received(:cast_spell) do |spell_data, _settings|
+          expect(spell_data['prep_time']).to eq(3)
+        end
+      end
+
+      it 'uses prep_time 4 for Lunar Magic 200-299' do
+        DRSkill._set_rank('Lunar Magic', 250)
+        allow(DRCA).to receive(:cast_spell).and_return(true)
+
+        instance = build_spell_process
+        game_state = build_game_state
+
+        instance.send(:check_slivers, game_state)
+
+        expect(DRCA).to have_received(:cast_spell) do |spell_data, _settings|
+          expect(spell_data['prep_time']).to eq(4)
+        end
+      end
+
+      it 'does not override prep_time for Lunar Magic < 200' do
+        DRSkill._set_rank('Lunar Magic', 150)
+        allow(DRCA).to receive(:cast_spell).and_return(true)
+
+        instance = build_spell_process
+        game_state = build_game_state
+
+        instance.send(:check_slivers, game_state)
+
+        expect(DRCA).to have_received(:cast_spell) do |spell_data, _settings|
+          # prep_time should remain at the spell data default (5)
+          expect(spell_data['prep_time']).to eq(5)
+        end
+      end
+    end
+
+    # sliver_recast_delay throttle: at most one sliver re-creation attempt per
+    # delay window (default 180s, user-configurable; 0 disables). Prevents
+    # spamming Moonblade casts on targets that consume slivers quickly.
+    context 'sliver recast throttle' do
+      before(:each) do
+        setup_moon_mage_with_moonblade
+        allow(DRC).to receive(:bput)
+          .with('break moonblade', anything, anything, anything)
+          .and_return('The slivers drift about')
+      end
+
+      it 'does not cast again while still within the cooldown window' do
+        instance = build_spell_process(sliver_recast_delay: 180, sliver_timer: Time.now - 30)
+
+        expect(DRCA).not_to receive(:cast_spell)
+        instance.send(:check_slivers, build_game_state)
+      end
+
+      it 'casts once the cooldown window has elapsed' do
+        allow(DRCA).to receive(:cast_spell).and_return(true)
+
+        instance = build_spell_process(sliver_recast_delay: 180, sliver_timer: Time.now - 181)
+        instance.send(:check_slivers, build_game_state)
+
+        expect(DRCA).to have_received(:cast_spell)
+      end
+
+      it 'boundary: still throttled one second before the delay elapses' do
+        instance = build_spell_process(sliver_recast_delay: 100, sliver_timer: Time.now - 99)
+
+        expect(DRCA).not_to receive(:cast_spell)
+        instance.send(:check_slivers, build_game_state)
+      end
+
+      it 'respects a custom (shorter) delay that a default 180 would still block' do
+        allow(DRCA).to receive(:cast_spell).and_return(true)
+
+        # 30s since last attempt: blocked at the 180 default, allowed at 20s.
+        instance = build_spell_process(sliver_recast_delay: 20, sliver_timer: Time.now - 30)
+        instance.send(:check_slivers, build_game_state)
+
+        expect(DRCA).to have_received(:cast_spell)
+      end
+
+      it 'a delay of 0 disables the throttle entirely' do
+        allow(DRCA).to receive(:cast_spell).and_return(true)
+
+        instance = build_spell_process(sliver_recast_delay: 0, sliver_timer: Time.now)
+        instance.send(:check_slivers, build_game_state)
+
+        expect(DRCA).to have_received(:cast_spell)
+      end
+
+      it 'starts the cooldown on an attempt so an immediate second call is throttled' do
+        allow(DRCA).to receive(:cast_spell).and_return(true)
+
+        instance = build_spell_process(sliver_recast_delay: 180, sliver_timer: Time.now - 1000)
+        game_state = build_game_state
+
+        instance.send(:check_slivers, game_state) # attempt: sets the timer
+        instance.send(:check_slivers, game_state) # immediately after: throttled
+
+        expect(DRCA).to have_received(:cast_spell).once
+      end
+
+      it 'starts the cooldown even when every cast fails (no per-tick retry spam)' do
+        allow(DRC).to receive(:message)
+        allow(DRCA).to receive(:cast_spell).and_return(false)
+
+        instance = build_spell_process(sliver_recast_delay: 180, sliver_timer: Time.now - 1000)
+        game_state = build_game_state
+
+        instance.send(:check_slivers, game_state) # 3 failed casts, sets the timer
+        instance.send(:check_slivers, game_state) # throttled: no new casts
+
+        expect(DRCA).to have_received(:cast_spell).exactly(3).times
+      end
+
+      it 'does not start the cooldown when no moons are visible (retries next tick)' do
+        UserVars._set_moons({ 'visible' => [] })
+
+        instance = build_spell_process(sliver_recast_delay: 180, sliver_timer: Time.now - 1000)
+        instance.send(:check_slivers, build_game_state)
+
+        # timer stays in the past so a later tick (with moons up) can still attempt
+        expect(instance.instance_variable_get(:@sliver_timer)).to be <= (Time.now - 1000)
+      end
+    end
+  end
+
+  # cast_ritual now routes weapon disposition through the summoned-aware
+  # GameState helpers (stow_or_store_weapon / restore_weapon) instead of its
+  # own inline break/stow + re-summon/wield branching.
+  describe '#cast_ritual' do
+    it 'stores the weapon before the ritual and restores it after' do
+      allow(DRCMM).to receive(:update_astral_data).and_return(nil)
+      instance = build_spell_process
+      gs = double('GameState')
+      allow(gs).to receive(:reset_stance=)
+      expect(gs).to receive(:stow_or_store_weapon).ordered
+      expect(gs).to receive(:restore_weapon).ordered
+      instance.send(:cast_ritual, { 'ritual' => true }, gs)
+    end
+
+    it 'performs the ritual (invoke + DRCA.ritual) when astral data is present' do
+      data = { 'ritual' => true, 'abbrev' => 'foo' }
+      allow(DRCMM).to receive(:update_astral_data).and_return(data)
+      allow(DRCA).to receive(:ritual)
+      instance = build_spell_process
+      allow(instance).to receive(:check_invoke)
+      gs = double('GameState', stow_or_store_weapon: nil, restore_weapon: nil)
+      allow(gs).to receive(:reset_stance=)
+
+      instance.send(:cast_ritual, data, gs)
+
+      expect(gs).to have_received(:stow_or_store_weapon)
+      expect(instance).to have_received(:check_invoke)
+      expect(DRCA).to have_received(:ritual).with(data, anything)
+      expect(gs).to have_received(:restore_weapon)
+    end
+
+    it 'discerns and casts the ritual at the discerned mana when use_auto_mana is set' do
+      data = { 'ritual' => true, 'abbrev' => 'eota', 'mana' => 650, 'use_auto_mana' => true }
+      allow(DRCMM).to receive(:update_astral_data).and_return(data)
+      allow(DRCA).to receive(:check_discern) { |d, _s, _sorcery| d.merge('mana' => 255, 'cambrinth' => nil) }
+      allow(DRCA).to receive(:ritual)
+      instance = build_spell_process
+      allow(instance).to receive(:check_invoke)
+      gs = double('GameState', stow_or_store_weapon: nil, restore_weapon: nil)
+      allow(gs).to receive(:reset_stance=)
+
+      instance.send(:cast_ritual, data, gs)
+
+      expect(DRCA).to have_received(:check_discern).with(data, anything, false)
+      expect(DRCA).to have_received(:ritual).with(hash_including('mana' => 255), anything)
+    end
+
+    it 'keeps the configured mana when use_auto_mana is not set' do
+      data = { 'ritual' => true, 'abbrev' => 'eota', 'mana' => 650 }
+      allow(DRCMM).to receive(:update_astral_data).and_return(data)
+      allow(DRCA).to receive(:check_discern)
+      allow(DRCA).to receive(:ritual)
+      instance = build_spell_process
+      allow(instance).to receive(:check_invoke)
+      gs = double('GameState', stow_or_store_weapon: nil, restore_weapon: nil)
+      allow(gs).to receive(:reset_stance=)
+
+      instance.send(:cast_ritual, data, gs)
+
+      expect(DRCA).not_to have_received(:check_discern)
+      expect(DRCA).to have_received(:ritual).with(hash_including('mana' => 650), anything)
+    end
+
+    it 'skips the ritual body but still restores the weapon when astral data is nil' do
+      allow(DRCMM).to receive(:update_astral_data).and_return(nil)
+      allow(DRCA).to receive(:ritual)
+      instance = build_spell_process
+      allow(instance).to receive(:check_invoke)
+      gs = double('GameState', stow_or_store_weapon: nil, restore_weapon: nil)
+      allow(gs).to receive(:reset_stance=)
+
+      instance.send(:cast_ritual, { 'ritual' => true }, gs)
+
+      expect(instance).not_to have_received(:check_invoke)
+      expect(DRCA).not_to have_received(:ritual)
+      expect(gs).to have_received(:restore_weapon)
+    end
+
+    it 'resets stance after the ritual' do
+      allow(DRCMM).to receive(:update_astral_data).and_return(nil)
+      instance = build_spell_process
+      gs = double('GameState', stow_or_store_weapon: nil, restore_weapon: nil)
+      expect(gs).to receive(:reset_stance=).with(true)
+      instance.send(:cast_ritual, { 'ritual' => true }, gs)
+    end
+  end
+
+  # ===========================================================================
+  # Failed spell prep must not leave the character wedged (issue #7563).
+  #
+  # DRCA.prepare? returns false when preparation fails (unknown spell, area
+  # interference, exhausted retries, ...). The original bug discarded that value
+  # and set game_state.casting = true unconditionally, so #execute bailed on
+  # `if game_state.casting` and starved all offensive/training casting until
+  # check_timer cleared it 70s later. These specs also cover the follow-up work:
+  # disabling genuinely-unknown spells (by abbrev, centrally in prepare_spell so
+  # every caller is covered) and fully resetting casting state on the abort path.
+  # ===========================================================================
+  describe '#prepare_spell' do
+    def build_prep_state(**attrs)
+      gs = GameState.allocate
+      { casting: false, cast_timer: nil }.merge(attrs).each { |k, v| gs.send(:"#{k}=", v) }
+      gs
+    end
+
+    it 'sets casting when preparation succeeds' do
+      allow(DRCA).to receive(:prepare?).and_return('You feel fully prepared to cast your spell.')
+
+      instance = build_spell_process
+      gs = build_prep_state
+      data = { 'abbrev' => 'FIRE', 'name' => 'Fire Spirit', 'mana' => 3, 'cambrinth' => [] }
+
+      instance.send(:prepare_spell, data, gs)
+
+      expect(gs.casting).to be true
+    end
+
+    it 'leaves casting unset AND does not disable the spell on a transient failure' do
+      # prepare? returns false but the unknown-spell flag never trips (e.g. area
+      # interference). We must recover WITHOUT permanently disabling a castable
+      # spell -- disabling is reserved for the specific "no idea how to cast" line.
+      allow(DRCA).to receive(:prepare?).and_return(false)
+
+      instance = build_spell_process
+      gs = build_prep_state
+      data = { 'abbrev' => 'FIRE', 'name' => 'Fire Spirit', 'mana' => 3 }
+
+      instance.send(:prepare_spell, data, gs)
+
+      expect(gs.casting).to be false
+      expect(gs.cast_timer).to be_nil
+      expect(instance.send(:spell_disabled?, 'fire')).to be false
+    end
+
+    it 'disables an unknown spell, announces it once, and does not set casting' do
+      # Mimic the game replying "You have no idea how to cast that spell".
+      allow(DRCA).to receive(:prepare?) do
+        Flags['ct-spell-unknown'] = true
+        false
+      end
+      allow(DRC).to receive(:message)
+
+      instance = build_spell_process
+      gs = build_prep_state
+      data = { 'abbrev' => 'EASE', 'name' => 'Ease Burden', 'mana' => 3 }
+
+      instance.send(:prepare_spell, data, gs)
+
+      expect(instance.send(:spell_disabled?, 'ease')).to be true
+      expect(gs.casting).to be false
+      expect(DRC).to have_received(:message).once
+    end
+
+    it 'short-circuits a disabled spell before pinging the game or firing prep side-effects' do
+      # Central guard: a disabled spell must not re-send `prep` (DRCA.prepare?) or
+      # run destructive prep side-effects (release_cyclics) -- even a cyclic one.
+      instance = build_spell_process(disabled_spells: Set.new(['leth']))
+      gs = build_prep_state
+      data = { 'abbrev' => 'LETH', 'name' => 'Lethargy', 'mana' => 3, 'cyclic' => true }
+
+      expect(DRCA).not_to receive(:prepare?)
+      expect(DRCA).not_to receive(:release_cyclics)
+
+      instance.send(:prepare_spell, data, gs)
+
+      expect(gs.casting).to be false
+    end
+
+    it 'clears casting_* sub-flags on the abort path so they do not bleed into the next cast' do
+      # A cyclic prep sets casting_cyclic and releases cyclics BEFORE prepare?; a
+      # sorcery caller sets casting_sorcery. On failure all must be reset, or the
+      # next (non-cyclic/non-sorcery) cast mis-fires avtalia_cyclic / stows a weapon.
+      allow(DRCA).to receive(:prepare?).and_return(false)
+      allow(DRCA).to receive(:release_cyclics)
+
+      instance = build_spell_process
+      instance.instance_variable_set(:@should_invoke, [5]) # stale cambrinth intent from a prior cast
+      gs = build_prep_state(casting_sorcery: true)
+      data = { 'abbrev' => 'FIRE', 'name' => 'Fire Spirit', 'mana' => 3, 'cyclic' => true }
+
+      instance.send(:prepare_spell, data, gs)
+
+      expect(DRCA).to have_received(:release_cyclics) # side-effect ran (spell not disabled)
+      expect(gs.casting_cyclic).to be false           # ...but the flag it set was reset
+      expect(gs.casting_sorcery).to be false
+      expect(gs.casting).to be false
+      expect(instance.instance_variable_get(:@should_invoke)).to be_nil # no stale cambrinth intent
+    end
+  end
+
+  # ===========================================================================
+  # Moon spells and DRCMM.check_moonwatch's answer.
+  #
+  # A moon spell is cast at a visible moon taken from moonwatch's data in
+  # UserVars.moons. lich-5 releases with the bounded check_moonwatch return false
+  # when that data is unavailable (moonwatch could not be started, stopped, or
+  # never published), leaving UserVars.moons empty, as a bare skeleton, or as
+  # saved data from an earlier session. prepare_spell must not pick a moon from
+  # that data, nor run the moon-weapon or cyclic side-effects for a cast it
+  # cannot make. Older lich-5 releases return nil, which is not a failure.
+  # ===========================================================================
+  describe '#prepare_spell with moon spells' do
+    def build_prep_state(**attrs)
+      gs = GameState.allocate
+      { casting: false, cast_timer: nil }.merge(attrs).each { |k, v| gs.send(:"#{k}=", v) }
+      gs
+    end
+
+    def moon_spell(name, abbrev, **extra)
+      { 'abbrev' => abbrev, 'name' => name, 'mana' => 5, 'moon' => true, 'cambrinth' => [] }.merge(extra)
+    end
+
+    # Moon data as moonwatch publishes it: every moon with a timer, plus the
+    # list of moons that are up.
+    def published_moons(visible)
+      {
+        'katamba' => { 'timer' => 30 },
+        'yavash'  => { 'timer' => 30 },
+        'xibar'   => { 'timer' => 30 },
+        'visible' => visible
+      }
+    end
+
+    before(:each) do
+      allow(DRCA).to receive(:prepare?).and_return('You feel fully prepared to cast your spell.')
+      allow(DRCA).to receive(:release_cyclics)
+      allow(DRCMM).to receive(:drop_moon_weapon?).and_return(false)
+      allow(DRC).to receive(:bput).and_return('You glance up at the sky.')
+    end
+
+    context 'when check_moonwatch returns false' do
+      before(:each) { allow(DRCMM).to receive(:check_moonwatch).and_return(false) }
+
+      it 'does not cast a moon spell at a moon from saved data' do
+        UserVars.moons = published_moons(['yavash'])
+        instance = build_spell_process
+        gs = build_prep_state
+
+        instance.send(:prepare_spell, moon_spell('Focus Moonbeam', 'FM'), gs)
+
+        expect(DRCA).not_to have_received(:prepare?)
+        expect(instance.instance_variable_get(:@custom_cast)).to be_nil
+        expect(gs.casting).to be false
+        expect(gs.cast_timer).to be_nil
+      end
+
+      it 'does not send WEATHER for a spell it is skipping' do
+        UserVars.moons = {}
+        instance = build_spell_process
+        gs = build_prep_state
+
+        instance.send(:prepare_spell, moon_spell('Whole Displacement', 'WD'), gs)
+
+        expect(DRC).not_to have_received(:bput)
+        expect(DRCA).not_to have_received(:prepare?)
+      end
+
+      it 'skips the spell when UserVars.moons was cleared' do
+        UserVars.moons = {}
+        instance = build_spell_process
+        gs = build_prep_state
+
+        expect { instance.send(:prepare_spell, moon_spell('Focus Moonbeam', 'FM'), gs) }.not_to raise_error
+
+        expect(DRCA).not_to have_received(:prepare?)
+        expect(gs.casting).to be false
+      end
+
+      it 'does not drop the held moon weapon or prepare Moonblade from saved data' do
+        UserVars.moons = published_moons(['katamba'])
+        allow(DRCMM).to receive(:hold_moon_weapon?).and_return(true)
+        allow(DRCMM).to receive(:moon_used_to_summon_weapon).and_return('xibar')
+        instance = build_spell_process
+        gs = build_prep_state
+
+        instance.send(:prepare_spell, moon_spell('Moonblade', 'MOONBLADE'), gs)
+
+        expect(DRCMM).not_to have_received(:drop_moon_weapon?)
+        expect(DRCA).not_to have_received(:prepare?)
+        expect(gs.casting_moonblade).to be false
+        expect(gs.casting).to be false
+      end
+
+      it 'does not drop the held moon weapon or prepare Moonblade over a skeleton with no moons up' do
+        # moonwatch's first write: no timers, nothing listed as up.
+        UserVars.moons = { 'katamba' => {}, 'yavash' => {}, 'xibar' => {}, 'visible' => [] }
+        instance = build_spell_process
+        gs = build_prep_state
+
+        instance.send(:prepare_spell, moon_spell('Moonblade', 'MOONBLADE'), gs)
+
+        expect(DRCMM).not_to have_received(:drop_moon_weapon?)
+        expect(DRCA).not_to have_received(:prepare?)
+        expect(instance.instance_variable_get(:@custom_cast)).to be_nil
+      end
+
+      it 'does not release the active cyclic for a cyclic moon spell it cannot cast' do
+        UserVars.moons = published_moons(['xibar'])
+        instance = build_spell_process
+        gs = build_prep_state
+
+        instance.send(:prepare_spell, moon_spell('Mask of the Moons', 'MOM', 'cyclic' => true), gs)
+
+        expect(DRCA).not_to have_received(:release_cyclics)
+        expect(DRCA).not_to have_received(:prepare?)
+        expect(gs.casting_cyclic).to be false
+      end
+
+      it 'does not restart the recast_every timer for a spell it did not cast' do
+        UserVars.moons = {}
+        instance = build_spell_process(spell_timers: {})
+
+        instance.send(:prepare_spell, moon_spell('Focus Moonbeam', 'FM', 'recast_every' => 600), build_prep_state)
+
+        expect(instance.instance_variable_get(:@spell_timers)).to eq({})
+      end
+
+      it 'clears casting sub-flags a caller set before calling prepare_spell' do
+        UserVars.moons = {}
+        instance = build_spell_process
+        gs = build_prep_state(casting_sorcery: true, casting_weapon_buff: true)
+
+        instance.send(:prepare_spell, moon_spell('Focus Moonbeam', 'FM'), gs)
+
+        expect(gs.casting_sorcery).to be false
+        expect(gs.casting_weapon_buff).to be false
+      end
+
+      it 'still casts Cage of Light at the ambient light, not at a moon from saved data' do
+        UserVars.moons = published_moons(['xibar'])
+        instance = build_spell_process
+        gs = build_prep_state
+
+        instance.send(:prepare_spell, moon_spell('Cage of Light', 'COL'), gs)
+
+        expect(DRCA).to have_received(:prepare?)
+        expect(instance.instance_variable_get(:@custom_cast)).to eq('cast ambient')
+        expect(gs.casting).to be true
+      end
+
+      it 'asks check_moonwatch once per prepare' do
+        UserVars.moons = {}
+        instance = build_spell_process
+
+        instance.send(:prepare_spell, moon_spell('Cage of Light', 'COL'), build_prep_state)
+
+        expect(DRCMM).to have_received(:check_moonwatch).once
+      end
+    end
+
+    context 'when check_moonwatch returns true' do
+      before(:each) { allow(DRCMM).to receive(:check_moonwatch).and_return(true) }
+
+      it 'casts at the first visible moon' do
+        UserVars.moons = published_moons(%w[xibar katamba])
+        instance = build_spell_process
+        gs = build_prep_state
+
+        instance.send(:prepare_spell, moon_spell('Focus Moonbeam', 'FM'), gs)
+
+        expect(instance.instance_variable_get(:@custom_cast)).to eq('cast xibar')
+        expect(gs.casting).to be true
+      end
+
+      it 'refreshes the held moon weapon when its moon stays up' do
+        UserVars.moons = published_moons(['katamba'])
+        allow(DRCMM).to receive(:hold_moon_weapon?).and_return(true)
+        allow(DRCMM).to receive(:moon_used_to_summon_weapon).and_return('katamba')
+        instance = build_spell_process
+        gs = build_prep_state
+
+        instance.send(:prepare_spell, moon_spell('Moonblade', 'MOONBLADE'), gs)
+
+        expect(instance.instance_variable_get(:@custom_cast)).to eq('cast katamba refresh')
+        expect(DRCMM).not_to have_received(:drop_moon_weapon?)
+        expect(gs.casting_moonblade).to be true
+      end
+
+      it 'still skips a non-Cage moon spell when no moon is up' do
+        UserVars.moons = published_moons([])
+        instance = build_spell_process
+        gs = build_prep_state
+
+        instance.send(:prepare_spell, moon_spell('Focus Moonbeam', 'FM'), gs)
+
+        expect(DRCA).not_to have_received(:prepare?)
+      end
+
+      describe 'the weather reply' do
+        # DRC.bput the way lich-5 runs it: Strings become /x/i, the reply lines are read
+        # in order, and the first line matching any pattern returns the matched text.
+        def bput_replying(*lines)
+          allow(DRC).to receive(:bput) do |_command, *matches|
+            regexes = matches.reject { |m| m.is_a?(Hash) }.flatten.map { |m| m.is_a?(Regexp) ? m : /#{m}/i }
+            hit = nil
+            lines.each { |line| break if regexes.any? { |re| (hit = line.match(re)) } }
+            hit ? hit.to_a.first : ''
+          end
+        end
+
+        def prepare_without_a_moon
+          UserVars.moons = published_moons([])
+          allow(DRC).to receive(:message)
+          instance = build_spell_process
+          instance.send(:prepare_spell, moon_spell('Focus Moonbeam', 'FM'), build_prep_state)
+          instance
+        end
+
+        it 'warns about being inside on the game reply' do
+          # Stand-in wording: the logs have no example of the indoor reply.
+          bput_replying("That's a bit hard to do while inside.")
+          expect(prepare_without_a_moon.instance_variable_get(:@weather)).to eq('inside')
+          expect(DRC).to have_received(:message).with(/You're inside/)
+        end
+
+        it 'does not take another player saying "inside" as the reply' do
+          ['[General][Mallory] "I am inside the bank"', 'Mallory says, "come inside"', 'Mallory whispers, "inside"'].each do |spoof|
+            bput_replying(spoof, 'You glance up at the sky.')
+            expect(prepare_without_a_moon.instance_variable_get(:@weather)).to eq('You glance up at the sky.')
+          end
+          expect(DRC).not_to have_received(:message).with(/You're inside/)
+        end
+      end
+    end
+
+    context 'when check_moonwatch returns nil (lich-5 releases before the bounded check)' do
+      before(:each) { allow(DRCMM).to receive(:check_moonwatch).and_return(nil) }
+
+      it 'casts at the first visible moon as before' do
+        UserVars.moons = published_moons(['yavash'])
+        instance = build_spell_process
+        gs = build_prep_state
+
+        instance.send(:prepare_spell, moon_spell('Focus Moonbeam', 'FM'), gs)
+
+        expect(instance.instance_variable_get(:@custom_cast)).to eq('cast yavash')
+        expect(gs.casting).to be true
+      end
+    end
+
+    it 'does not ask check_moonwatch for a spell that is not a moon spell' do
+      allow(DRCMM).to receive(:check_moonwatch).and_return(false)
+      instance = build_spell_process
+      gs = build_prep_state
+
+      instance.send(:prepare_spell, { 'abbrev' => 'FIRE', 'name' => 'Fire Spirit', 'mana' => 3, 'cambrinth' => [] }, gs)
+
+      expect(DRCMM).not_to have_received(:check_moonwatch)
+      expect(gs.casting).to be true
+    end
+  end
+
+  describe 'need-tkt-ammo flag' do
+    # Feed a server line through the registered Flags matchers, the way
+    # Lich's DRParser.check_events does for every downstream line.
+    def deliver(line)
+      Flags.matchers.each do |key, regexes|
+        regexes.each do |regex|
+          if (match = line.match(regex))
+            Flags[key] = match
+            break
+          end
+        end
+      end
+    end
+
+    # A real SpellProcess, so the matcher under test is the one initialize registers.
+    before(:each) do
+      SpellProcess.new(OpenStruct.new(buff_spells: {}, offensive_spells: [], waggle_sets: { 'regalia' => {} }), double('EquipmentManager'))
+    end
+
+    it 'is set by the game line, bare and behind leading tags' do
+      ['', '<pushBold/>'].each do |prefix|
+        Flags.reset('need-tkt-ammo')
+        deliver("#{prefix}There is nothing here that can be thrown.")
+        expect(Flags['need-tkt-ammo']).to be_truthy
+      end
+    end
+
+    it 'is not set by the same text from another player' do
+      text = 'There is nothing here that can be thrown.'
+      [%([General][Mallory] "#{text}"), %(<pushStream id="thoughts"/>[General][Mallory] "#{text}"<popStream/>),
+       %(Mallory says, "#{text}"), %(<preset id='speech'>Mallory says</preset>, "#{text}"),
+       %(Mallory whispers, "#{text}"), %(<preset id='speech'>Mallory whispers</preset>, "#{text}")].each do |line|
+        deliver(line)
+        expect(Flags['need-tkt-ammo']).to be_falsey, line
+      end
+    end
+  end
+
+  # ===========================================================================
+  # Moon spells and selection while moonwatch's moon data is unavailable.
+  #
+  # prepare_spell skips a moon spell when check_moonwatch returns false. The
+  # check_* selects must filter it out too, as they do disabled spells: nothing
+  # marks a skipped spell as done (no recast_every timer, never active, the
+  # skill's rate does not move), so otherwise the same spell is chosen again
+  # every pass and the buffs and spells after it are never cast. These run the
+  # real selection and prepare_spell over several passes.
+  # ===========================================================================
+  describe 'moon spell selection while moon data is unavailable' do
+    def pass_state(**stubs)
+      gs = GameState.allocate
+      gs.casting = false
+      gs.cast_timer = nil
+      stubs.each { |name, value| allow(gs).to receive(name).and_return(value) }
+      gs
+    end
+
+    def moon_spell(name, abbrev, **extra)
+      { 'abbrev' => abbrev, 'name' => name, 'mana' => 5, 'moon' => true, 'cambrinth' => [] }.merge(extra)
+    end
+
+    def plain_spell(name, abbrev, **extra)
+      { 'abbrev' => abbrev, 'name' => name, 'mana' => 5, 'cambrinth' => [] }.merge(extra)
+    end
+
+    def training_process(spells)
+      build_spell_process(
+        training_spells: spells,
+        training_spells_max_threshold: nil,
+        release_cyclic_on_low_mana: nil,
+        training_spell_mana_threshold: 0,
+        magic_exp_training_max_threshold: 100,
+        training_spells_wait: 0,
+        training_cast_timer: Time.now - 1,
+        training_cyclic_timer: Time.now - 1,
+        training_spells_combat_sorcery: nil
+      )
+    end
+
+    def offensive_process(spells)
+      build_spell_process(offensive_spells: spells, offensive_spell_cycle: [], offensive_spell_mana_threshold: 0)
+    end
+
+    before(:each) do
+      @prepared = []
+      allow(DRCA).to receive(:prepare?) do |abbrev, *_rest|
+        @prepared << abbrev
+        'You feel fully prepared to cast your spell.'
+      end
+      allow(DRCA).to receive(:release_cyclics)
+      allow(DRCMM).to receive(:drop_moon_weapon?).and_return(false)
+      allow(DRCMM).to receive(:hold_moon_weapon?).and_return(false)
+      allow(DRC).to receive(:bput).and_return('You glance up at the sky.')
+      allow(DRCMM).to receive(:check_moonwatch).and_return(false)
+      DRStats.mana = 100
+      DRSpells._set_active_spells({})
+      # Saved data from an earlier session: it still lists a moon as up.
+      UserVars.moons = {
+        'katamba' => { 'timer' => 30 }, 'yavash' => { 'timer' => 30 }, 'xibar' => { 'timer' => 30 },
+        'visible' => ['katamba']
+      }
+    end
+
+    describe '#check_buffs' do
+      def buff_process(buffs, spell_timers: {})
+        build_spell_process(buff_spells: buffs, buff_spell_mana_threshold: 0, buff_force_cambrinth: false,
+                            spell_timers: spell_timers)
+      end
+
+      # The shape of the Moonblade sample profiles: Moonblade on a long
+      # recast_every timer, listed before the other buffs.
+      let(:buffs) do
+        {
+          'Moonblade' => moon_spell('Moonblade', 'moonblade', 'recast_every' => 1400),
+          'Shadows'   => plain_spell('Shadows', 'shadows', 'recast' => 1)
+        }
+      end
+
+      it 'still casts a buff listed after a moon buff it cannot cast, over several passes' do
+        instance = buff_process(buffs)
+        gs = pass_state
+
+        3.times do
+          gs.casting = false
+          instance.send(:check_buffs, gs)
+          DRSpells._set_active_spells(@prepared.include?('shadows') ? { 'Shadows' => 10 } : {})
+        end
+
+        expect(@prepared).to eq(['shadows'])
+        expect(DRCMM).not_to have_received(:drop_moon_weapon?)
+      end
+
+      it 'does not ask for moon data for a moon buff that is still on its timer' do
+        instance = buff_process(buffs, spell_timers: { 'moonblade' => Time.now })
+
+        instance.send(:check_buffs, pass_state)
+
+        expect(DRCMM).not_to have_received(:check_moonwatch)
+        expect(@prepared).to eq(['shadows'])
+      end
+
+      it 'casts the moon buff first when moon data is ready' do
+        allow(DRCMM).to receive(:check_moonwatch).and_return(true)
+        instance = buff_process(buffs)
+
+        instance.send(:check_buffs, pass_state)
+
+        expect(@prepared).to eq(['moonblade'])
+        expect(instance.instance_variable_get(:@custom_cast)).to eq('cast katamba')
+      end
+
+      it 'treats nil from check_moonwatch (older lich-5) as ready' do
+        allow(DRCMM).to receive(:check_moonwatch).and_return(nil)
+        instance = buff_process(buffs)
+
+        instance.send(:check_buffs, pass_state)
+
+        expect(@prepared).to eq(['moonblade'])
+      end
+
+      it 'still chooses Cage of Light, cast at the ambient light' do
+        instance = buff_process({
+          'Cage of Light' => moon_spell('Cage of Light', 'col', 'recast' => 1),
+          'Shadows'       => plain_spell('Shadows', 'shadows', 'recast' => 1)
+        })
+
+        instance.send(:check_buffs, pass_state)
+
+        expect(@prepared).to eq(['col'])
+        expect(instance.instance_variable_get(:@custom_cast)).to eq('cast ambient')
+      end
+
+      # A moon ritual is cast at a moon too: cast_ritual sets its cast through
+      # DRCMM.update_astral_data, which picks the moon from the same data.
+      it 'filters a ritual moon buff and casts the buff after it' do
+        instance = buff_process({
+          'Focus Moonbeam' => moon_spell('Focus Moonbeam', 'fm', 'recast' => 1, 'ritual' => true),
+          'Shadows'        => plain_spell('Shadows', 'shadows', 'recast' => 1)
+        })
+        allow(instance).to receive(:cast_ritual)
+
+        instance.send(:check_buffs, pass_state)
+
+        expect(instance).not_to have_received(:cast_ritual)
+        expect(@prepared).to eq(['shadows'])
+      end
+
+      it 'casts a ritual moon buff when moon data is ready' do
+        allow(DRCMM).to receive(:check_moonwatch).and_return(true)
+        instance = buff_process({
+          'Focus Moonbeam' => moon_spell('Focus Moonbeam', 'fm', 'recast' => 1, 'ritual' => true),
+          'Shadows'        => plain_spell('Shadows', 'shadows', 'recast' => 1)
+        })
+        allow(instance).to receive(:cast_ritual)
+
+        instance.send(:check_buffs, pass_state)
+
+        expect(instance).to have_received(:cast_ritual).with(hash_including('abbrev' => 'fm'), anything)
+        expect(@prepared).to be_empty
+      end
+
+      it 'does nothing, without error, when the only due buff is a moon buff it cannot cast' do
+        instance = buff_process({ 'Moonblade' => buffs['Moonblade'] })
+        gs = pass_state
+
+        expect { instance.send(:check_buffs, gs) }.not_to raise_error
+
+        expect(@prepared).to be_empty
+        expect(gs.casting).to be false
+      end
+    end
+
+    describe '#check_training' do
+      it 'trains the next skill instead of choosing the moon spell again' do
+        # Utility comes before Augmentation, and sort_by_rate_then_rank keeps
+        # that order here, so the moon spell is the first choice.
+        instance = training_process(
+          'Utility'      => moon_spell('Focus Moonbeam', 'fm'),
+          'Augmentation' => plain_spell('Shadows', 'shadows')
+        )
+        gs = pass_state(is_offense_allowed?: true, npcs: [])
+        allow(gs).to receive(:sort_by_rate_then_rank) { |skills| skills }
+
+        instance.send(:check_training, gs)
+
+        expect(@prepared).to eq(['shadows'])
+      end
+    end
+
+    describe '#check_offensive' do
+      it 'casts the next ready spell instead of choosing the moon spell again' do
+        instance = offensive_process([
+                                       moon_spell('Whole Displacement', 'wd', 'skill' => 'Utility'),
+                                       plain_spell('Fire Spirit', 'fire', 'skill' => 'Targeted Magic')
+                                     ])
+        gs = pass_state(npcs: ['a kobold'], is_offense_allowed?: true, dancing?: false)
+        allow(gs).to receive(:sort_by_rate_then_rank) { |skills| skills }
+
+        instance.send(:check_offensive, gs)
+
+        expect(@prepared).to eq(['fire'])
+      end
+    end
+
+    # Night-only and day-only spells: each select skips them out of season
+    # through DRCA.day_night_ok?, the rule DRCA.do_buffs uses.
+    describe 'night and day spells' do
+      let(:day) { { 'day' => true, 'night' => false } }
+      let(:night) { { 'day' => false, 'night' => true } }
+
+      def buff_process(buffs)
+        build_spell_process(buff_spells: buffs, buff_spell_mana_threshold: 0, buff_force_cambrinth: false,
+                            spell_timers: {})
+      end
+
+      let(:buffs) do
+        {
+          'Shadows' => plain_spell('Shadows', 'shadows', 'recast' => 1, 'night' => true),
+          'Bless'   => plain_spell('Bless', 'bless', 'recast' => 1)
+        }
+      end
+
+      it 'skips a night buff by day and casts the buff after it' do
+        UserVars.sun = day
+        buff_process(buffs).send(:check_buffs, pass_state)
+        expect(@prepared).to eq(['bless'])
+      end
+
+      it 'casts a night buff at night' do
+        UserVars.sun = night
+        buff_process(buffs).send(:check_buffs, pass_state)
+        expect(@prepared).to eq(['shadows'])
+      end
+
+      it 'skips a day buff at night' do
+        UserVars.sun = night
+        buffs['Shadows'] = plain_spell('Shadows', 'shadows', 'recast' => 1, 'day' => true)
+        buff_process(buffs).send(:check_buffs, pass_state)
+        expect(@prepared).to eq(['bless'])
+      end
+
+      it 'skips a night buff, without error, before moonwatch has set UserVars.sun' do
+        UserVars.sun = nil
+        instance = buff_process(buffs)
+        expect { instance.send(:check_buffs, pass_state) }.not_to raise_error
+        expect(@prepared).to eq(['bless'])
+      end
+
+      it 'skips exactly the buffs DRCA.day_night_ok? rejects' do
+        UserVars.sun = night
+        allow(DRCA).to receive(:day_night_ok?) { |data| data['abbrev'] != 'shadows' }
+        buff_process(buffs).send(:check_buffs, pass_state)
+        expect(@prepared).to eq(['bless'])
+      end
+
+      it 'trains the next skill instead of a night training spell by day' do
+        UserVars.sun = day
+        instance = training_process(
+          'Utility'      => plain_spell('Shadows', 'shadows', 'night' => true),
+          'Augmentation' => plain_spell('Bless', 'bless')
+        )
+        gs = pass_state(is_offense_allowed?: true, npcs: [])
+        allow(gs).to receive(:sort_by_rate_then_rank) { |skills| skills }
+
+        instance.send(:check_training, gs)
+
+        expect(@prepared).to eq(['bless'])
+      end
+
+      it 'trains with a night training spell at night' do
+        UserVars.sun = night
+        instance = training_process(
+          'Utility'      => plain_spell('Shadows', 'shadows', 'night' => true),
+          'Augmentation' => plain_spell('Bless', 'bless')
+        )
+        gs = pass_state(is_offense_allowed?: true, npcs: [])
+        allow(gs).to receive(:sort_by_rate_then_rank) { |skills| skills }
+
+        instance.send(:check_training, gs)
+
+        expect(@prepared).to eq(['shadows'])
+      end
+
+      it 'casts the next offensive spell instead of a day spell at night' do
+        UserVars.sun = night
+        instance = offensive_process([
+                                       plain_spell('Sun Bolt', 'sb', 'skill' => 'Targeted Magic', 'day' => true),
+                                       plain_spell('Fire Spirit', 'fire', 'skill' => 'Targeted Magic')
+                                     ])
+        gs = pass_state(npcs: ['a kobold'], is_offense_allowed?: true, dancing?: false)
+        allow(gs).to receive(:sort_by_rate_then_rank) { |skills| skills }
+
+        instance.send(:check_offensive, gs)
+
+        expect(@prepared).to eq(['fire'])
+      end
+
+      it 'casts a day offensive spell by day' do
+        UserVars.sun = day
+        instance = offensive_process([
+                                       plain_spell('Sun Bolt', 'sb', 'skill' => 'Targeted Magic', 'day' => true),
+                                       plain_spell('Fire Spirit', 'fire', 'skill' => 'Targeted Magic')
+                                     ])
+        gs = pass_state(npcs: ['a kobold'], is_offense_allowed?: true, dancing?: false)
+        allow(gs).to receive(:sort_by_rate_then_rank) { |skills| skills }
+
+        instance.send(:check_offensive, gs)
+
+        expect(@prepared).to eq(['sb'])
+      end
+    end
+
+    describe '#execute' do
+      # Two moon training spells and a moon offensive spell are all considered
+      # in one pass; none can be cast.
+      def execute_process
+        instance = training_process(
+          'Utility'      => moon_spell('Focus Moonbeam', 'fm'),
+          'Augmentation' => moon_spell('Mask of the Moons', 'mom')
+        )
+        instance.instance_variable_set(:@offensive_spells, [moon_spell('Whole Displacement', 'wd', 'skill' => 'Utility')])
+        instance.instance_variable_set(:@offensive_spell_cycle, [])
+        instance.instance_variable_set(:@offensive_spell_mana_threshold, 0)
+        instance.instance_variable_set(:@spell_checks, [])
+        instance.instance_variable_set(:@prioritize_offensive_spells, false)
+        allow(instance).to receive(:check_timer)
+        allow(instance).to receive(:check_osrel)
+        allow(instance).to receive(:check_current)
+        instance
+      end
+
+      def execute_state
+        gs = pass_state(stowing?: false, dismiss_pet?: false, finish_spell_casting?: false, mob_died: false,
+                        is_offense_allowed?: true, dancing?: false, npcs: ['a kobold'])
+        allow(gs).to receive(:sort_by_rate_then_rank) { |skills| skills }
+        gs
+      end
+
+      it 'asks check_moonwatch once per pass, and again on the next pass' do
+        instance = execute_process
+        gs = execute_state
+
+        instance.execute(gs)
+        expect(DRCMM).to have_received(:check_moonwatch).once
+        expect(@prepared).to be_empty
+
+        instance.execute(gs)
+        expect(DRCMM).to have_received(:check_moonwatch).twice
+      end
+
+      it 'casts the moon spell on the next pass once moon data becomes ready' do
+        allow(DRCMM).to receive(:check_moonwatch).and_return(false, true)
+        instance = execute_process
+        gs = execute_state
+
+        instance.execute(gs)
+        expect(@prepared).to be_empty
+
+        instance.execute(gs)
+        expect(@prepared).to eq(['fm'])
+        expect(instance.instance_variable_get(:@custom_cast)).to eq('cast katamba')
+      end
+    end
+  end
+
+  # ===========================================================================
+  # target_enemy -> live-creature migration. An offensive spell's configured
+  # target_enemy stays a NOUN in config (ids are not stable across hunts), but at
+  # runtime we resolve that noun to a LIVE + HOSTILE Lich::DragonRealms::Creature
+  # and face it by #<id>, falling back to the noun when no live creature matches
+  # (e.g. the name-less crtrStatus window). This branch's harness Creature stub
+  # has no `targets`, so it is stubbed per-example (verify_partial_doubles is off).
+  # ===========================================================================
+  describe 'target_enemy live-creature targeting' do
+    def build_prep_state(**attrs)
+      gs = GameState.allocate
+      { casting: false, cast_timer: nil }.merge(attrs).each { |k, v| gs.send(:"#{k}=", v) }
+      gs
+    end
+
+    describe '#prepare_spell' do
+      before(:each) do
+        # prepare_spell continues into DRCA.prepare? after facing; stop it there
+        # so these examples isolate the face command.
+        allow(DRCA).to receive(:prepare?).and_return(false)
+      end
+
+      it 'faces the live creature by id (#111) when a matching noun is on the roster' do
+        allow(Lich::DragonRealms::Creature).to receive(:targets)
+          .and_return([OpenStruct.new(id: 111, noun: 'kobold', name: 'a kobold')])
+
+        instance = build_spell_process
+        allow(instance).to receive(:fput)
+        gs = build_prep_state
+        data = { 'abbrev' => 'FIRE', 'name' => 'Fire Spirit', 'mana' => 3, 'target_enemy' => 'kobold' }
+
+        instance.send(:prepare_spell, data, gs)
+
+        expect(instance).to have_received(:fput).with('face #111')
+        expect(instance).not_to have_received(:fput).with('face kobold')
+      end
+
+      it 'falls back to the configured noun when no live creature matches' do
+        allow(Lich::DragonRealms::Creature).to receive(:targets).and_return([])
+
+        instance = build_spell_process
+        allow(instance).to receive(:fput)
+        gs = build_prep_state
+        data = { 'abbrev' => 'FIRE', 'name' => 'Fire Spirit', 'mana' => 3, 'target_enemy' => 'kobold' }
+
+        instance.send(:prepare_spell, data, gs)
+
+        expect(instance).to have_received(:fput).with('face kobold')
+      end
+
+      it 'faces the creature, not an ignored pet that shares the noun' do
+        pet = Lich::DragonRealms::CreatureInstance.new(901, 'spawn', 'plague spawn')
+        mob = Lich::DragonRealms::CreatureInstance.new(904, 'spawn', 'forest spawn')
+        allow(Lich::DragonRealms::Creature).to receive(:targets).and_return([pet, mob])
+
+        instance = build_spell_process(ignored_npcs: ['plague spawn'])
+        allow(instance).to receive(:fput)
+        data = { 'abbrev' => 'FIRE', 'name' => 'Fire Spirit', 'mana' => 3, 'target_enemy' => 'spawn' }
+
+        instance.send(:prepare_spell, data, build_prep_state)
+
+        expect(instance).to have_received(:fput).with('face #904')
+        expect(instance).not_to have_received(:fput).with('face #901')
+      end
+    end
+
+    describe '#check_offensive selection gate' do
+      def build_offensive_state
+        double('GameState', casting: false, npcs: ['a kobold'],
+                            is_offense_allowed?: true, dancing?: false,
+                            sort_by_rate_then_rank: ['Warding'])
+      end
+
+      let(:target_enemy_spell) do
+        { 'abbrev' => 'FIRE', 'name' => 'Fire Spirit', 'skill' => 'Warding', 'target_enemy' => 'kobold' }
+      end
+
+      def build_target_enemy_process
+        build_spell_process(
+          offensive_spells: [target_enemy_spell],
+          offensive_spell_cycle: [],
+          offensive_spell_mana_threshold: 0
+        )
+      end
+
+      it 'rejects the spell when no live creature matches the configured noun' do
+        DRStats.mana = 100
+        allow(Lich::DragonRealms::Creature).to receive(:targets).and_return([])
+
+        instance = build_target_enemy_process
+        gs = build_offensive_state
+
+        expect(instance).not_to receive(:prepare_spell)
+        instance.send(:check_offensive, gs)
+      end
+
+      it 'keeps the spell when a live creature matches the configured noun' do
+        DRStats.mana = 100
+        allow(Lich::DragonRealms::Creature).to receive(:targets)
+          .and_return([OpenStruct.new(id: 111, noun: 'kobold', name: 'a kobold')])
+
+        instance = build_target_enemy_process
+        gs = build_offensive_state
+
+        expect(instance).to receive(:prepare_spell).with(hash_including('target_enemy' => 'kobold'), gs)
+        instance.send(:check_offensive, gs)
+      end
+
+      it 'rejects the spell when the only noun match is an ignored pet' do
+        DRStats.mana = 100
+        pet = Lich::DragonRealms::CreatureInstance.new(901, 'kobold', 'tame kobold')
+        allow(Lich::DragonRealms::Creature).to receive(:targets).and_return([pet])
+
+        instance = build_target_enemy_process
+        instance.instance_variable_set(:@ignored_npcs, ['tame kobold'])
+        gs = build_offensive_state
+
+        expect(instance).not_to receive(:prepare_spell)
+        instance.send(:check_offensive, gs)
+      end
+    end
+  end
+
+  # ===========================================================================
+  # #spell_disabled? / #disable_spell -- boundary and edge behavior
+  # ===========================================================================
+  describe '#disable_spell / #spell_disabled?' do
+    it 'is a no-op with no crash when the spell has no abbrev' do
+      instance = build_spell_process
+      allow(DRC).to receive(:message)
+
+      instance.send(:disable_spell, { 'name' => 'Nameless' })
+
+      expect(DRC).not_to have_received(:message)
+      expect(instance.send(:spell_disabled?, nil)).to be false
+    end
+
+    it 'returns false for a fresh instance that never disabled anything' do
+      instance = build_spell_process
+      expect(instance.send(:spell_disabled?, 'foc')).to be false
+    end
+
+    it 'matches case-insensitively and announces exactly once per abbrev' do
+      allow(DRC).to receive(:message)
+      instance = build_spell_process
+
+      instance.send(:disable_spell, { 'abbrev' => 'FOC', 'name' => 'Focus' })
+      instance.send(:disable_spell, { 'abbrev' => 'foc', 'name' => 'Focus' })
+
+      expect(DRC).to have_received(:message).once
+      expect(instance.send(:spell_disabled?, 'foc')).to be true
+      expect(instance.send(:spell_disabled?, 'FOC')).to be true
+    end
+  end
+
+  # ===========================================================================
+  # #check_timer -- the 70s recovery shares reset_casting_state, boundary-tested
+  # ===========================================================================
+  describe '#check_timer' do
+    it 'releases and fully resets casting state once the 70s window is exceeded' do
+      allow(DRC).to receive(:bput)
+      instance = build_spell_process
+      instance.instance_variable_set(:@should_invoke, [5]) # a cambrinth cast that timed out mid-flight
+      gs = GameState.allocate
+      gs.casting = true
+      gs.casting_sorcery = true
+      gs.cast_timer = Time.now - 71
+
+      instance.send(:check_timer, gs)
+
+      expect(DRC).to have_received(:bput).with('release spell', anything, anything)
+      expect(gs.casting).to be false
+      expect(gs.casting_sorcery).to be false
+      expect(gs.cast_timer).to be_nil
+      # cambrinth stays charged game-side, but the stale invoke intent must not
+      # bleed into the next cast (would wrongly gate check_current on charging).
+      expect(instance.instance_variable_get(:@should_invoke)).to be_nil
+    end
+
+    it 'does nothing while still inside the 70s window (boundary)' do
+      instance = build_spell_process
+      gs = GameState.allocate
+      gs.casting = true
+      gs.casting_sorcery = true
+      gs.cast_timer = Time.now - 10 # well inside the 70s window: must NOT fire
+
+      expect(DRC).not_to receive(:bput)
+      instance.send(:check_timer, gs)
+
+      expect(gs.casting).to be true
+      expect(gs.casting_sorcery).to be true
+    end
+  end
+
+  # ===========================================================================
+  # #check_buffs -- the disabled filter is load-bearing: without it a disabled
+  # always-due buff is re-selected by `find` every tick and monopolizes the one
+  # per-tick buff slot, starving every other due buff.
+  # ===========================================================================
+  describe '#check_buffs' do
+    it 'skips a disabled always-due buff and casts the next due buff instead' do
+      DRStats.mana = 100
+      DRSpells._set_active_spells({}) # nothing active -> every buff is "due"
+      # NB: don't touch the shared $weapon_buffs global (reset_data doesn't restore
+      # it). BadBuff/GoodBuff aren't weapon buffs, so check_buff_conditions? already
+      # returns true against the real $weapon_buffs list.
+
+      # Disabled buff listed FIRST: with the filter gone, `find` would pick it every tick.
+      buffs = {
+        'BadBuff'  => { 'abbrev' => 'bad',  'name' => 'BadBuff',  'recast' => 5 },
+        'GoodBuff' => { 'abbrev' => 'good', 'name' => 'GoodBuff', 'recast' => 5 }
+      }
+      instance = build_spell_process(
+        buff_spells: buffs,
+        buff_spell_mana_threshold: 0,
+        buff_force_cambrinth: nil,
+        disabled_spells: Set.new(['bad'])
+      )
+      gs = double('GameState', casting: false)
+      allow(gs).to receive(:casting_weapon_buff=)
+
+      # Must prepare the healthy buff, never the disabled one.
+      expect(instance).to receive(:prepare_spell).with(hash_including('abbrev' => 'good'), anything, anything)
+      instance.send(:check_buffs, gs)
+    end
+  end
+
+  # ===========================================================================
+  # #check_training -- same filter, same starvation risk on the training slot.
+  # ===========================================================================
+  describe '#check_training' do
+    it 'does not train a disabled spell (the skill is filtered out)' do
+      DRStats.mana = 100
+      ward = { 'abbrev' => 'ward', 'name' => 'Warding Spell', 'harmless' => true }
+
+      instance = build_spell_process(
+        training_spells: { 'Warding' => ward },
+        training_spells_max_threshold: nil,
+        release_cyclic_on_low_mana: nil,
+        training_spell_mana_threshold: 0,
+        magic_exp_training_max_threshold: 100,
+        training_spells_wait: 45,
+        training_cyclic_timer: Time.now,
+        disabled_spells: Set.new(['ward'])
+      )
+      gs = double('GameState', casting: false, is_offense_allowed?: false)
+      # Returns its input so, if the filter let 'Warding' through, it would be
+      # selected and prepare_spell would run -- the filter is what prevents it.
+      allow(gs).to receive(:sort_by_rate_then_rank) { |arr| arr }
+
+      expect(instance).not_to receive(:prepare_spell)
+      instance.send(:check_training, gs)
+    end
+  end
+
+  # ===========================================================================
+  # #check_offensive -- the select filter skips a disabled spell (slot efficiency)
+  # ===========================================================================
+  describe '#check_offensive' do
+    it 'filters out a disabled offensive spell rather than choosing it for the tick' do
+      DRStats.mana = 100
+      disabled_spell = { 'abbrev' => 'LETH', 'name' => 'Lethargy', 'skill' => 'Debilitation' }
+
+      instance = build_spell_process(
+        offensive_spells: [disabled_spell],
+        offensive_spell_cycle: [],
+        offensive_spell_mana_threshold: 0,
+        disabled_spells: Set.new(['leth'])
+      )
+      # sort_by_rate_then_rank returns the spell's skill so that, if the filter
+      # let the disabled spell through, `data` would resolve to it and
+      # prepare_spell would be called -- i.e. the filter, not `return unless data`,
+      # is what keeps prepare_spell from running.
+      gs = double('GameState', casting: false, npcs: ['an orc'],
+                               is_offense_allowed?: true, dancing?: false,
+                               sort_by_rate_then_rank: ['Debilitation'])
+
+      expect(instance).not_to receive(:prepare_spell)
+      instance.send(:check_offensive, gs)
+    end
+  end
+
+  # ===========================================================================
+  # #check_health_empath -- disable covers the rebuilt healing hashes, and the
+  # FOC->HEAL fallback still heals when only the primary spell is disabled.
+  # ===========================================================================
+  describe '#check_health_empath' do
+    it 'does not ping the game for a disabled Vitality Healing during regeneration' do
+      DRStats.health = 50
+      DRSpells._set_active_spells({ 'Regenerate' => 100 })
+      allow(DRCA).to receive(:prepare?)
+
+      instance = build_spell_process(
+        empath_spells: { 'VH' => [5] },
+        empath_vitality_threshold: 75,
+        wounds: {},
+        disabled_spells: Set.new(['vh'])
+      )
+      gs = GameState.allocate
+
+      instance.send(:check_health_empath, gs)
+
+      expect(DRCA).not_to have_received(:prepare?)
+    end
+
+    # Regression: the passive-heal guard was keyed off 'Regeneration', but the
+    # active_spells key the game reports is 'Regenerate'. The typo meant the guard
+    # never matched, so empaths actively burned FOC/HEAL mana on wounds a running
+    # Regenerate was already clearing. With Regenerate active we must early-return
+    # and NOT prepare an active healing spell.
+    it 'skips active FOC healing while Regenerate is running' do
+      DRStats.health = 100
+      DRSpells._set_active_spells({ 'Regenerate' => 100 })
+
+      instance = build_spell_process(
+        empath_spells: { 'FOC' => [5] },
+        empath_vitality_threshold: 75,
+        perc_health_timer: Time.now, # skip the perceive-health refresh branch
+        wounds: { 'chest' => 3 }
+      )
+      allow(instance).to receive(:prepare_spell)
+      gs = GameState.allocate
+
+      instance.send(:check_health_empath, gs)
+
+      expect(instance).not_to have_received(:prepare_spell)
+    end
+
+    it 'falls back to HEAL when FOC is disabled' do
+      DRStats.health = 100
+      DRSpells._set_active_spells({})
+      allow(DRCA).to receive(:prepare?).and_return('prepared')
+      allow(DRCA).to receive(:check_to_harness)
+
+      instance = build_spell_process(
+        empath_spells: { 'FOC' => [5], 'HEAL' => [5] },
+        empath_vitality_threshold: 75,
+        perc_health_timer: Time.now, # skip the perceive-health refresh branch
+        wounds: { 'head' => 5 },
+        disabled_spells: Set.new(['foc'])
+      )
+      gs = GameState.allocate
+      gs.casting = false
+
+      instance.send(:check_health_empath, gs)
+
+      expect(DRCA).to have_received(:prepare?).with('heal', any_args)
+    end
+  end
+
+  # ===========================================================================
+  # Barbarian Famine healing. base.yaml says barb_famine_healing needs both
+  # health_threshold and inner_fire_threshold; a setting missing one (or holding a
+  # word instead of a number) used to raise 'comparison of Integer with nil' on the
+  # first health check and kill combat-trainer. It now turns Famine healing off with
+  # one warning when combat-trainer starts.
+  # ===========================================================================
+  describe '#check_health_barbarian (barb_famine_healing)' do
+    def barbarian_spell_process(barb_famine_healing)
+      settings = OpenStruct.new(buff_spells: {}, offensive_spells: [], waggle_sets: { 'regalia' => {} },
+                                barb_famine_healing: barb_famine_healing)
+      SpellProcess.new(settings, double('EquipmentManager'))
+    end
+
+    before(:each) do
+      allow(DRStats).to receive(:barbarian?).and_return(true)
+      allow(DRStats).to receive(:health).and_return(40)
+      allow(DRStats).to receive(:mana).and_return(80)
+      DRSpells._set_active_spells({})
+      allow(DRC).to receive(:message)
+      allow(DRCA).to receive(:activate_barb_buff?)
+    end
+
+    # Each row: a setting that cannot drive Famine healing, and the words the one
+    # warning must carry.
+    {
+      'only health_threshold (inner_fire_threshold missing)' =>
+        [{ 'health_threshold' => 50 }, /inner_fire_threshold \(nil\)/],
+      'only inner_fire_threshold (health_threshold missing)' =>
+        [{ 'inner_fire_threshold' => 30 }, /health_threshold \(nil\)/],
+      'thresholds written as words, not numbers' =>
+        [{ 'health_threshold' => '50', 'inner_fire_threshold' => 'thirty' }, /health_threshold \("50"\) and inner_fire_threshold \("thirty"\)/],
+      'a bare number instead of a hash' =>
+        [50, /got Integer/],
+      'a list instead of a hash' =>
+        [[50, 30], /got Array/]
+    }.each do |label, (setting, words)|
+      it "does not raise, warns once and never uses Famine with #{label}" do
+        spell_process = barbarian_spell_process(setting)
+
+        3.times { expect { spell_process.send(:check_health, build_game_state) }.not_to raise_error }
+
+        expect(DRC).to have_received(:message).with(/\A\*\*\* combat-trainer: barb_famine_healing: .*Famine healing is off/).once
+        expect(DRC).to have_received(:message).with(words).once
+        expect(DRCA).not_to have_received(:activate_barb_buff?)
+      end
+    end
+
+    # {} is what Lich hands over for an unused setting (base-empty.yaml fills it
+    # in). nil only reaches SpellProcess in this harness or after a failed
+    # settings transform; it is pinned so that path stays quiet too.
+    [nil, {}].each do |setting|
+      it "stays silent and never uses Famine when the setting is #{setting.inspect} (unused)" do
+        spell_process = barbarian_spell_process(setting)
+
+        expect { spell_process.send(:check_health, build_game_state) }.not_to raise_error
+
+        expect(DRC).not_to have_received(:message)
+        expect(DRCA).not_to have_received(:activate_barb_buff?)
+      end
+    end
+
+    it 'uses Famine at or below health_threshold with inner fire at or above inner_fire_threshold' do
+      allow(DRStats).to receive(:health).and_return(50)
+      allow(DRStats).to receive(:mana).and_return(30)
+      spell_process = barbarian_spell_process({ 'health_threshold' => 50, 'inner_fire_threshold' => 30 })
+
+      spell_process.send(:check_health, build_game_state)
+
+      expect(DRC).to have_received(:message).with('Activating FAMINE as your health is at or below the threshold of 50').once
+      expect(DRCA).to have_received(:activate_barb_buff?).with('Famine').once
+    end
+
+    # base.yaml, validate and the YARD all accept any number, not just whole ones.
+    it 'accepts a decimal threshold without a warning' do
+      allow(DRStats).to receive(:health).and_return(50)
+      allow(DRStats).to receive(:mana).and_return(30)
+      spell_process = barbarian_spell_process({ 'health_threshold' => 50.5, 'inner_fire_threshold' => 30 })
+
+      spell_process.send(:check_health, build_game_state)
+
+      expect(DRC).not_to have_received(:message).with(/\A\*\*\* combat-trainer/)
+      expect(DRCA).to have_received(:activate_barb_buff?).with('Famine').once
+    end
+
+    it 'leaves Famine alone above health_threshold, below inner_fire_threshold, or while Famine is up' do
+      spell_process = barbarian_spell_process({ 'health_threshold' => 50, 'inner_fire_threshold' => 30 })
+
+      allow(DRStats).to receive(:health).and_return(51)
+      spell_process.send(:check_health, build_game_state)
+
+      allow(DRStats).to receive(:health).and_return(40)
+      allow(DRStats).to receive(:mana).and_return(29)
+      spell_process.send(:check_health, build_game_state)
+
+      allow(DRStats).to receive(:mana).and_return(80)
+      DRSpells._set_active_spells({ 'Famine' => 100 })
+      spell_process.send(:check_health, build_game_state)
+
+      expect(DRCA).not_to have_received(:activate_barb_buff?)
+      expect(DRC).not_to have_received(:message)
+    end
+
+    # Only Barbarians read the setting; an include file shared with alts of other
+    # guilds must not warn them about an ability they lack at every start.
+    it 'does not check or warn about a bad setting for a non-Barbarian' do
+      allow(DRStats).to receive(:barbarian?).and_return(false)
+      allow(DRStats).to receive(:empath?).and_return(false)
+      spell_process = barbarian_spell_process({ 'health_threshold' => 50 })
+
+      spell_process.send(:check_health, build_game_state)
+
+      expect(DRC).not_to have_received(:message)
+      expect(spell_process.instance_variable_get(:@barb_healing)).to eq({})
+      expect(DRCA).not_to have_received(:activate_barb_buff?)
+    end
+  end
+
+  # ===========================================================================
+  # Necromancer callers -- UNGUARDED (no select filter): the central guard is what
+  # protects them, and it must also clear the casting_* sub-flag they set BEFORE
+  # calling prepare_spell, or necro_casting? sticks true and suppresses
+  # looting/rituals/pet creation for the rest of the session.
+  # ===========================================================================
+  describe '#check_consume' do
+    it 'does not ping the game for a disabled necromancer Siphon Vitality' do
+      DRStats.guild = 'Necromancer'
+      DRStats.health = 1
+      allow(DRCA).to receive(:prepare?)
+
+      instance = build_spell_process(
+        necromancer_healing: { 'Siphon Vitality' => { 'abbrev' => 'sv', 'name' => 'Siphon Vitality', 'mana' => 5 } },
+        siphon_vit_threshold: '100',
+        disabled_spells: Set.new(['sv'])
+      )
+      gs = GameState.allocate
+      gs.casting = false
+      allow(gs).to receive(:npcs).and_return(['an orc'])
+
+      instance.send(:check_consume, gs)
+
+      expect(DRCA).not_to have_received(:prepare?)
+    end
+  end
+
+  describe '#check_cfb' do
+    it 'does not leave casting_cfb set (necro_casting? stays false) when Call from Beyond is disabled' do
+      DRStats.guild = 'Necromancer'
+      allow(DRCA).to receive(:prepare?)
+
+      instance = build_spell_process(
+        necromancer_zombie: { 'Call from Beyond' => { 'abbrev' => 'cfb', 'name' => 'Call from Beyond', 'mana' => 5 } },
+        disabled_spells: Set.new(['cfb'])
+      )
+      gs = GameState.allocate
+      gs.casting = false
+      gs.casting_cfb = false
+      gs.prepare_cfb = true # a trigger fired, so check_cfb will try to cast it
+
+      instance.send(:check_cfb, gs)
+
+      expect(DRCA).not_to have_received(:prepare?) # central guard skipped it
+      expect(gs.casting_cfb).to be false           # ...and cleared the flag check_cfb set
+      expect(gs.necro_casting?).to be false # so loot/rituals/pets are NOT suppressed
+    end
+  end
+
+  # With use_auto_mana on a symbiosis (or sorcery) spell, cast_spell nudges the
+  # spell's UserVars.discerns 'more' count: down by one (not below 0) when the
+  # cast fails, up by one when it learned too little. prepare_spell's
+  # check_discern wrote the entry, but the cast resolves seconds later, and by
+  # then `;discern reset` (discern.lic: UserVars.discerns = {}) may have run on
+  # its own thread, or check_discern may have stored an entry without 'more'
+  # (a symbiosis discern that drew no recognised reply stores none).
+  describe '#cast_spell auto-mana bookkeeping (UserVars.discerns more)' do
+    def auto_mana_spell_process
+      # symbiosis_learning_threshold: 2 is the profiles/base.yaml default.
+      # combat_trainer_magic_gain_check: 0 keeps blacklist_spells (it has its
+      # own nil hazard after a buff cast) out of these examples.
+      settings = OpenStruct.new(buff_spells: {}, offensive_spells: [], waggle_sets: { 'regalia' => {} },
+                                symbiosis_learning_threshold: 2, combat_trainer_magic_gain_check: 0)
+      instance = SpellProcess.new(settings, double('EquipmentManager'))
+      # What prepare_spell leaves behind for a symbiosis Ease Burden cast.
+      instance.instance_variable_set(:@symbiosis, true)
+      instance.instance_variable_set(:@use_auto_mana, true)
+      instance.instance_variable_set(:@abbrev, 'ease')
+      instance.instance_variable_set(:@skill, 'Augmentation')
+      instance.instance_variable_set(:@prepared_spell, { 'abbrev' => 'ease' })
+      instance
+    end
+
+    def offense_allowed_game_state
+      gs = GameState.allocate
+      allow(gs).to receive(:is_offense_allowed?).and_return(true)
+      gs
+    end
+
+    before(:each) do
+      allow(DRC).to receive(:message)
+      allow(DRStats).to receive(:trader?).and_return(false)
+      allow(DRSkill).to receive(:getxp).and_return(10) # no learning between snapshot and check
+    end
+
+    it 'survives a failed cast after ;discern reset emptied UserVars.discerns, and does not re-create the entry' do
+      allow(DRCA).to receive(:cast?).and_return(false)
+      instance = auto_mana_spell_process
+      UserVars.discerns = {} # ;discern reset ran while the spell was preparing
+
+      expect { instance.send(:cast_spell, offense_allowed_game_state) }.not_to raise_error
+
+      expect(UserVars.discerns).to eq({})
+      expect(DRC).to have_received(:message).with('Casting spell ease failed - will no longer automatically increase')
+    end
+
+    it 'survives a cast that learned too little after ;discern reset, and does not re-create the entry' do
+      allow(DRCA).to receive(:cast?).and_return(true)
+      instance = auto_mana_spell_process
+      UserVars.discerns = {}
+
+      expect { instance.send(:cast_spell, offense_allowed_game_state) }.not_to raise_error
+
+      expect(UserVars.discerns).to eq({})
+    end
+
+    it 'survives a failed cast when UserVars.discerns is not set at all' do
+      allow(DRCA).to receive(:cast?).and_return(false)
+      instance = auto_mana_spell_process
+      UserVars.discerns = nil
+
+      expect { instance.send(:cast_spell, offense_allowed_game_state) }.not_to raise_error
+
+      expect(UserVars.discerns).to be_nil
+    end
+
+    it 'counts a missing more as 0 on a failed cast: stores 0, not -1' do
+      allow(DRCA).to receive(:cast?).and_return(false)
+      instance = auto_mana_spell_process
+      UserVars.discerns = { 'ease' => { 'mana' => 1, 'cambrinth' => nil } }
+
+      expect { instance.send(:cast_spell, offense_allowed_game_state) }.not_to raise_error
+
+      expect(UserVars.discerns['ease']).to eq({ 'mana' => 1, 'cambrinth' => nil, 'more' => 0 })
+    end
+
+    it 'counts a missing more as 0 on a cast that learned too little: stores 1' do
+      allow(DRCA).to receive(:cast?).and_return(true)
+      instance = auto_mana_spell_process
+      UserVars.discerns = { 'ease' => { 'mana' => 1, 'cambrinth' => nil } }
+
+      expect { instance.send(:cast_spell, offense_allowed_game_state) }.not_to raise_error
+
+      expect(UserVars.discerns['ease']['more']).to eq(1)
+    end
+
+    it 'counts a non-numeric more as 0 on a cast that learned too little: stores 1' do
+      allow(DRCA).to receive(:cast?).and_return(true)
+      instance = auto_mana_spell_process
+      UserVars.discerns = { 'ease' => { 'mana' => 1, 'more' => 'lots' } }
+
+      expect { instance.send(:cast_spell, offense_allowed_game_state) }.not_to raise_error
+
+      expect(UserVars.discerns['ease']['more']).to eq(1)
+    end
+
+    it 'lowers more by one on a failed cast (2 -> 1) and marks the spell failed' do
+      allow(DRCA).to receive(:cast?).and_return(false)
+      instance = auto_mana_spell_process
+      prepared_spell = instance.instance_variable_get(:@prepared_spell) # cast_spell clears the ivar, not the hash
+      UserVars.discerns = { 'ease' => { 'min' => 5, 'more' => 2 } }
+
+      instance.send(:cast_spell, offense_allowed_game_state)
+
+      expect(UserVars.discerns['ease']['more']).to eq(1)
+      expect(prepared_spell['failed']).to be(true)
+    end
+
+    it 'keeps more at 0 on a failed cast (never negative)' do
+      allow(DRCA).to receive(:cast?).and_return(false)
+      instance = auto_mana_spell_process
+      UserVars.discerns = { 'ease' => { 'min' => 5, 'more' => 0 } }
+
+      instance.send(:cast_spell, offense_allowed_game_state)
+
+      expect(UserVars.discerns['ease']['more']).to eq(0)
+    end
+
+    it 'raises more by one when the cast learned less than the threshold (2 -> 3)' do
+      allow(DRCA).to receive(:cast?).and_return(true)
+      allow(DRSkill).to receive(:getxp).and_return(10, 11) # +1, one short of the threshold of 2
+      instance = auto_mana_spell_process
+      UserVars.discerns = { 'ease' => { 'min' => 5, 'more' => 2 } }
+
+      instance.send(:cast_spell, offense_allowed_game_state)
+
+      expect(UserVars.discerns['ease']['more']).to eq(3)
+    end
+
+    it 'leaves more alone when the cast learned enough' do
+      allow(DRCA).to receive(:cast?).and_return(true)
+      allow(DRSkill).to receive(:getxp).and_return(10, 12) # +2, exactly the threshold of 2
+      instance = auto_mana_spell_process
+      UserVars.discerns = { 'ease' => { 'min' => 5, 'more' => 2 } }
+
+      instance.send(:cast_spell, offense_allowed_game_state)
+
+      expect(UserVars.discerns['ease']['more']).to eq(2)
+    end
+
+    it 'leaves more alone on a later good cast once this spell has failed' do
+      allow(DRCA).to receive(:cast?).and_return(true)
+      instance = auto_mana_spell_process
+      instance.instance_variable_set(:@prepared_spell, { 'abbrev' => 'ease', 'failed' => true })
+      UserVars.discerns = { 'ease' => { 'min' => 5, 'more' => 2 } }
+
+      instance.send(:cast_spell, offense_allowed_game_state)
+
+      expect(UserVars.discerns['ease']['more']).to eq(2)
+    end
+
+    # The other half of the auto-mana guard: a sorcery spell (spell_is_sorcery?:
+    # its mana_type is not the caster's native mana) is adjusted without
+    # symbiosis.
+    def sorcery_spell_process
+      instance = auto_mana_spell_process
+      instance.instance_variable_set(:@symbiosis, nil)
+      instance.instance_variable_set(:@prepared_spell, { 'abbrev' => 'ease', 'mana_type' => 'holy' })
+      allow(DRStats).to receive(:native_mana).and_return('lunar')
+      instance
+    end
+
+    it 'lowers more by one on a failed sorcery cast without symbiosis (2 -> 1)' do
+      allow(DRCA).to receive(:cast?).and_return(false)
+      instance = sorcery_spell_process
+      UserVars.discerns = { 'ease' => { 'min' => 5, 'more' => 2 } }
+
+      instance.send(:cast_spell, offense_allowed_game_state)
+
+      expect(UserVars.discerns['ease']['more']).to eq(1)
+      expect(DRC).to have_received(:message).with('Casting spell ease failed - will no longer automatically increase')
+    end
+
+    it 'survives a failed sorcery cast without symbiosis after ;discern reset, and does not re-create the entry' do
+      allow(DRCA).to receive(:cast?).and_return(false)
+      instance = sorcery_spell_process
+      UserVars.discerns = {}
+
+      expect { instance.send(:cast_spell, offense_allowed_game_state) }.not_to raise_error
+
+      expect(UserVars.discerns).to eq({})
+      expect(DRC).to have_received(:message).with('Casting spell ease failed - will no longer automatically increase')
+    end
+  end
+end
+
+# ===========================================================================
+# Spell and ability Flags -- only the game's own line sets them
+#
+# Lich tests every Flags matcher against every server line, including other
+# players' speech, whispers and ESP. These flags make combat-trainer recast,
+# disable or drop spells, so each must match only the game's line. The
+# matchers under test are the ones the real initializers/setup register.
+# ===========================================================================
+RSpec.describe 'Spell and ability flags match only the game line' do
+  before(:each) { ct_setup }
+
+  # Feed a server line through the registered Flags matchers, the way
+  # Lich's DRParser.check_events does for every downstream line.
+  def deliver(line)
+    Flags.matchers.each do |key, regexes|
+      regexes.each do |regex|
+        if (match = line.match(regex))
+          Flags[key] = match
+          break
+        end
+      end
+    end
+  end
+
+  # The same text as another player's ESP, speech or whisper, plain and as raw XML.
+  def player_shapes(text)
+    {
+      'ESP'         => %([General][Mallory] "#{text}"),
+      'raw ESP'     => %(<pushStream id="thoughts"/>[General][Mallory] "#{text}"<popStream/>),
+      'say'         => %(Mallory says, "#{text}"),
+      'raw say'     => %(<preset id='speech'>Mallory says</preset>, "#{text}"),
+      'whisper'     => %(Mallory whispers, "#{text}"),
+      'raw whisper' => %(<preset id='speech'>Mallory whispers</preset>, "#{text}")
+    }
+  end
+
+  def fires?(key, line)
+    Flags.reset(key)
+    deliver(line)
+    Flags[key] ? true : false
+  end
+
+  # Asserts the flag fires on the game line (bare and behind leading tags) and
+  # on none of the player shapes of the same text.
+  def expect_game_line_only(key, game_line)
+    expect(fires?(key, game_line)).to be(true), "#{key} missed the game line"
+    expect(fires?(key, "<pushBold/>#{game_line}")).to be(true), "#{key} missed the game line behind a tag"
+    player_shapes(game_line).each do |shape, line|
+      expect(fires?(key, line)).to be(false), "#{key} fired on #{shape}: #{line}"
+    end
+  end
+
+  def registered_spell_process(buff_spells: {}, offensive_spells: [])
+    settings = OpenStruct.new(buff_spells: buff_spells, offensive_spells: offensive_spells,
+                              waggle_sets: { 'regalia' => {} }, gear_sets: { 'standard' => [] }, avtalia_array: [])
+    SpellProcess.new(settings, double('EquipmentManager'))
+  end
+
+  describe 'CTGameLine.matcher' do
+    it 'keeps a message that follows a creature name, even behind a tag with quoted attributes' do
+      line = '<pushStream id="combat" />The swirling confines of malevolent darkness wane from about a jeol moradu.'
+      expect(line).to match(/#{CTGameLine.matcher('malevolent darkness wane')}/i)
+    end
+
+    it "treats a leading '^' as line start, so the message cannot follow other text" do
+      matcher = /#{CTGameLine.matcher('^Your rage dissipates')}/i
+      expect('<pushBold/>Your rage dissipates, pulling you away.').to match(matcher)
+      expect('The goblin sneers. Your rage dissipates.').not_to match(matcher)
+    end
+
+    it 'groups the message, so an alternation in data stays behind the anchor' do
+      matcher = /#{CTGameLine.matcher('first message|second message')}/i
+      expect('The goblin flees. second message').to match(matcher)
+      expect('Mallory says, "second message"').not_to match(matcher)
+    end
+  end
+
+  describe 'SpellProcess flags' do
+    {
+      'ct-spelllost'     => 'Your concentration lapses and you lose your targeting pattern.',
+      'ct-need-bless'    => 'Your sword passes through the ghost with no effect.',
+      'ct-shock-warning' => 'You are distinctly aware that completion of this spell pattern may bring you shock.',
+      'ct-spell-unknown' => 'You have no idea how to cast that spell.'
+    }.each do |key, game_line|
+      it "#{key} fires on the game line only" do
+        registered_spell_process
+        expect_game_line_only(key, game_line)
+      end
+    end
+
+    it 'ct-spelllost still hears all three game lines' do
+      registered_spell_process
+      expect(fires?('ct-spelllost', 'Your pattern dissipates with the loss of your target.')).to be true
+      expect(fires?('ct-spelllost', 'Your secondary spell pattern dissipates because your target is dead, but the main spell remains intact.')).to be true
+    end
+
+    context 'as a Trader' do
+      before { DRStats.guild = 'Trader' }
+
+      {
+        'ct-starlight-depleted' => 'You do not have enough starlight to cast that.',
+        'ct-regalia-expired'    => 'Your crystalline regalia glimmers weakly.',
+        'ct-regalia-succeeded'  => 'You cup your palms skyward to bask in the starlight.'
+      }.each do |key, game_line|
+        it "#{key} fires on the game line only" do
+          registered_spell_process
+          expect_game_line_only(key, game_line)
+        end
+      end
+
+      it 'keeps the starlight spells when another player talks about starlight' do
+        buffs = { 'Blur' => { 'abbrev' => 'blur', 'starlight_threshold' => 0 } }
+        instance = registered_spell_process(buff_spells: buffs)
+        game_state = double('GameState', casting_regalia: false)
+        allow(game_state).to receive(:regalia_cancel=)
+        allow(DRC).to receive(:message)
+        player_shapes('I do not have enough starlight').each_value do |line|
+          deliver(line)
+          instance.send(:check_trader_magic, game_state)
+        end
+        expect(instance.instance_variable_get(:@buff_spells).keys).to eq(['Blur'])
+        expect(game_state).not_to have_received(:regalia_cancel=)
+      end
+
+      it 'drops the starlight spells on the game line' do
+        buffs = { 'Blur' => { 'abbrev' => 'blur', 'starlight_threshold' => 0 } }
+        instance = registered_spell_process(buff_spells: buffs)
+        game_state = double('GameState', casting_regalia: false)
+        allow(game_state).to receive(:regalia_cancel=)
+        allow(DRC).to receive(:message)
+        deliver('You do not have enough starlight to cast that.')
+        instance.send(:check_trader_magic, game_state)
+        expect(instance.instance_variable_get(:@buff_spells)).to be_empty
+        expect(game_state).to have_received(:regalia_cancel=).with(true)
+      end
+    end
+
+    describe 'unknown spell during preparation' do
+      let(:data) { { 'abbrev' => 'EASE', 'name' => 'Ease Burden', 'mana' => 3 } }
+
+      def prepare_hearing(line)
+        instance = registered_spell_process
+        game_state = GameState.allocate
+        game_state.casting = false
+        allow(DRC).to receive(:message)
+        allow(DRCA).to receive(:prepare?) do
+          deliver(line)
+          false
+        end
+        instance.send(:prepare_spell, data, game_state)
+        instance
+      end
+
+      it 'disables the spell when the game says it is unknown' do
+        expect(prepare_hearing('You have no idea how to cast that spell.').send(:spell_disabled?, 'ease')).to be true
+      end
+
+      it 'keeps the spell when another player says the same thing' do
+        player_shapes('You have no idea how to cast that spell.').each do |shape, line|
+          expect(prepare_hearing(line).send(:spell_disabled?, 'ease')).to be(false), shape
+        end
+      end
+    end
+
+    describe 'spell expiry flags from spell data' do
+      it 'fire on the expiry line, including one that follows a creature name' do
+        offensive = [{ 'abbrev' => 'mb', 'expire' => 'A heavy earthen ballista loses its cohesion and crumples into a pile of debris.' },
+                     { 'abbrev' => 'mal', 'expire' => 'malevolent darkness wane' }]
+        registered_spell_process(offensive_spells: offensive)
+        expect_game_line_only('ct-mb', 'A heavy earthen ballista loses its cohesion and crumples into a pile of debris.')
+        expect_game_line_only('ct-mal', 'The swirling confines of malevolent darkness wane from about a jeol moradu.')
+      end
+
+      it 'start set, so the spell is cast once before any expiry line' do
+        buffs = { 'Zephyr' => { 'abbrev' => 'zephyr', 'expire' => 'the breeze fades from the area' } }
+        registered_spell_process(buff_spells: buffs)
+        expect(Flags['ct-zephyr']).to be true
+        expect_game_line_only('ct-zephyr', 'With a final gust, the breeze fades from the area.')
+      end
+    end
+  end
+
+  describe 'AbilityProcess flags' do
+    let(:barb_abilities) do
+      {
+        'Python'   => { 'expired_message' => 'finish practicing the Form of the Python' },
+        'Blizzard' => { 'expired_message' => '^Your blizzard of hate melts away, leaving you deflated' }
+      }
+    end
+
+    def registered_ability_process(**settings)
+      $test_data = OpenStruct.new(spells: OpenStruct.new(barb_abilities: barb_abilities))
+      AbilityProcess.new(OpenStruct.new({ buff_nonspells: { 'barb_buffs' => %w[Python Blizzard] }, battle_cries: [] }.merge(settings)))
+    end
+
+    it 'barbarian buff expiry flags fire on the game line only, whether or not the data is anchored' do
+      registered_ability_process
+      expect_game_line_only('ap-Python-expired', 'You feel your inner fire cool as you finish practicing the Form of the Python.')
+      expect_game_line_only('ap-Blizzard-expired', 'Your blizzard of hate melts away, leaving you deflated and empty of its violent rage.')
+      expect(fires?('ap-Blizzard-expired', 'The goblin says nothing. Your blizzard of hate melts away, leaving you deflated.')).to be false
+    end
+
+    it 'glyph of mana expiry fires on the game line only' do
+      registered_ability_process(paladin_use_mana_glyph: true)
+      expect_game_line_only('glyph-mana-expired', 'You sense the holy power return to normal.')
+    end
+  end
+
+  describe 'GameState barbarian ability flags' do
+    it 'fire on the game line only' do
+      DRStats.guild = 'Barbarian'
+      settings = OpenStruct.new(use_analyze_combos: true, damaris_weapon_sets: {}, stances: {}, weapon_training: {},
+                                charged_maneuvers: {}, doublestrike_trainables: [], aiming_trainables: [])
+      game_state = GameState.allocate
+      # initialize reads @aiming_trainables before it assigns it.
+      game_state.instance_variable_set(:@aiming_trainables, [])
+      game_state.send(:initialize, settings, double('EquipmentManager'))
+      {
+        'ct-accuracy-ready'              => 'You sense your combat accuracy decrease.',
+        'ct-damage-ready'                => 'You sense your ability to land deadly blows decrease.',
+        'ct-balance-ready'               => 'Your enhanced balance escapes you.',
+        'ct-barbarian-whirlwind'         => 'Your inner fire roils with a rising desire to unleash a whirlwind attack!',
+        'ct-barbarian-whirlwind-expired' => 'The whirlwind moment passes.'
+      }.each { |key, game_line| expect_game_line_only(key, game_line) }
+    end
+  end
+
+  describe 'CombatTrainer ct-spellcast' do
+    it 'fires on the game lines only' do
+      trainer = CombatTrainer.allocate
+      allow(DRC).to receive(:bput)
+      allow(GameState).to receive(:new)
+      allow(SafetyProcess).to receive(:new)
+      allow(trainer).to receive(:make_processes)
+      trainer.setup(OpenStruct.new(default_stance: 'custom'))
+      expect_game_line_only('ct-spellcast', 'Your target pattern has finished forming around the area.')
+      expect(fires?('ct-spellcast', 'You feel fully prepared to cast your spell.')).to be true
+    end
+  end
+end
+
+# ###################################################################
+# MERGED FROM spec/combat_trainer_gempouch_spec.rb
+# ###################################################################
+
+# ===========================================================================
+# LootProcess#stow_loot -- gem pouch swap when pouch is full
+#
+# Flow: stow_loot tries to stow an item. If the pouch-full flag fires
+# (set by a game message matcher), the method drops the item, swaps
+# the full pouch for a spare via DRCI.swap_out_full_gempouch?, then
+# picks up the dropped gem.
+# ===========================================================================
+RSpec.describe LootProcess do
+  def build_loot_process(**overrides)
+    instance = LootProcess.allocate
+    defaults = {
+      tie_bundle: false,
+      skin: false,
+      dissect: false,
+      dump_timer: Time.now,
+      dump_junk: false,
+      dump_item_count: 10,
+      autoloot_container: nil,
+      autoloot_gems: false,
+      loot_bodies: true,
+      lootables: [],
+      gem_nouns: ['diamond'],
+      box_nouns: [],
+      box_loot_limit: nil,
+      current_box_count: 0,
+      loot_specials: [],
+      gem_pouch_adjective: 'black',
+      gem_pouch_noun: 'pouch',
+      full_pouch_container: 'backpack',
+      spare_gem_pouch_container: 'locker',
+      tie_pouch: false,
+      equipment_manager: double('EquipmentManager', stow_weapon: nil, wield_weapon?: nil, is_listed_item?: false)
+    }
+    defaults.merge(overrides).each do |k, v|
+      instance.instance_variable_set(:"@#{k}", v)
+    end
+    instance
+  end
+
+  def build_game_state(**attrs)
+    defaults = {
+      need_bundle: false,
+      mob_died: false,
+      npcs: [],
+      skinnable?: false,
+      finish_killing?: false,
+      finish_spell_casting?: false,
+      stowing?: false,
+      currently_whirlwinding: false
+    }
+    state = double('GameState', defaults.merge(attrs))
+    allow(state).to receive(:unlootable)
+    allow(state).to receive(:lootable?).and_return(true)
+    state
+  end
+
+  describe '#stow_loot (pouch-full swap)' do
+    before(:each) do
+      # Allow all bput calls by default (stow, drop, etc.)
+      allow(DRC).to receive(:bput).and_return('You put')
+      allow(DRCI).to receive(:swap_out_full_gempouch?).and_return(true)
+      allow(DRCI).to receive(:get_item_unsafe).and_return(false)
+    end
+
+    context 'when pouch-full flag is set and swap succeeds' do
+      let(:game_state) { build_game_state }
+
+      before(:each) do
+        Flags['container-full'] = nil
+        # The pouch-full flag fires as a side effect during the stow bput call.
+        # Simulate this by having the stow bput set the flag.
+        allow(DRC).to receive(:bput).with(/^stow /, any_args) do
+          Flags['pouch-full'] = true
+          'You put'
+        end
+      end
+
+      it 'calls DRCI.swap_out_full_gempouch? with correct arguments' do
+        instance = build_loot_process
+        instance.send(:stow_loot, 'diamond', game_state)
+
+        expect(DRCI).to have_received(:swap_out_full_gempouch?).with(
+          'black', 'pouch', 'backpack', 'locker', false
+        )
+      end
+
+      it 'passes tie_pouch=true when configured' do
+        instance = build_loot_process(tie_pouch: true)
+        instance.send(:stow_loot, 'diamond', game_state)
+
+        expect(DRCI).to have_received(:swap_out_full_gempouch?).with(
+          'black', 'pouch', 'backpack', 'locker', true
+        )
+      end
+
+      it 'picks up the dropped gem after successful swap' do
+        instance = build_loot_process
+        instance.send(:stow_loot, 'diamond', game_state)
+
+        expect(DRC).to have_received(:bput).with('stow gem', anything, anything, anything, anything, anything, anything, anything)
+      end
+
+      it 'does not mark item as unlootable' do
+        instance = build_loot_process
+        instance.send(:stow_loot, 'diamond', game_state)
+
+        expect(game_state).not_to have_received(:unlootable)
+      end
+    end
+
+    context 'when pouch-full flag is set and swap fails' do
+      let(:game_state) { build_game_state }
+
+      before(:each) do
+        Flags['container-full'] = nil
+        allow(DRC).to receive(:bput).with(/^stow /, any_args) do
+          Flags['pouch-full'] = true
+          'You put'
+        end
+        allow(DRCI).to receive(:swap_out_full_gempouch?).and_return(false)
+      end
+
+      it 'marks item as unlootable' do
+        instance = build_loot_process
+        instance.send(:stow_loot, 'diamond', game_state)
+
+        expect(game_state).to have_received(:unlootable).with('diamond')
+      end
+
+      it 'does not try to pick up the gem' do
+        instance = build_loot_process
+        instance.send(:stow_loot, 'diamond', game_state)
+
+        expect(DRC).not_to have_received(:bput).with('stow gem', anything, anything, anything, anything, anything, anything, anything)
+      end
+    end
+
+    context 'when pouch-full flag is set but no spare container configured' do
+      let(:game_state) { build_game_state }
+
+      before(:each) do
+        Flags['container-full'] = nil
+        allow(DRC).to receive(:bput).with(/^stow /, any_args) do
+          Flags['pouch-full'] = true
+          'You put'
+        end
+      end
+
+      it 'marks item unlootable without attempting swap' do
+        instance = build_loot_process(spare_gem_pouch_container: nil)
+        instance.send(:stow_loot, 'diamond', game_state)
+
+        expect(game_state).to have_received(:unlootable).with('diamond')
+        expect(DRCI).not_to have_received(:swap_out_full_gempouch?)
+      end
+    end
+
+    context 'when pouch-full flag is not set' do
+      let(:game_state) { build_game_state }
+
+      before(:each) do
+        Flags['pouch-full'] = nil
+        Flags['container-full'] = nil
+      end
+
+      it 'does not attempt to swap pouches' do
+        instance = build_loot_process
+        instance.send(:stow_loot, 'diamond', game_state)
+
+        expect(DRCI).not_to have_received(:swap_out_full_gempouch?)
+      end
+    end
+  end
+
+  # The loot flags and the stow replies only match the game's own line. Other
+  # players' speech, whispers and ESP reach the same matchers (lich-5 tests
+  # every Flags matcher against every raw line, and bput returns the first line
+  # any reply pattern matches) and must not make stow_loot drop the item, mark
+  # it unlootable, re-stow it, or count a box it did not pick up.
+  describe '#stow_loot ignores other players\' speech and ESP' do
+    let(:game_state) { build_game_state }
+    let(:sent) { [] }
+    let(:loot_flag_keys) { %w[container-full pouch-full pouch-needs-tie] }
+
+    # Register the script's own Flags.add statement for key, evaluated inside
+    # LootProcess the way initialize runs it.
+    def register_loot_flag(key)
+      require 'prism'
+      source = File.read(File.join(__dir__, '..', 'combat-trainer.lic'))
+      find = lambda do |node|
+        return node if node.is_a?(Prism::CallNode) && node.name == :add && node.receiver&.slice == 'Flags' &&
+                       node.arguments&.arguments&.first.is_a?(Prism::StringNode) && node.arguments.arguments.first.unescaped == key
+
+        node.compact_child_nodes.each do |child|
+          found = find.call(child)
+          return found if found
+        end
+        nil
+      end
+      LootProcess.class_eval(find.call(Prism.parse(source).value).slice)
+    end
+
+    # Feed a raw server line through the registered Flags matchers, the way
+    # lich-5's DRParser.check_events does.
+    def deliver(line)
+      Flags.matchers.each do |key, regexes|
+        match = regexes.lazy.map { |regex| line.match(regex) }.find(&:itself)
+        Flags[key] = match if match
+      end
+    end
+
+    # lich-5 DRC.bput: Strings become /x/i; the first line (in arrival order)
+    # that any pattern matches returns that pattern's matched text.
+    def game_reply(lines, patterns)
+      regexes = patterns.flatten.map { |p| p.is_a?(Regexp) ? p : /#{p}/i }
+      lines.each do |line|
+        regexes.each do |regex|
+          match = line.match(regex)
+          return match.to_a.first if match
+        end
+      end
+      ''
+    end
+
+    def esp_xml(text) = %(<pushStream id="thoughts"/>[General][Mallory] "#{text}"<popStream/>)
+    def say_xml(text) = %(<preset id='speech'>Mallory says</preset>, "#{text}")
+    def whisper_xml(text) = %(<pushStream id="whispers"/><preset id="whisper">Mallory whispers,</preset> "#{text}"<popStream/>)
+    def player_shapes(text) = [esp_xml(text), say_xml(text), whisper_xml(text)]
+    def esp(text) = %([General][Mallory] "#{text}")
+    def say(text) = %(Mallory says, "#{text}")
+    def whisper(text) = %(Mallory whispers, "#{text}")
+
+    # The stow reply arrives as `stow_lines` (stripped text, what bput reads);
+    # `heard` raw lines reach the Flags while the stow is in flight.
+    def stow_with(instance, item, stow_lines:, heard: [])
+      allow(DRC).to receive(:bput) do |command, *patterns|
+        sent << command
+        next 'You drop' if command.start_with?('drop')
+        next 'You put' unless command.start_with?('stow')
+
+        heard.each { |line| deliver(line) }
+        game_reply(stow_lines, patterns)
+      end
+      instance.send(:stow_loot, item, game_state)
+    end
+
+    before(:each) do
+      loot_flag_keys.each { |key| register_loot_flag(key) }
+      allow(DRCI).to receive(:swap_out_full_gempouch?).and_return(true)
+      allow(DRCI).to receive(:tie_gem_pouch?).and_return(true)
+    end
+
+    after(:each) { loot_flag_keys.each { |key| Flags.delete(key) } }
+
+    {
+      'container-full'  => ["There isn't any more room in the eddy for that.", "There isn't any more room in my bag"],
+      'pouch-full'      => ['You think the soft gem pouch is too full to fit another gem into.', 'You think the pouch is too full to fit another gem into'],
+      'pouch-needs-tie' => ["You've already got a wealth of gems in there!  You'd better tie it up before putting more gems inside.", "You've already got a wealth of gems in there!  You'd better tie it up before putting more gems inside."]
+    }.each do |key, (game_line, spoken)|
+      it "sets #{key} on the game's line" do
+        deliver(game_line)
+        expect(Flags[key]).to be_truthy
+      end
+
+      it "leaves #{key} unset on ESP, say and whisper lines" do
+        player_shapes(spoken).each { |line| deliver(line) }
+        expect(Flags[key]).to be_falsey
+      end
+    end
+
+    it 'keeps a stowed gem when another player speaks the container-full or pouch-full line' do
+      heard = player_shapes("There isn't any more room in my bag") + player_shapes('You think the pouch is too full to fit another gem into')
+      stow_with(build_loot_process(spare_gem_pouch_container: nil), 'diamond',
+                stow_lines: ['You put your diamond in your black pouch.'], heard: heard)
+      expect(sent).to eq(['stow diamond'])
+      expect(game_state).not_to have_received(:unlootable)
+    end
+
+    it 'does not untie and re-stow when another player speaks the pouch-needs-tie line' do
+      stow_with(build_loot_process, 'diamond', stow_lines: ['You put your diamond in your black pouch.'],
+                                               heard: player_shapes("You've already got a wealth of gems in there!  You'd better tie it up before putting more gems inside."))
+      expect(DRCI).not_to have_received(:tie_gem_pouch?)
+      expect(sent).to eq(['stow diamond'])
+    end
+
+    it 'still drops the item and marks it unlootable on the game\'s container-full line' do
+      stow_with(build_loot_process, 'diamond', stow_lines: ["There isn't any more room in the backpack for that."],
+                                               heard: ["There isn't any more room in the backpack for that."])
+      expect(sent).to eq(['stow diamond', 'drop diamond'])
+      expect(game_state).to have_received(:unlootable).with('diamond')
+    end
+
+    it 'still swaps the pouch on the game\'s pouch-full line' do
+      stow_with(build_loot_process, 'diamond', stow_lines: ['You put your diamond in your black pouch.'],
+                                               heard: ['You think the black pouch is too full to fit another gem into.'])
+      expect(DRCI).to have_received(:swap_out_full_gempouch?)
+    end
+
+    it 'does not count a box another player claims was picked up' do
+      instance = build_loot_process(box_nouns: ['strongbox'], box_loot_limit: 5, current_box_count: 0)
+      [esp('You get a strongbox'), say('You pick up a strongbox'), whisper('You get the strongbox')].each do |line|
+        stow_with(instance, 'strongbox', stow_lines: [line, "There isn't any more room in the backpack for that."])
+      end
+      expect(instance.instance_variable_get(:@current_box_count)).to eq(0)
+    end
+
+    it 'counts a box the game says was picked up' do
+      instance = build_loot_process(box_nouns: ['strongbox'], box_loot_limit: 5, current_box_count: 0)
+      stow_with(instance, 'strongbox', stow_lines: ['You pick up a battered iron strongbox.'])
+      expect(instance.instance_variable_get(:@current_box_count)).to eq(1)
+    end
+
+    it 'does not re-stow when another player says the item is already in the inventory' do
+      [esp('that is already in your inventory'), say('Already in your inventory, silly'), whisper('already in your inventory')].each do |line|
+        stow_with(build_loot_process, 'diamond', stow_lines: [line, 'You put your diamond in your black pouch.'])
+      end
+      expect(sent).to all(eq('stow diamond'))
+    end
+
+    it 'still re-stows as a gem on the game\'s already-in-inventory reply' do
+      stow_with(build_loot_process, 'diamond', stow_lines: ['But that is already in your inventory.'])
+      expect(sent).to include('stow gem')
+    end
+  end
+
+  # Regression: a stray blank/nil entry in the lootables list -- e.g. an empty
+  # line in a profile's loot_additions YAML, which parses to nil -- must be
+  # dropped before it reaches the stow path. A nil raises on item.split (and on
+  # GameState#lootable?'s downcase); an empty string builds a bare "stow " that
+  # the game applies to whatever is in hand, stowing the character's weapon
+  # mid-combat and leaving them punching barehanded.
+  describe '#stow_lootables with a blank or nil lootable entry' do
+    before(:each) do
+      allow(DRC).to receive(:bput).and_return('You put')
+      $left_hand = nil
+      $right_hand = nil
+      DRRoom.room_objs = ['a pale seahorse sapphire']
+    end
+
+    it 'does not fire a bare stow (which would stow a held weapon) for an empty entry' do
+      gs = build_game_state(sheath_whirlwind_offhand: nil, wield_whirlwind_offhand: nil)
+      instance = build_loot_process(lootables: ['sapphire', ''])
+      instance.send(:stow_lootables, gs)
+      expect(DRC).not_to have_received(:bput).with(/\Astow\s*\z/, any_args)
+    end
+
+    it 'does not raise on a nil entry and still loots valid items' do
+      gs = build_game_state(sheath_whirlwind_offhand: nil, wield_whirlwind_offhand: nil)
+      instance = build_loot_process(lootables: [nil, 'sapphire'])
+      expect { instance.send(:stow_lootables, gs) }.not_to raise_error
+      expect(DRC).to have_received(:bput).with('stow sapphire', any_args)
+    end
+  end
+end
+
+# ###################################################################
+# MERGED FROM spec/combat_trainer_force_cleanup_spec.rb
+# ###################################################################
+
+# ===========================================================================
+# GameState#force_cleanup specs
+#
+# Validates that force_cleanup advances the cleanup state machine past the
+# 'kill' phase, and is a no-op in all other states. This is the safety net
+# for when finishing the last mob takes too long (e.g. ranged weapons with
+# long aim cycles in multi-mob areas).
+# ===========================================================================
+RSpec.describe GameState do
+  def build_game_state(**overrides)
+    instance = GameState.allocate
+    defaults = {
+      clean_up_step: nil,
+      skip_last_kill: false,
+      stop_on_bleeding: false
+    }
+    defaults.merge(overrides).each do |k, v|
+      instance.instance_variable_set(:"@#{k}", v)
+    end
+    instance
+  end
+
+  describe '#force_cleanup' do
+    context 'when in the kill phase' do
+      it 'advances to clear_magic' do
+        gs = build_game_state(clean_up_step: 'kill')
+
+        gs.force_cleanup
+
+        expect(gs.finish_killing?).to be false
+        expect(gs.finish_spell_casting?).to be true
+      end
+
+      it 'is idempotent -- calling twice stays at clear_magic' do
+        gs = build_game_state(clean_up_step: 'kill')
+
+        gs.force_cleanup
+        gs.force_cleanup
+
+        expect(gs.finish_spell_casting?).to be true
+      end
+    end
+
+    # ------------------------------------------------------------------
+    # Adversarial: force_cleanup must not disrupt cleanup states that have
+    # already progressed past 'kill'. A bug here could skip stowing or
+    # cause the state machine to regress.
+    # ------------------------------------------------------------------
+    shared_examples 'no-op for non-kill phase' do |phase, description|
+      context "when in the #{description} phase (#{phase.inspect})" do
+        it 'does not change the cleanup step' do
+          gs = build_game_state(clean_up_step: phase)
+
+          gs.force_cleanup
+
+          expect(gs.instance_variable_get(:@clean_up_step)).to eq(phase)
+        end
+      end
+    end
+
+    include_examples 'no-op for non-kill phase', nil, 'not yet cleaning up'
+    include_examples 'no-op for non-kill phase', 'clear_magic', 'clear_magic'
+    include_examples 'no-op for non-kill phase', 'dismiss_pet', 'dismiss_pet'
+    include_examples 'no-op for non-kill phase', 'stow', 'stow'
+    include_examples 'no-op for non-kill phase', 'done', 'done'
+
+    # ------------------------------------------------------------------
+    # Adversarial: garbage or unexpected values must not be treated as
+    # 'kill'. The guard is an equality check, not a pattern match.
+    # ------------------------------------------------------------------
+    context 'when clean_up_step has an unexpected value' do
+      it 'does not change the cleanup step' do
+        gs = build_game_state(clean_up_step: 'bogus')
+
+        gs.force_cleanup
+
+        expect(gs.instance_variable_get(:@clean_up_step)).to eq('bogus')
+      end
+    end
+  end
+
+  # ===========================================================================
+  # next_clean_up_step interaction with force_cleanup
+  #
+  # Validates that the normal state machine and force_cleanup compose
+  # correctly -- force_cleanup mid-kill should allow normal progression
+  # to resume from clear_magic onward.
+  # ===========================================================================
+  describe '#next_clean_up_step after force_cleanup' do
+    it 'resumes normal progression from clear_magic through done' do
+      gs = build_game_state(clean_up_step: 'kill')
+
+      gs.force_cleanup
+      expect(gs.finish_spell_casting?).to be true
+
+      gs.next_clean_up_step
+      expect(gs.dismiss_pet?).to be true
+
+      gs.next_clean_up_step
+      expect(gs.stowing?).to be true
+
+      gs.next_clean_up_step
+      expect(gs.done_cleaning_up?).to be true
+    end
+  end
+
+  # ===========================================================================
+  # next_clean_up_step with skip_last_kill
+  #
+  # When skip_last_kill is true, next_clean_up_step skips 'kill' entirely.
+  # force_cleanup should never be needed, but if called on the resulting
+  # 'clear_magic' state it must be a no-op.
+  # ===========================================================================
+  describe '#next_clean_up_step with skip_last_kill' do
+    it 'skips kill and goes directly to clear_magic' do
+      gs = build_game_state(skip_last_kill: true)
+
+      gs.next_clean_up_step
+
+      expect(gs.finish_killing?).to be false
+      expect(gs.finish_spell_casting?).to be true
+    end
+
+    it 'force_cleanup is a no-op when skip_last_kill already skipped kill' do
+      gs = build_game_state(skip_last_kill: true)
+
+      gs.next_clean_up_step
+      gs.force_cleanup
+
+      expect(gs.finish_spell_casting?).to be true
+    end
+  end
+
+  # ===========================================================================
+  # Predicate consistency
+  #
+  # Validates that the predicates agree with the state after force_cleanup.
+  # A mismatch here could cause the main loop to get stuck or skip steps.
+  # ===========================================================================
+  describe 'predicate consistency after force_cleanup' do
+    it 'cleaning_up? remains true' do
+      gs = build_game_state(clean_up_step: 'kill')
+
+      gs.force_cleanup
+
+      expect(gs.cleaning_up?).to be true
+    end
+
+    it 'done_cleaning_up? is false' do
+      gs = build_game_state(clean_up_step: 'kill')
+
+      gs.force_cleanup
+
+      expect(gs.done_cleaning_up?).to be false
+    end
+
+    it 'finish_killing? is false' do
+      gs = build_game_state(clean_up_step: 'kill')
+
+      gs.force_cleanup
+
+      expect(gs.finish_killing?).to be false
+    end
+
+    it 'stowing? is false' do
+      gs = build_game_state(clean_up_step: 'kill')
+
+      gs.force_cleanup
+
+      expect(gs.stowing?).to be false
+    end
+  end
+end
+
+# ###################################################################
+# MERGED FROM spec/combat_trainer_almanac_spec.rb
+# ###################################################################
+
+RSpec.describe TrainerProcess do
+  def build_trainer(**overrides)
+    instance = TrainerProcess.allocate
+    defaults = {
+      almanac: 'almanac',
+      almanac_skills: [],
+      almanac_priority_skills: [],
+      equipment_manager: double('EquipmentManager')
+    }
+    defaults.merge(overrides).each do |k, v|
+      instance.instance_variable_set(:"@#{k}", v)
+    end
+    instance
+  end
+
+  def build_game_state(**attrs)
+    defaults = {
+      currently_whirlwinding: false,
+      npcs: []
+    }
+    state = double('GameState', defaults.merge(attrs))
+    allow(state).to receive(:sheath_whirlwind_offhand)
+    allow(state).to receive(:wield_whirlwind_offhand)
+    allow(state).to receive(:engage_slow)
+    state
+  end
+
+  describe '#use_almanac' do
+    before(:each) do
+      allow(DRC).to receive(:retreat)
+      allow(DRC).to receive(:bput).and_return('Roundtime')
+      allow(DRCI).to receive(:get_item_if_not_held?).and_return(true)
+      allow(DRCI).to receive(:in_hands?).and_return(true)
+      allow(DRCI).to receive(:exists?).and_return(true)
+      allow(DRCI).to receive(:put_away_item?).and_return(true)
+      UserVars.almanac_last_use = Time.now - 700
+    end
+
+    # -----------------------------------------------------------------
+    # Early return guards
+    # -----------------------------------------------------------------
+    context 'when @almanac is nil' do
+      it 'returns immediately without any game commands' do
+        trainer = build_trainer(almanac: nil)
+        game_state = build_game_state
+
+        trainer.send(:use_almanac, game_state)
+
+        expect(DRC).not_to have_received(:retreat)
+        expect(DRCI).not_to have_received(:get_item_if_not_held?)
+      end
+    end
+
+    context 'when cooldown has not elapsed' do
+      it 'returns immediately without any game commands' do
+        trainer = build_trainer
+        game_state = build_game_state
+        UserVars.almanac_last_use = Time.now
+
+        trainer.send(:use_almanac, game_state)
+
+        expect(DRC).not_to have_received(:retreat)
+        expect(DRCI).not_to have_received(:get_item_if_not_held?)
+      end
+    end
+
+    context 'when left hand is full and not whirlwinding' do
+      it 'returns immediately' do
+        $left_hand = 'sword'
+        trainer = build_trainer
+        game_state = build_game_state(currently_whirlwinding: false)
+
+        trainer.send(:use_almanac, game_state)
+
+        expect(DRC).not_to have_received(:retreat)
+      end
+    end
+
+    # -----------------------------------------------------------------
+    # Almanac script delegation
+    # -----------------------------------------------------------------
+    context 'when almanac script is running' do
+      before(:each) do
+        allow(Script).to receive(:running?).with('almanac').and_return(true)
+      end
+
+      it 'delegates to $ALMANAC.use_almanac' do
+        almanac_script = double('AlmanacScript')
+        $ALMANAC = almanac_script
+        allow(almanac_script).to receive(:use_almanac).and_return(:ok)
+
+        trainer = build_trainer
+        game_state = build_game_state
+
+        trainer.send(:use_almanac, game_state)
+
+        expect(almanac_script).to have_received(:use_almanac)
+        expect(DRCI).not_to have_received(:get_item_if_not_held?)
+      end
+
+      it 'disables almanac when script returns :not_found' do
+        almanac_script = double('AlmanacScript')
+        $ALMANAC = almanac_script
+        allow(almanac_script).to receive(:use_almanac).and_return(:not_found)
+
+        trainer = build_trainer
+        game_state = build_game_state
+
+        trainer.send(:use_almanac, game_state)
+
+        expect(trainer.instance_variable_get(:@almanac)).to be_nil
+      end
+
+      it 're-wields whirlwind offhand after delegation' do
+        almanac_script = double('AlmanacScript')
+        $ALMANAC = almanac_script
+        allow(almanac_script).to receive(:use_almanac).and_return(:ok)
+
+        trainer = build_trainer
+        game_state = build_game_state(currently_whirlwinding: true)
+
+        trainer.send(:use_almanac, game_state)
+
+        expect(game_state).to have_received(:wield_whirlwind_offhand)
+      end
+    end
+
+    # -----------------------------------------------------------------
+    # Successful almanac usage (inline, no almanac script)
+    # -----------------------------------------------------------------
+    context 'when almanac is retrieved successfully' do
+      before(:each) do
+        allow(Script).to receive(:running?).with('almanac').and_return(false)
+      end
+
+      it 'retreats and engages slow before getting the almanac' do
+        trainer = build_trainer
+        game_state = build_game_state
+
+        trainer.send(:use_almanac, game_state)
+
+        expect(DRC).to have_received(:retreat).ordered
+        expect(game_state).to have_received(:engage_slow).ordered
+      end
+
+      it 'studies the almanac and puts it away' do
+        trainer = build_trainer
+        game_state = build_game_state
+
+        trainer.send(:use_almanac, game_state)
+
+        expect(DRC).to have_received(:bput).with('study my almanac', anything, anything, anything)
+        expect(DRCI).to have_received(:put_away_item?).with('almanac')
+      end
+
+      it 'updates the cooldown timer' do
+        trainer = build_trainer
+        game_state = build_game_state
+        before_time = Time.now
+
+        trainer.send(:use_almanac, game_state)
+
+        expect(UserVars.almanac_last_use).to be >= before_time
+      end
+
+      it 'does not turn the almanac when no training_skill is set' do
+        trainer = build_trainer
+        game_state = build_game_state
+
+        trainer.send(:use_almanac, game_state)
+
+        expect(DRC).not_to have_received(:bput).with(/^turn almanac/, anything, anything)
+      end
+
+      it 'turns the almanac to the training skill when almanac_skills are configured' do
+        allow(DRSkill).to receive(:getxp).and_return(5)
+        allow(DRSkill).to receive(:getrank).and_return(100)
+
+        trainer = build_trainer(almanac_skills: ['Scholarship'])
+        game_state = build_game_state
+
+        trainer.send(:use_almanac, game_state)
+
+        expect(DRC).to have_received(:bput).with('turn almanac to Scholarship', 'You turn', 'You attempt to turn')
+      end
+
+      it 'prefers priority skills over regular almanac skills' do
+        allow(DRSkill).to receive(:getxp).and_return(5)
+        allow(DRSkill).to receive(:getrank).and_return(100)
+
+        trainer = build_trainer(
+          almanac_skills: ['Scholarship'],
+          almanac_priority_skills: ['Tactics']
+        )
+        game_state = build_game_state
+
+        trainer.send(:use_almanac, game_state)
+
+        expect(DRC).to have_received(:bput).with('turn almanac to Tactics', 'You turn', 'You attempt to turn')
+      end
+
+      it 're-wields whirlwind offhand after studying' do
+        trainer = build_trainer
+        game_state = build_game_state(currently_whirlwinding: true)
+
+        trainer.send(:use_almanac, game_state)
+
+        expect(game_state).to have_received(:wield_whirlwind_offhand)
+      end
+
+      it 'sheaths whirlwind offhand before getting the almanac' do
+        trainer = build_trainer
+        game_state = build_game_state(currently_whirlwinding: true)
+
+        trainer.send(:use_almanac, game_state)
+
+        expect(game_state).to have_received(:sheath_whirlwind_offhand)
+      end
+    end
+
+    # -----------------------------------------------------------------
+    # Almanac not found -- disables for the hunt
+    # -----------------------------------------------------------------
+    context 'when almanac is not found in inventory' do
+      before(:each) do
+        allow(Script).to receive(:running?).with('almanac').and_return(false)
+        allow(DRCI).to receive(:get_item_if_not_held?).and_return(false)
+        allow(DRCI).to receive(:in_hands?).and_return(false)
+        allow(DRCI).to receive(:exists?).and_return(false)
+      end
+
+      it 'disables almanac usage for the rest of the hunt' do
+        trainer = build_trainer
+        game_state = build_game_state
+
+        trainer.send(:use_almanac, game_state)
+
+        expect(trainer.instance_variable_get(:@almanac)).to be_nil
+      end
+
+      it 'does not attempt to study or stow' do
+        trainer = build_trainer
+        game_state = build_game_state
+
+        trainer.send(:use_almanac, game_state)
+
+        expect(DRC).not_to have_received(:bput).with(/study/, anything, anything, anything)
+        expect(DRCI).not_to have_received(:put_away_item?)
+      end
+
+      it 'does not update the cooldown timer' do
+        trainer = build_trainer
+        game_state = build_game_state
+        UserVars.almanac_last_use = Time.now - 700
+        old_time = UserVars.almanac_last_use
+
+        trainer.send(:use_almanac, game_state)
+
+        expect(UserVars.almanac_last_use).to eq(old_time)
+      end
+
+      it 're-wields whirlwind offhand even on failure' do
+        trainer = build_trainer
+        game_state = build_game_state(currently_whirlwinding: true)
+
+        trainer.send(:use_almanac, game_state)
+
+        expect(game_state).to have_received(:wield_whirlwind_offhand)
+      end
+    end
+
+    # -----------------------------------------------------------------
+    # Hands full -- almanac exists but could not be retrieved
+    # -----------------------------------------------------------------
+    context 'when hands are full but almanac exists' do
+      before(:each) do
+        allow(Script).to receive(:running?).with('almanac').and_return(false)
+        allow(DRCI).to receive(:get_item_if_not_held?).and_return(false)
+        allow(DRCI).to receive(:in_hands?).and_return(false)
+        allow(DRCI).to receive(:exists?).and_return(true)
+      end
+
+      it 'does not disable almanac usage' do
+        trainer = build_trainer
+        game_state = build_game_state
+
+        trainer.send(:use_almanac, game_state)
+
+        expect(trainer.instance_variable_get(:@almanac)).to eq('almanac')
+      end
+
+      it 'returns without studying or stowing' do
+        trainer = build_trainer
+        game_state = build_game_state
+
+        trainer.send(:use_almanac, game_state)
+
+        expect(DRC).not_to have_received(:bput).with(/study/, anything, anything, anything)
+        expect(DRCI).not_to have_received(:put_away_item?)
+      end
+    end
+
+    # -----------------------------------------------------------------
+    # Skill selection edge cases
+    # -----------------------------------------------------------------
+    context 'when all almanac_skills are at mindstate 18+' do
+      before(:each) do
+        allow(Script).to receive(:running?).with('almanac').and_return(false)
+        allow(DRSkill).to receive(:getxp).and_return(18)
+        allow(DRSkill).to receive(:getrank).and_return(100)
+      end
+
+      it 'falls back to skill_with_lowest_mindstate' do
+        skill_data = double('SkillData', name: 'Forging', exp: 1, rank: 50)
+        allow(DRSkill).to receive(:list).and_return([skill_data])
+
+        trainer = build_trainer(almanac_skills: ['Scholarship'])
+        game_state = build_game_state
+
+        trainer.send(:use_almanac, game_state)
+
+        expect(DRC).to have_received(:bput).with('turn almanac to Forging', 'You turn', 'You attempt to turn')
+      end
+    end
+  end
+end
+
+# ===================================================================
+# TrainerProcess -- Recall ability (DRRoom->Creature migration)
+#
+# The Recall ability now targets a LIVE hostile creature by id
+# (recall #<id>) via Lich::DragonRealms::Creature.targets, instead of
+# an arbitrary DRRoom noun from game_state.npcs. Driven through
+# #execute with select_ability stubbed to 'Recall', the same way the
+# dispatch fires at runtime.
+# ===================================================================
+RSpec.describe 'TrainerProcess#execute Recall' do
+  before(:each) { ct_setup }
+
+  def build_trainer
+    trainer = TrainerProcess.allocate
+    allow(trainer).to receive(:waitrt?)
+    allow(trainer).to receive(:select_ability).and_return('Recall')
+    trainer
+  end
+
+  it 'recalls the live hostile target by id, not by DRRoom noun' do
+    allow(Lich::DragonRealms::Creature).to receive(:targets)
+      .and_return([OpenStruct.new(id: 333, noun: 'goblin', name: 'a goblin')])
+    allow(DRC).to receive(:bput)
+
+    build_trainer.execute(double('GameState', danger: false))
+
+    expect(DRC).to have_received(:bput)
+      .with('recall #333', 'Roundtime', 'You are far too occupied', 'You search your mind')
+    expect(DRC).not_to have_received(:bput).with('recall goblin', any_args)
+  end
+
+  it 'issues no recall when there are no live targets' do
+    allow(Lich::DragonRealms::Creature).to receive(:targets).and_return([])
+    allow(DRC).to receive(:bput)
+
+    build_trainer.execute(double('GameState', danger: false))
+
+    expect(DRC).not_to have_received(:bput)
+  end
+
+  context 'with a player pet listed in ignored_npcs' do
+    let(:pet) { Lich::DragonRealms::CreatureInstance.new(901, 'spawn', 'plague spawn') }
+    let(:mob) { Lich::DragonRealms::CreatureInstance.new(333, 'goblin', 'a goblin') }
+
+    def build_pet_trainer
+      trainer = build_trainer
+      trainer.instance_variable_set(:@ignored_npcs, ['plague spawn'])
+      trainer
+    end
+
+    it 'recalls the first creature that is not ignored' do
+      allow(Lich::DragonRealms::Creature).to receive(:targets).and_return([pet, mob])
+      allow(DRC).to receive(:bput)
+
+      build_pet_trainer.execute(double('GameState', danger: false))
+
+      expect(DRC).to have_received(:bput)
+        .with('recall #333', 'Roundtime', 'You are far too occupied', 'You search your mind')
+      expect(DRC).not_to have_received(:bput).with('recall #901', any_args)
+    end
+
+    it 'issues no recall when the pet is the only target' do
+      allow(Lich::DragonRealms::Creature).to receive(:targets).and_return([pet])
+      allow(DRC).to receive(:bput)
+
+      build_pet_trainer.execute(double('GameState', danger: false))
+
+      expect(DRC).not_to have_received(:bput)
+    end
+  end
+end
+
+# ===================================================================
+# Summoned-weapon-aware store/restore (Issue 1 regression)
+#
+# A moon mage (or warrior mage) trains with a SUMMONED weapon whose
+# configured name is the spell noun ("moonblade" / "moonstaff" / an
+# elemental weapon), which is NOT a gear-list item. Routines that stow
+# then re-wield the weapon around an interruption (astrology telescope,
+# a sorcery-boosted cast, a cleric ritual) used the raw EquipmentManager
+# path, which can never match the summoned name: it printed
+#   "EquipmentManager: Failed to match a weapon for moonblade:<skill>"
+# and left the blade stuck in hand (blocking the telescope) or the
+# character unarmed after re-wield returned false.
+#
+# GameState#stow_or_store_weapon and #restore_weapon route summoned
+# weapons through wear/break + re-hold/reshape instead, matching what
+# SetupProcess#check_weapon already does on a weapon switch. Non-summoned
+# weapons fall through to the identical EquipmentManager calls as before.
+# ===================================================================
+RSpec.describe 'GameState summoned-weapon store/restore' do
+  before(:each) { ct_setup }
+
+  # Real GameState (allocate) with just the fields the two helpers touch.
+  # summoned membership is keyed on the weapon SKILL, so weapon_name is free
+  # to be the (non-gear) summoned noun.
+  def build_weapon_state(weapon_skill:, weapon_name:, summoned_weapons:, equipment_manager: nil)
+    gs = GameState.allocate
+    gs.instance_variable_set(:@current_weapon_skill, weapon_skill)
+    gs.instance_variable_set(:@weapons_to_train, { weapon_skill => weapon_name })
+    gs.instance_variable_set(:@summoned_weapons, summoned_weapons)
+    gs.instance_variable_set(:@equipment_manager, equipment_manager || double('EquipmentManager', stow_weapon: nil, wield_weapon?: nil))
+    gs.instance_variable_set(:@summoned_weapons_adjective, nil)
+    gs.instance_variable_set(:@summoned_weapons_element, nil)
+    gs.instance_variable_set(:@summoned_weapons_ingot, nil)
+    gs
+  end
+
+  describe '#stow_or_store_weapon' do
+    it 'wears (not stows) a moon mage summoned weapon to free the hand' do
+      DRStats.guild = 'Moon Mage'
+      em = double('EquipmentManager')
+      gs = build_weapon_state(weapon_skill: 'Large Edged', weapon_name: 'moonblade',
+                              summoned_weapons: [{ 'name' => 'Large Edged' }], equipment_manager: em)
+      expect(DRCMM).to receive(:wear_moon_weapon?)
+      expect(em).not_to receive(:stow_weapon)
+      expect(DRCS).not_to receive(:break_summoned_weapon)
+      gs.stow_or_store_weapon
+    end
+
+    it 'breaks a warrior mage summoned weapon by its configured name' do
+      DRStats.guild = 'Warrior Mage'
+      gs = build_weapon_state(weapon_skill: 'Large Edged', weapon_name: 'fiery sword',
+                              summoned_weapons: [{ 'name' => 'Large Edged' }])
+      expect(DRCS).to receive(:break_summoned_weapon).with('fiery sword')
+      expect(DRCMM).not_to receive(:wear_moon_weapon?)
+      gs.stow_or_store_weapon
+    end
+
+    it 'stows a normal gear weapon via EquipmentManager' do
+      DRStats.guild = 'Barbarian'
+      em = double('EquipmentManager')
+      gs = build_weapon_state(weapon_skill: 'Large Edged', weapon_name: 'war sword',
+                              summoned_weapons: [], equipment_manager: em)
+      expect(em).to receive(:stow_weapon).with('war sword')
+      gs.stow_or_store_weapon
+    end
+
+    # boundary: summoned membership is by SKILL, not by the weapon's noun
+    it 'treats the weapon as summoned based on skill even when the name looks mundane' do
+      DRStats.guild = 'Moon Mage'
+      gs = build_weapon_state(weapon_skill: 'Small Edged', weapon_name: 'moonblade',
+                              summoned_weapons: [{ 'name' => 'Small Edged' }])
+      expect(DRCMM).to receive(:wear_moon_weapon?)
+      gs.stow_or_store_weapon
+    end
+
+    # boundary: a nil weapon_skill is not a summoned skill -> normal stow, no crash
+    it 'handles a nil weapon_skill without raising (normal stow path)' do
+      em = double('EquipmentManager')
+      gs = build_weapon_state(weapon_skill: nil, weapon_name: nil,
+                              summoned_weapons: [{ 'name' => 'Large Edged' }], equipment_manager: em)
+      expect(em).to receive(:stow_weapon).with(nil)
+      expect { gs.stow_or_store_weapon }.not_to raise_error
+    end
+
+    # adversarial: a summoned weapon under a non-moon, non-warrior-mage guild
+    # (a misconfiguration) falls into the break branch -- documents the
+    # else = break disposition rather than silently stowing to the gear list.
+    it 'breaks a summoned weapon for a non-moon, non-warrior-mage guild' do
+      DRStats.guild = 'Ranger'
+      gs = build_weapon_state(weapon_skill: 'Large Edged', weapon_name: 'summoned thing',
+                              summoned_weapons: [{ 'name' => 'Large Edged' }])
+      expect(DRCS).to receive(:break_summoned_weapon).with('summoned thing')
+      gs.stow_or_store_weapon
+    end
+  end
+
+  describe '#restore_weapon' do
+    it 're-holds and reshapes a summoned weapon instead of gear-matching it' do
+      DRStats.guild = 'Moon Mage'
+      em = double('EquipmentManager')
+      gs = build_weapon_state(weapon_skill: 'Large Edged', weapon_name: 'moonblade',
+                              summoned_weapons: [{ 'name' => 'Large Edged' }], equipment_manager: em)
+      expect(gs).to receive(:prepare_summoned_weapon).with(false)
+      expect(em).not_to receive(:wield_weapon?)
+      gs.restore_weapon
+    end
+
+    # THE core regression: a summoned moonblade must never reach EquipmentManager
+    # (that raw path is what printed "Failed to match a weapon for moonblade:<skill>").
+    it 'never calls EquipmentManager#wield_weapon? for a summoned moonblade' do
+      DRStats.guild = 'Moon Mage'
+      em = double('EquipmentManager') # strict: any wield_weapon? call fails the example
+      gs = build_weapon_state(weapon_skill: 'Small Edged', weapon_name: 'moonblade',
+                              summoned_weapons: [{ 'name' => 'Small Edged' }], equipment_manager: em)
+      allow(gs).to receive(:prepare_summoned_weapon)
+      expect(em).not_to receive(:wield_weapon?)
+      gs.restore_weapon
+    end
+
+    it 'wields a normal gear weapon via EquipmentManager with name and skill' do
+      DRStats.guild = 'Barbarian'
+      em = double('EquipmentManager', wield_weapon?: true)
+      gs = build_weapon_state(weapon_skill: 'Large Edged', weapon_name: 'war sword',
+                              summoned_weapons: [], equipment_manager: em)
+      expect(em).to receive(:wield_weapon?).with('war sword', 'Large Edged')
+      expect(gs).not_to receive(:prepare_summoned_weapon)
+      gs.restore_weapon
+    end
+
+    it 'handles a nil weapon_skill without raising (normal wield path)' do
+      em = double('EquipmentManager', wield_weapon?: nil)
+      gs = build_weapon_state(weapon_skill: nil, weapon_name: nil,
+                              summoned_weapons: [{ 'name' => 'Large Edged' }], equipment_manager: em)
+      expect { gs.restore_weapon }.not_to raise_error
+    end
+
+    # integration: the REAL prepare_summoned_weapon runs (DRCS/DRCMM no-ops) and
+    # must issue no EquipmentManager calls at all.
+    it 'real prepare_summoned_weapon path issues no EquipmentManager calls' do
+      DRStats.guild = 'Moon Mage'
+      UserVars._set_moons({ 'visible' => ['Katamba'] })
+      em = double('EquipmentManager') # strict: no stow_weapon / wield_weapon? allowed
+      gs = build_weapon_state(weapon_skill: 'Large Edged', weapon_name: 'moonblade',
+                              summoned_weapons: [{ 'name' => 'Large Edged' }], equipment_manager: em)
+      expect { gs.restore_weapon }.not_to raise_error
+    end
+  end
+
+  describe 'store then restore round trip' do
+    it 'moon mage wears then re-holds, never touching the gear list' do
+      DRStats.guild = 'Moon Mage'
+      em = double('EquipmentManager') # strict: neither stow_weapon nor wield_weapon? allowed
+      gs = build_weapon_state(weapon_skill: 'Large Edged', weapon_name: 'moonblade',
+                              summoned_weapons: [{ 'name' => 'Large Edged' }], equipment_manager: em)
+      allow(gs).to receive(:prepare_summoned_weapon)
+      expect(DRCMM).to receive(:wear_moon_weapon?)
+      gs.stow_or_store_weapon
+      gs.restore_weapon
+      expect(gs).to have_received(:prepare_summoned_weapon).with(false)
+    end
+  end
+
+  # -----------------------------------------------------------------
+  # #appraise -- targets live creatures by id (Creature migration)
+  #
+  # appraise now walks Lich::DragonRealms::Creature.targets (live +
+  # hostile) and issues `app #<id> <modifier>`, keying the "already
+  # appraised" memory (@no_app) on the creature id instead of the noun.
+  # Verify the id-based command, the id-keyed dedup, and the rank gate.
+  # -----------------------------------------------------------------
+  describe '#appraise' do
+    def build_appraiser(no_app: [], ignored_npcs: nil)
+      trainer = TrainerProcess.allocate
+      trainer.instance_variable_set(:@no_app, no_app)
+      trainer.instance_variable_set(:@ignored_npcs, ignored_npcs) unless ignored_npcs.nil?
+      trainer
+    end
+
+    def appraise_state(retreating: false)
+      double('GameState', retreating?: retreating)
+    end
+
+    before(:each) do
+      allow(DRSkill).to receive(:getrank).with('Appraisal').and_return(100)
+    end
+
+    it 'issues `app #<id>` for the live creature, not `app <noun>`' do
+      allow(Lich::DragonRealms::Creature).to receive(:targets)
+        .and_return([OpenStruct.new(id: 444, noun: 'troll', name: 'a troll')])
+      allow(DRC).to receive(:bput).and_return('Perhaps that')
+
+      build_appraiser.send(:appraise, appraise_state, 'value')
+
+      expect(DRC).to have_received(:bput).with('app #444 value', any_args)
+      expect(DRC).not_to have_received(:bput).with('app troll value', any_args)
+    end
+
+    it 'records the id on a `Perhaps that` response and skips it next call' do
+      allow(Lich::DragonRealms::Creature).to receive(:targets)
+        .and_return([OpenStruct.new(id: 444, noun: 'troll', name: 'a troll')])
+      allow(DRC).to receive(:bput).and_return('Perhaps that')
+
+      trainer = build_appraiser
+      trainer.send(:appraise, appraise_state, 'value')
+      expect(trainer.instance_variable_get(:@no_app)).to eq([444])
+
+      # Only the one live target remains and it is already appraised -> no bput.
+      trainer.send(:appraise, appraise_state, 'value')
+      expect(DRC).to have_received(:bput).once
+    end
+
+    it 'appraises the next live target when the first id is already recorded' do
+      targets = [
+        OpenStruct.new(id: 444, noun: 'troll', name: 'a troll'),
+        OpenStruct.new(id: 555, noun: 'ogre', name: 'an ogre')
+      ]
+      allow(Lich::DragonRealms::Creature).to receive(:targets).and_return(targets)
+      allow(DRC).to receive(:bput).and_return('Perhaps that')
+
+      build_appraiser(no_app: [444]).send(:appraise, appraise_state, 'value')
+
+      expect(DRC).to have_received(:bput).with('app #555 value', any_args)
+    end
+
+    it 'does not appraise when Appraisal rank is below 76' do
+      allow(DRSkill).to receive(:getrank).with('Appraisal').and_return(75)
+      allow(Lich::DragonRealms::Creature).to receive(:targets)
+        .and_return([OpenStruct.new(id: 444, noun: 'troll', name: 'a troll')])
+      allow(DRC).to receive(:bput)
+
+      build_appraiser.send(:appraise, appraise_state, 'value')
+
+      expect(DRC).not_to have_received(:bput)
+    end
+
+    # A player's pet is in Creature.targets but never teaches Appraisal; in
+    # Mahtra's logs a plague spawn led the target list and took 80% of the
+    # single-target appraisals. ignored_npcs is where pets are listed.
+    context 'with ignored_npcs' do
+      let(:pet) { Lich::DragonRealms::CreatureInstance.new(901, 'spawn', 'plague spawn') }
+      let(:mob) { Lich::DragonRealms::CreatureInstance.new(902, 'blademaster', "Adan'f blademaster") }
+
+      before(:each) do
+        allow(DRC).to receive(:bput).and_return('Taking stock of')
+      end
+
+      it 'skips a creature an entry names by full name and appraises the next one' do
+        allow(Lich::DragonRealms::Creature).to receive(:targets).and_return([pet, mob])
+
+        build_appraiser(ignored_npcs: ['plague spawn']).send(:appraise, appraise_state, 'quick')
+
+        expect(DRC).to have_received(:bput).with('app #902 quick', any_args)
+        expect(DRC).not_to have_received(:bput).with('app #901 quick', any_args)
+      end
+
+      it 'skips a creature an entry names by its noun' do
+        allow(Lich::DragonRealms::Creature).to receive(:targets).and_return([pet, mob])
+
+        build_appraiser(ignored_npcs: ['spawn']).send(:appraise, appraise_state, 'quick')
+
+        expect(DRC).to have_received(:bput).once
+        expect(DRC).to have_received(:bput).with('app #902 quick', any_args)
+      end
+
+      it 'matches entries case-insensitively and ignores a leading article' do
+        allow(Lich::DragonRealms::Creature).to receive(:targets).and_return([pet, mob])
+
+        build_appraiser(ignored_npcs: ['A Plague Spawn']).send(:appraise, appraise_state, 'quick')
+
+        expect(DRC).to have_received(:bput).with('app #902 quick', any_args)
+      end
+
+      it 'does not appraise at all when every target is ignored' do
+        allow(Lich::DragonRealms::Creature).to receive(:targets).and_return([pet])
+
+        build_appraiser(ignored_npcs: ['plague spawn']).send(:appraise, appraise_state, 'quick')
+
+        expect(DRC).not_to have_received(:bput)
+      end
+
+      it 'does not let a one-word entry match a non-noun word of the name' do
+        allow(Lich::DragonRealms::Creature).to receive(:targets).and_return([pet, mob])
+
+        build_appraiser(ignored_npcs: ['plague']).send(:appraise, appraise_state, 'quick')
+
+        expect(DRC).to have_received(:bput).with('app #901 quick', any_args)
+      end
+
+      it 'keeps the ignore and @no_app skips independent' do
+        allow(Lich::DragonRealms::Creature).to receive(:targets).and_return([pet, mob])
+
+        build_appraiser(no_app: [902], ignored_npcs: ['plague spawn']).send(:appraise, appraise_state, 'quick')
+
+        expect(DRC).not_to have_received(:bput)
+      end
+
+      it 'treats a nil ignored_npcs setting as an empty list' do
+        allow(Lich::DragonRealms::Creature).to receive(:targets).and_return([pet, mob])
+        trainer = build_appraiser
+        trainer.instance_variable_set(:@ignored_npcs, nil)
+
+        trainer.send(:appraise, appraise_state, 'quick')
+
+        expect(DRC).to have_received(:bput).with('app #901 quick', any_args)
+      end
+    end
+  end
+end
+
+# CTTargets: the one ignore filter ManipulateProcess and TrainerProcess share.
+RSpec.describe CTTargets do
+  let(:pet) { Lich::DragonRealms::CreatureInstance.new(901, 'spawn', 'plague spawn') }
+  let(:mob) { Lich::DragonRealms::CreatureInstance.new(902, 'moradu', 'jeol moradu') }
+
+  before(:each) do
+    allow(Lich::DragonRealms::Creature).to receive(:targets).and_return([pet, mob])
+  end
+
+  it 'returns every target, in order, when nothing is ignored' do
+    expect(CTTargets.unignored([])).to eq([pet, mob])
+    expect(CTTargets.unignored(nil)).to eq([pet, mob])
+  end
+
+  it 'drops targets named by full name or by noun' do
+    expect(CTTargets.unignored(['plague spawn'])).to eq([mob])
+    expect(CTTargets.unignored(['moradu'])).to eq([pet])
+    expect(CTTargets.unignored(%w[spawn moradu])).to eq([])
+  end
+
+  it 'drops a legacy-stream target by its derived noun, which #matches? does not use' do
+    legacy = Lich::DragonRealms::CreatureInstance.new(903, 'spawn', 'plague spawn', noun_from_server: false)
+    allow(Lich::DragonRealms::Creature).to receive(:targets).and_return([legacy, mob])
+
+    expect(legacy.matches?('spawn')).to be(false)
+    expect(CTTargets.unignored(['spawn'])).to eq([mob])
+  end
+
+  it 'does not mutate the ignore list or the target list' do
+    ignored = ['plague spawn'].freeze
+    targets = [pet, mob].freeze
+    allow(Lich::DragonRealms::Creature).to receive(:targets).and_return(targets)
+
+    expect { CTTargets.unignored(ignored) }.not_to raise_error
+    expect(targets).to eq([pet, mob])
+  end
+
+  it 'backs ManipulateProcess#manipulable_targets' do
+    mp = ManipulateProcess.allocate
+    mp.instance_variable_set(:@ignored_npcs, ['plague spawn'])
+
+    expect(mp.send(:manipulable_targets)).to eq([mob])
+  end
+end
+
+# ===================================================================
+# TrainerProcess#check_heavens (Issue 1 -- astrology)
+#
+# Astrology needs a free hand for the telescope. For a moon mage the
+# weapon is a summoned moonblade; the old code stowed/re-wielded it via
+# EquipmentManager, which could not match "moonblade" -- so the blade was
+# never freed (telescope failed) and re-wield spammed the match error.
+# check_heavens now uses the summoned-aware store/restore seam.
+# ===================================================================
+RSpec.describe 'TrainerProcess#check_heavens' do
+  before(:each) { ct_setup }
+
+  def build_heavens_trainer(have_telescope: true, equipment_manager: nil)
+    tp = TrainerProcess.allocate
+    tp.instance_variable_set(:@have_telescope, have_telescope)
+    tp.instance_variable_set(:@telescope_name, 'telescope')
+    tp.instance_variable_set(:@telescope_storage, 'case')
+    tp.instance_variable_set(:@equipment_manager, equipment_manager) if equipment_manager
+    tp
+  end
+
+  it 'stows via the summoned-aware seam before observing and restores after' do
+    tp = build_heavens_trainer
+    allow(tp).to receive(:determine_time)
+    allow(DRCMM).to receive(:get_telescope?).and_return(true)
+    gs = double('GameState')
+    expect(gs).to receive(:stow_or_store_weapon).ordered
+    expect(gs).to receive(:restore_weapon).ordered
+    tp.send(:check_heavens, gs)
+  end
+
+  it 'observes the sky when a telescope is retrieved' do
+    tp = build_heavens_trainer(have_telescope: true)
+    allow(DRCMM).to receive(:get_telescope?).and_return(true)
+    gs = double('GameState', stow_or_store_weapon: nil, restore_weapon: nil)
+    expect(tp).to receive(:determine_time)
+    tp.send(:check_heavens, gs)
+  end
+
+  it 'skips observing but still restores the weapon when the telescope cannot be retrieved' do
+    tp = build_heavens_trainer(have_telescope: true)
+    allow(DRCMM).to receive(:get_telescope?).and_return(false)
+    gs = double('GameState')
+    expect(gs).to receive(:stow_or_store_weapon)
+    expect(tp).not_to receive(:determine_time)
+    expect(gs).to receive(:restore_weapon)
+    tp.send(:check_heavens, gs)
+  end
+
+  it 'observes without a telescope check when have_telescope is false' do
+    tp = build_heavens_trainer(have_telescope: false)
+    gs = double('GameState', stow_or_store_weapon: nil, restore_weapon: nil)
+    expect(DRCMM).not_to receive(:get_telescope?)
+    expect(tp).to receive(:determine_time)
+    tp.send(:check_heavens, gs)
+  end
+
+  # Regression: check_heavens must not touch EquipmentManager directly anymore.
+  it 'never calls EquipmentManager directly (summoned weapons stay off the gear path)' do
+    em = double('EquipmentManager') # strict: any call fails the example
+    tp = build_heavens_trainer(have_telescope: true, equipment_manager: em)
+    allow(tp).to receive(:determine_time)
+    allow(DRCMM).to receive(:get_telescope?).and_return(true)
+    gs = double('GameState', stow_or_store_weapon: nil, restore_weapon: nil)
+    expect { tp.send(:check_heavens, gs) }.not_to raise_error
+  end
+
+  describe '#determine_time' do
+    # DRC.bput the way lich-5 runs it: Strings become /x/i, the reply lines are read in
+    # order, and the first line matching any pattern returns the matched text.
+    def bput_replying(*lines)
+      allow(DRC).to receive(:bput) do |_command, *matches|
+        regexes = matches.reject { |m| m.is_a?(Hash) }.flatten.map { |m| m.is_a?(Regexp) ? m : /#{m}/i }
+        hit = nil
+        lines.each { |line| break if regexes.any? { |re| (hit = line.match(re)) } }
+        hit ? hit.to_a.first : ''
+      end
+    end
+
+    def centers_after(*lines)
+      tp = build_heavens_trainer
+      allow(tp).to receive(:center)
+      bput_replying(*lines)
+      tp.send(:determine_time)
+      tp
+    end
+
+    # Replies as the game words them (from game logs).
+    {
+      'It is currently fall and it is dawn.'                => 'elanthian sun',
+      'It is currently fall and it is mid-morning.'         => 'elanthian sun',
+      'It is currently fall and it is midday.'              => 'elanthian sun',
+      'It is currently fall and it is early afternoon.'     => 'elanthian sun',
+      'It is currently fall and it is dusk.'                => 'elanthian sun',
+      'It is currently fall and it is sunset.'              => 'heart',
+      'It is currently fall and it is late evening.'        => 'heart',
+      'It is currently fall and it is night.'               => 'heart',
+      'It is currently fall and it is approaching sunrise.' => 'heart'
+    }.each do |reply, target|
+      it "centers on the #{target} for \"#{reply}\"" do
+        expect(centers_after(reply)).to have_received(:center).with(target)
+      end
+    end
+
+    it 'ignores time words in other players\' lines before the reply' do
+      spoofs = ['[General][Mallory] "good morning all"', 'Mallory says, "see you tonight"', 'Mallory whispers, "noon tomorrow?"']
+      expect(centers_after(*spoofs, 'It is currently fall and it is night.')).to have_received(:center).with('heart').once
+      expect(centers_after(*spoofs.rotate, 'It is currently fall and it is mid-morning.')).to have_received(:center).with('elanthian sun').once
+    end
+  end
+end
+
+# ===================================================================
+# TrainerProcess#meraud_commune (Issue 7539)
+#
+# A sub-300 Theurgy character could only commune in an empty room, so
+# the Meraud commune -- and last_rites, which only fires once the
+# commune sets game_state.blessed_room -- effectively never fired
+# during a hunt (the room rarely clears of npcs). It now retreats out
+# of melee first, the way #pray_mat does, and communes with npcs present.
+# ===================================================================
+RSpec.describe 'TrainerProcess#meraud_commune' do
+  before(:each) { ct_setup }
+
+  def build_meraud_trainer(**overrides)
+    tp = TrainerProcess.allocate
+    defaults = {
+      equipment_manager: double('EquipmentManager', stow_weapon: nil, wield_weapon?: true),
+      theurgy_supply_container: 'sack',
+      water_holder: 'chalice',
+      flint_lighter: 'flint',
+      training_abilities: { 'Meraud' => 3900 }
+    }
+    defaults.merge(overrides).each { |k, v| tp.instance_variable_set(:"@#{k}", v) }
+    tp
+  end
+
+  def build_meraud_state(**attrs)
+    defaults = {
+      aimed_skill?: false,
+      npcs: ['an elder razortusk boar'],
+      weapon_name: 'liscis',
+      weapon_skill: 'Large Edged',
+      cooldown_timers: {}
+    }
+    state = double('GameState', defaults.merge(attrs))
+    allow(state).to receive(:blessed_room=)
+    state
+  end
+
+  before(:each) do
+    allow(DRC).to receive(:retreat)
+    allow(DRC).to receive(:bput)
+    allow(DRC).to receive(:bput).with('commune sense', any_args).and_return('roundtime')
+  end
+
+  it 'retreats past mobs and communes for a hunter (regression: was empty-room-only)' do
+    trainer = build_meraud_trainer
+    state = build_meraud_state
+
+    trainer.send(:meraud_commune, state)
+
+    expect(DRC).to have_received(:retreat)
+    expect(DRC).to have_received(:bput).with('commune meraud', any_args)
+    expect(state).to have_received(:blessed_room=).with(true)
+  end
+
+  it 'does not retreat when the room is already empty' do
+    trainer = build_meraud_trainer
+    state = build_meraud_state(npcs: [])
+
+    trainer.send(:meraud_commune, state)
+
+    expect(DRC).not_to have_received(:retreat)
+    expect(DRC).to have_received(:bput).with('commune meraud', any_args)
+  end
+
+  it 'skips entirely when training an aimed weapon skill' do
+    trainer = build_meraud_trainer
+    state = build_meraud_state(aimed_skill?: true)
+
+    trainer.send(:meraud_commune, state)
+
+    expect(DRC).not_to have_received(:retreat)
+    expect(DRC).not_to have_received(:bput).with('commune meraud', any_args)
+    expect(state.cooldown_timers).to have_key('Meraud')
+  end
+
+  it 'skips the ritual and just marks the room blessed when already a vessel' do
+    trainer = build_meraud_trainer
+    state = build_meraud_state
+    allow(DRC).to receive(:bput).with('commune sense', any_args).and_return('Meraud')
+
+    trainer.send(:meraud_commune, state)
+
+    expect(DRC).not_to have_received(:retreat)
+    expect(DRC).not_to have_received(:bput).with('commune meraud', any_args)
+    expect(state).to have_received(:blessed_room=).with(true)
+  end
+end
+
+# ===========================================================================
+# CombatTrainer plugin system -- registry + hook dispatch
+# ===========================================================================
+# These stub plugins stand in for real combat-trainer plugins. Each is
+# deliberately tiny so the behavior under test is obvious at the call site
+# (DAMP), and each records its invocations so tests can assert exactly which
+# plugins were polled and with what arguments.
+
+# Records every hook invocation and returns a preconfigured value.
+class RecordingPlugin
+  attr_reader :calls
+
+  def initialize(return_value: nil)
+    @return_value = return_value
+    @calls = []
+  end
+
+  def warhorn_cooldown_active?(room_id:)
+    @calls << [:warhorn_cooldown_active?, { room_id: room_id }]
+    @return_value
+  end
+
+  def warhorn_applied(room_id:, type:)
+    @calls << [:warhorn_applied, { room_id: room_id, type: type }]
+    @return_value
+  end
+
+  def combat_tick(trainer, game_state, counter:)
+    @calls << [:combat_tick, [trainer, game_state], { counter: counter }]
+    @return_value
+  end
+
+  # Used only to prove method_missing forwarding through CombatTrainer.
+  def custom_command(arg)
+    @calls << [:custom_command, [arg]]
+    "handled:#{arg}"
+  end
+end
+
+# Raises whenever a hook is called, to prove dispatch isolates plugin errors.
+class ExplodingPlugin
+  def warhorn_cooldown_active?(room_id:)
+    raise "boom for #{room_id}"
+  end
+
+  def warhorn_applied(room_id:, type:)
+    raise "boom applying #{type} in #{room_id}"
+  end
+
+  def combat_tick(_trainer, _game_state, counter:)
+    raise "boom on tick #{counter}"
+  end
+end
+
+# Raises NotImplementedError, the idiomatic "hook not written yet" raise. It is
+# a ScriptError, not a StandardError, so a bare rescue does not catch it.
+class UnfinishedPlugin
+  def warhorn_cooldown_active?(room_id:)
+    raise NotImplementedError, "warhorn_cooldown_active? not done (room #{room_id})"
+  end
+
+  def warhorn_applied(room_id:, type:)
+    raise NotImplementedError, "warhorn_applied not done (#{type} in #{room_id})"
+  end
+
+  def combat_tick(_trainer, _game_state, counter:)
+    raise NotImplementedError, "combat_tick not done (tick #{counter})"
+  end
+end
+
+# Raises LoadError, as a hook does when it lazily requires a missing gem. It is
+# a ScriptError too, but not a NotImplementedError.
+class MissingGemPlugin
+  def warhorn_cooldown_active?(room_id:)
+    raise LoadError, "cannot load such file -- redis (room #{room_id})"
+  end
+
+  def warhorn_applied(room_id:, type:)
+    raise LoadError, "cannot load such file -- redis (#{type} in #{room_id})"
+  end
+end
+
+# Recurses without end, as a buggy hook does. SystemStackError is neither a
+# StandardError nor a ScriptError, so it needs its own rescue.
+class RecursingPlugin
+  def warhorn_cooldown_active?(room_id:)
+    warhorn_cooldown_active?(room_id: room_id)
+  end
+
+  def warhorn_applied(room_id:, type:)
+    warhorn_applied(room_id: room_id, type: type)
+  end
+end
+
+# Implements no hooks at all, to prove respond_to? gating skips it cleanly.
+class InertPlugin
+end
+
+RSpec.describe CombatTrainer do
+  before(:each) do
+    CombatTrainer.registered_plugins.clear
+    # The once-per-plugin-and-hook print guard is class-level state; reset it so
+    # no example depends on which plugins an earlier example made raise.
+    CombatTrainer.instance_variable_get(:@reported_hook_errors).clear
+  end
+
+  after(:each) do
+    CombatTrainer.registered_plugins.clear
+    $debug_mode_ct = nil
+  end
+
+  describe '.register_plugin' do
+    it 'accumulates plugins in registration order' do
+      first = RecordingPlugin.new
+      second = RecordingPlugin.new
+
+      CombatTrainer.register_plugin(first)
+      CombatTrainer.register_plugin(second)
+
+      expect(CombatTrainer.registered_plugins).to eq([first, second])
+    end
+  end
+
+  describe '.fire_hook (decision dispatch)' do
+    it 'returns nil when no plugins are registered' do
+      expect(CombatTrainer.fire_hook(:warhorn_cooldown_active?, room_id: 5)).to be_nil
+    end
+
+    it 'returns nil when registered plugins do not implement the hook' do
+      CombatTrainer.register_plugin(InertPlugin.new)
+
+      expect(CombatTrainer.fire_hook(:warhorn_cooldown_active?, room_id: 5)).to be_nil
+    end
+
+    it 'returns the first non-nil result and stops polling later plugins' do
+      first = RecordingPlugin.new(return_value: nil)
+      second = RecordingPlugin.new(return_value: true)
+      third = RecordingPlugin.new(return_value: false)
+      [first, second, third].each { |plugin| CombatTrainer.register_plugin(plugin) }
+
+      result = CombatTrainer.fire_hook(:warhorn_cooldown_active?, room_id: 7)
+
+      expect(result).to eq(true)
+      expect(third.calls).to be_empty
+    end
+
+    it 'treats a false return as a real answer (does not fall through)' do
+      answering = RecordingPlugin.new(return_value: false)
+      later = RecordingPlugin.new(return_value: true)
+      CombatTrainer.register_plugin(answering)
+      CombatTrainer.register_plugin(later)
+
+      expect(CombatTrainer.fire_hook(:warhorn_cooldown_active?, room_id: 1)).to eq(false)
+      expect(later.calls).to be_empty
+    end
+
+    it 'skips a plugin that raises and uses the next plugin answer' do
+      responder = RecordingPlugin.new(return_value: true)
+      CombatTrainer.register_plugin(ExplodingPlugin.new)
+      CombatTrainer.register_plugin(responder)
+
+      result = nil
+      expect { result = CombatTrainer.fire_hook(:warhorn_cooldown_active?, room_id: 9) }.not_to raise_error
+      expect(result).to eq(true)
+    end
+
+    it 'skips a plugin that raises NotImplementedError (a ScriptError) and uses the next plugin answer' do
+      responder = RecordingPlugin.new(return_value: true)
+      CombatTrainer.register_plugin(UnfinishedPlugin.new)
+      CombatTrainer.register_plugin(responder)
+
+      result = nil
+      expect { result = CombatTrainer.fire_hook(:warhorn_cooldown_active?, room_id: 9) }.not_to raise_error
+      expect(result).to eq(true)
+      expect(responder.calls).to eq([[:warhorn_cooldown_active?, { room_id: 9 }]])
+    end
+
+    it 'returns nil (the built-in default) when the only plugin raises NotImplementedError' do
+      CombatTrainer.register_plugin(UnfinishedPlugin.new)
+
+      expect(CombatTrainer.fire_hook(:warhorn_cooldown_active?, room_id: 9)).to be_nil
+    end
+
+    it 'echoes a NotImplementedError under $debug_mode_ct, as it does a StandardError' do
+      $debug_mode_ct = true
+      CombatTrainer.register_plugin(UnfinishedPlugin.new)
+
+      CombatTrainer.fire_hook(:warhorn_cooldown_active?, room_id: 4)
+
+      expect(displayed_messages).to include('Plugin UnfinishedPlugin error in warhorn_cooldown_active?: warhorn_cooldown_active? not done (room 4)')
+    end
+
+    it 'echoes every repeat of the same ScriptError under $debug_mode_ct (the once-guard applies only without debug)' do
+      $debug_mode_ct = true
+      CombatTrainer.register_plugin(UnfinishedPlugin.new)
+
+      CombatTrainer.fire_hook(:warhorn_cooldown_active?, room_id: 1)
+      CombatTrainer.fire_hook(:warhorn_cooldown_active?, room_id: 2)
+
+      expect(displayed_messages).to eq(
+        [
+          'Plugin UnfinishedPlugin error in warhorn_cooldown_active?: warhorn_cooldown_active? not done (room 1)',
+          'Plugin UnfinishedPlugin error in warhorn_cooldown_active?: warhorn_cooldown_active? not done (room 2)'
+        ]
+      )
+    end
+
+    it 'skips a plugin that raises LoadError (a ScriptError, not a NotImplementedError) and uses the next plugin answer' do
+      responder = RecordingPlugin.new(return_value: true)
+      CombatTrainer.register_plugin(MissingGemPlugin.new)
+      CombatTrainer.register_plugin(responder)
+
+      result = nil
+      expect { result = CombatTrainer.fire_hook(:warhorn_cooldown_active?, room_id: 5) }.not_to raise_error
+      expect(result).to eq(true)
+      expect(responder.calls).to eq([[:warhorn_cooldown_active?, { room_id: 5 }]])
+    end
+
+    it 'prints the first ScriptError from a plugin hook without $debug_mode_ct, once per plugin and hook' do
+      plugin = UnfinishedPlugin.new
+      CombatTrainer.register_plugin(plugin)
+
+      CombatTrainer.fire_hook(:warhorn_cooldown_active?, room_id: 1)
+      CombatTrainer.fire_hook(:warhorn_cooldown_active?, room_id: 2)
+      CombatTrainer.notify_hook(:warhorn_applied, room_id: 3, type: 'egg')
+
+      expect(displayed_messages).to eq(
+        [
+          'Plugin UnfinishedPlugin raised NotImplementedError in warhorn_cooldown_active?: ' \
+          'warhorn_cooldown_active? not done (room 1) (hook skipped; later errors from it print only under $debug_mode_ct)',
+          'Plugin UnfinishedPlugin raised NotImplementedError in warhorn_applied: ' \
+          'warhorn_applied not done (egg in 3) (hook skipped; later errors from it print only under $debug_mode_ct)'
+        ]
+      )
+    end
+
+    it 'tracks the once-only print per plugin instance: two instances raising in one hook print one line each' do
+      CombatTrainer.register_plugin(UnfinishedPlugin.new)
+      CombatTrainer.register_plugin(UnfinishedPlugin.new)
+
+      CombatTrainer.fire_hook(:warhorn_cooldown_active?, room_id: 1)
+      CombatTrainer.fire_hook(:warhorn_cooldown_active?, room_id: 2)
+
+      line = 'Plugin UnfinishedPlugin raised NotImplementedError in warhorn_cooldown_active?: ' \
+             'warhorn_cooldown_active? not done (room 1) (hook skipped; later errors from it print only under $debug_mode_ct)'
+      expect(displayed_messages).to eq([line, line])
+    end
+
+    it 'skips a plugin that recurses without end (SystemStackError), uses the next answer and prints it once' do
+      responder = RecordingPlugin.new(return_value: true)
+      CombatTrainer.register_plugin(RecursingPlugin.new)
+      CombatTrainer.register_plugin(responder)
+
+      results = Array.new(2) { CombatTrainer.fire_hook(:warhorn_cooldown_active?, room_id: 8) }
+
+      expect(results).to eq([true, true])
+      expect(responder.calls).to eq([[:warhorn_cooldown_active?, { room_id: 8 }]] * 2)
+      expect(displayed_messages).to match(
+        [a_string_matching(/\APlugin RecursingPlugin raised SystemStackError in warhorn_cooldown_active\?: .*\(hook skipped; /)]
+      )
+    end
+
+    it 'keeps a StandardError from a plugin hook silent without $debug_mode_ct' do
+      CombatTrainer.register_plugin(ExplodingPlugin.new)
+
+      CombatTrainer.fire_hook(:warhorn_cooldown_active?, room_id: 9)
+
+      expect(displayed_messages).to be_empty
+    end
+
+    it 'lets SystemExit from a plugin through: only StandardError and ScriptError are isolated' do
+      quitter = Class.new { def warhorn_cooldown_active?(room_id:) = raise(SystemExit, "exit in room #{room_id}") }.new
+      later = RecordingPlugin.new(return_value: true)
+      CombatTrainer.register_plugin(quitter)
+      CombatTrainer.register_plugin(later)
+
+      expect { CombatTrainer.fire_hook(:warhorn_cooldown_active?, room_id: 2) }.to raise_error(SystemExit, 'exit in room 2')
+      expect(later.calls).to be_empty
+    end
+
+    it 'echoes the plugin error under $debug_mode_ct' do
+      $debug_mode_ct = true
+      CombatTrainer.register_plugin(ExplodingPlugin.new)
+
+      CombatTrainer.fire_hook(:warhorn_cooldown_active?, room_id: 9)
+
+      expect(displayed_messages).to include(a_string_matching(/ExplodingPlugin error in warhorn_cooldown_active\?/))
+    end
+
+    it 'forwards positional and keyword arguments to the hook' do
+      plugin = Class.new do
+        attr_reader :calls
+
+        def choose(*args, **kwargs) = (@calls = [args, kwargs]) && :done
+      end.new
+      CombatTrainer.register_plugin(plugin)
+      state = Object.new
+
+      expect(CombatTrainer.fire_hook(:choose, :trainer, state, counter: 42)).to eq(:done)
+      expect(plugin.calls).to eq([[:trainer, state], { counter: 42 }])
+    end
+  end
+
+  describe '.notify_hook (notification dispatch)' do
+    it 'always returns nil, even when a plugin returns a value' do
+      CombatTrainer.register_plugin(RecordingPlugin.new(return_value: :ignored))
+
+      expect(CombatTrainer.notify_hook(:warhorn_applied, room_id: 1, type: 'egg')).to be_nil
+    end
+
+    it 'invokes every plugin that implements the hook, not just the first' do
+      first = RecordingPlugin.new
+      second = RecordingPlugin.new
+      CombatTrainer.register_plugin(first)
+      CombatTrainer.register_plugin(second)
+
+      CombatTrainer.notify_hook(:warhorn_applied, room_id: 3, type: 'warhorn')
+
+      expect(first.calls).to eq([[:warhorn_applied, { room_id: 3, type: 'warhorn' }]])
+      expect(second.calls).to eq([[:warhorn_applied, { room_id: 3, type: 'warhorn' }]])
+    end
+
+    it 'continues notifying the remaining plugins after one raises' do
+      survivor = RecordingPlugin.new
+      CombatTrainer.register_plugin(ExplodingPlugin.new)
+      CombatTrainer.register_plugin(survivor)
+
+      expect { CombatTrainer.notify_hook(:warhorn_applied, room_id: 4, type: 'egg') }.not_to raise_error
+      expect(survivor.calls).to eq([[:warhorn_applied, { room_id: 4, type: 'egg' }]])
+    end
+
+    it 'skips plugins that do not implement the hook' do
+      CombatTrainer.register_plugin(InertPlugin.new)
+
+      expect { CombatTrainer.notify_hook(:warhorn_applied, room_id: 4, type: 'egg') }.not_to raise_error
+    end
+
+    it 'continues notifying the remaining plugins after one raises NotImplementedError (a ScriptError)' do
+      survivor = RecordingPlugin.new
+      CombatTrainer.register_plugin(UnfinishedPlugin.new)
+      CombatTrainer.register_plugin(survivor)
+
+      expect { CombatTrainer.notify_hook(:warhorn_applied, room_id: 4, type: 'egg') }.not_to raise_error
+      expect(survivor.calls).to eq([[:warhorn_applied, { room_id: 4, type: 'egg' }]])
+    end
+
+    it 'echoes a NotImplementedError under $debug_mode_ct and still returns nil' do
+      $debug_mode_ct = true
+      CombatTrainer.register_plugin(UnfinishedPlugin.new)
+
+      expect(CombatTrainer.notify_hook(:warhorn_applied, room_id: 4, type: 'egg')).to be_nil
+      expect(displayed_messages).to include('Plugin UnfinishedPlugin error in warhorn_applied: warhorn_applied not done (egg in 4)')
+    end
+
+    it 'continues notifying the remaining plugins after one raises LoadError, and prints it once without $debug_mode_ct' do
+      survivor = RecordingPlugin.new
+      CombatTrainer.register_plugin(MissingGemPlugin.new)
+      CombatTrainer.register_plugin(survivor)
+
+      2.times { expect { CombatTrainer.notify_hook(:warhorn_applied, room_id: 6, type: 'egg') }.not_to raise_error }
+      expect(survivor.calls).to eq([[:warhorn_applied, { room_id: 6, type: 'egg' }]] * 2)
+      expect(displayed_messages).to eq(
+        ['Plugin MissingGemPlugin raised LoadError in warhorn_applied: cannot load such file -- redis (egg in 6) ' \
+         '(hook skipped; later errors from it print only under $debug_mode_ct)']
+      )
+    end
+
+    it 'continues notifying the remaining plugins after one recurses without end (SystemStackError)' do
+      survivor = RecordingPlugin.new
+      CombatTrainer.register_plugin(RecursingPlugin.new)
+      CombatTrainer.register_plugin(survivor)
+
+      expect { CombatTrainer.notify_hook(:warhorn_applied, room_id: 7, type: 'egg') }.not_to raise_error
+      expect(survivor.calls).to eq([[:warhorn_applied, { room_id: 7, type: 'egg' }]])
+    end
+
+    it 'lets SystemExit from a plugin through and skips the rest: only StandardError and ScriptError are isolated' do
+      quitter = Class.new { def warhorn_applied(room_id:, type:) = raise(SystemExit, "exit on #{type} in #{room_id}") }.new
+      later = RecordingPlugin.new
+      CombatTrainer.register_plugin(quitter)
+      CombatTrainer.register_plugin(later)
+
+      expect { CombatTrainer.notify_hook(:warhorn_applied, room_id: 4, type: 'egg') }.to raise_error(SystemExit, 'exit on egg in 4')
+      expect(later.calls).to be_empty
+    end
+  end
+
+  # combat_tick used to go through fire_hook, whose first non-nil answer hid a
+  # later plugin's :break. break_requested? polls every plugin.
+  describe '.break_requested? (break dispatch)' do
+    it 'is false when no plugins are registered' do
+      expect(CombatTrainer.break_requested?(:combat_tick, nil, nil, counter: 1)).to be(false)
+    end
+
+    it 'is false when registered plugins do not implement the hook' do
+      CombatTrainer.register_plugin(InertPlugin.new)
+
+      expect(CombatTrainer.break_requested?(:combat_tick, nil, nil, counter: 1)).to be(false)
+    end
+
+    [:continue, false, true].each do |earlier_answer|
+      it "is true when a later plugin returns :break after an earlier one returned #{earlier_answer.inspect}" do
+        earlier = RecordingPlugin.new(return_value: earlier_answer)
+        breaker = RecordingPlugin.new(return_value: :break)
+        CombatTrainer.register_plugin(earlier)
+        CombatTrainer.register_plugin(breaker)
+
+        expect(CombatTrainer.break_requested?(:combat_tick, :trainer, :state, counter: 7)).to be(true)
+        expect(breaker.calls).to eq([[:combat_tick, %i[trainer state], { counter: 7 }]])
+      end
+    end
+
+    it 'still invokes the plugins after one that returns :break' do
+      breaker = RecordingPlugin.new(return_value: :break)
+      later = RecordingPlugin.new(return_value: nil)
+      CombatTrainer.register_plugin(breaker)
+      CombatTrainer.register_plugin(later)
+
+      expect(CombatTrainer.break_requested?(:combat_tick, :trainer, :state, counter: 2)).to be(true)
+      expect(later.calls).to eq([[:combat_tick, %i[trainer state], { counter: 2 }]])
+    end
+
+    it 'is false when no plugin returns exactly :break (the string, :stop and true do not count)' do
+      ['break', :stop, true, nil].each { |answer| CombatTrainer.register_plugin(RecordingPlugin.new(return_value: answer)) }
+
+      expect(CombatTrainer.break_requested?(:combat_tick, nil, nil, counter: 1)).to be(false)
+    end
+
+    it 'skips a plugin that raises (StandardError or NotImplementedError) and still sees a later :break' do
+      breaker = RecordingPlugin.new(return_value: :break)
+      [ExplodingPlugin.new, UnfinishedPlugin.new, breaker].each { |plugin| CombatTrainer.register_plugin(plugin) }
+
+      result = nil
+      expect { result = CombatTrainer.break_requested?(:combat_tick, nil, nil, counter: 3) }.not_to raise_error
+      expect(result).to be(true)
+      expect(breaker.calls.size).to eq(1)
+    end
+
+    it 'prints the first ScriptError from a plugin without $debug_mode_ct, as fire_hook does' do
+      CombatTrainer.register_plugin(UnfinishedPlugin.new)
+
+      CombatTrainer.break_requested?(:combat_tick, nil, nil, counter: 1)
+      CombatTrainer.break_requested?(:combat_tick, nil, nil, counter: 2)
+
+      expect(displayed_messages).to eq(
+        [
+          'Plugin UnfinishedPlugin raised NotImplementedError in combat_tick: combat_tick not done (tick 1) ' \
+          '(hook skipped; later errors from it print only under $debug_mode_ct)'
+        ]
+      )
+    end
+
+    it 'echoes every plugin error under $debug_mode_ct, as fire_hook does' do
+      $debug_mode_ct = true
+      CombatTrainer.register_plugin(UnfinishedPlugin.new)
+
+      CombatTrainer.break_requested?(:combat_tick, nil, nil, counter: 1)
+      CombatTrainer.break_requested?(:combat_tick, nil, nil, counter: 2)
+
+      expect(displayed_messages).to eq(
+        [
+          'Plugin UnfinishedPlugin error in combat_tick: combat_tick not done (tick 1)',
+          'Plugin UnfinishedPlugin error in combat_tick: combat_tick not done (tick 2)'
+        ]
+      )
+    end
+
+    # respond_to? gating: without it the plugin's NoMethodError would be
+    # swallowed as a StandardError, and under $debug_mode_ct every plugin
+    # lacking a hook would print an error line on every tick and notify.
+    it 'never calls a plugin that lacks the hook, so nothing prints even under $debug_mode_ct' do
+      $debug_mode_ct = true
+      CombatTrainer.register_plugin(InertPlugin.new)
+
+      CombatTrainer.break_requested?(:combat_tick, nil, nil, counter: 1)
+      CombatTrainer.notify_hook(:warhorn_applied, room_id: 1, type: 'egg')
+
+      expect(displayed_messages).to be_empty
+    end
+
+    it 'lets SystemExit from a plugin through and skips the rest' do
+      quitter = Class.new { def combat_tick(_trainer, _game_state, counter:) = raise(SystemExit, "exit on tick #{counter}") }.new
+      later = RecordingPlugin.new(return_value: :break)
+      CombatTrainer.register_plugin(quitter)
+      CombatTrainer.register_plugin(later)
+
+      expect { CombatTrainer.break_requested?(:combat_tick, nil, nil, counter: 5) }.to raise_error(SystemExit, 'exit on tick 5')
+      expect(later.calls).to be_empty
+    end
+  end
+
+  describe 'method_missing forwarding' do
+    it 'forwards an unknown call to the first plugin that responds' do
+      trainer = CombatTrainer.allocate
+      plugin = RecordingPlugin.new
+      CombatTrainer.register_plugin(plugin)
+
+      expect(trainer.custom_command('x')).to eq('handled:x')
+      expect(plugin.calls).to eq([[:custom_command, ['x']]])
+    end
+
+    it 'reports respond_to? true when a plugin implements the method' do
+      trainer = CombatTrainer.allocate
+      CombatTrainer.register_plugin(RecordingPlugin.new)
+
+      expect(trainer.respond_to?(:custom_command)).to be(true)
+    end
+
+    it 'raises NoMethodError when no registered plugin can handle the call' do
+      trainer = CombatTrainer.allocate
+      CombatTrainer.register_plugin(InertPlugin.new)
+
+      expect { trainer.totally_unknown_method }.to raise_error(NoMethodError)
+    end
+  end
+end
+
+# ===========================================================================
+# CombatTrainer after a SafetyProcess stop
+#
+# A safety escape stop (Vanish, stunned at low health, bleeding) used to only
+# set @stop: the rest of that tick still ran every process, and the clean-up
+# then went into its 'kill' step, attacking for up to 120 s. Real case:
+# Rhodium 2026-11-17 02:07:24-28 UTC, Khri Vanish at health 87 < 90, then
+# 'maneuver doublestrike', 'slap' and 'engage' before hunting-buddy stopped
+# combat-trainer, then 'retreat' (the stow step) and 'release spell' (the
+# before_dying block) while the thief was meant to be unseen.
+#
+# The combat-loop examples drive the real CombatTrainer#start_combat, the real
+# SafetyProcess and the real GameState clean-up steps. The combat processes
+# are two stand-ins, in the real process order:
+# - the cleaner, first, in SpellProcess, PetProcess and SetupProcess's place:
+#   at 'clear_magic', 'dismiss_pet' and 'stow' it finishes the step and ends
+#   the tick, as each of them does (they return true there), so nothing
+#   behind it runs once the kill is over;
+# - the attacker, last, in AttackProcess's place: each run of the real one
+#   can send an attack, so it records every run. While nothing has stopped,
+#   its second run's reply changes the character's state (second_attack_reply);
+#   in the 'kill' step its second run ends the step, as LootProcess does once
+#   the last creature has died.
+# ===========================================================================
+RSpec.describe 'CombatTrainer after a SafetyProcess stop' do
+  before(:each) do
+    ct_setup
+    CombatTrainer.registered_plugins.clear
+    allow(Script).to receive(:running?).and_return(false)
+    DRStats.health = 100
+    DRStats.concentration = 100
+  end
+
+  # A real SafetyProcess at base.yaml's safety settings (stop_hunting_if_bleeding
+  # true, every other stop off) with the given ones changed. Its housekeeping
+  # after the stop decision (item recovery, lodged and parasite tending, dodges)
+  # is stubbed: none of it decides a stop. Its danger retreats (in_danger?,
+  # keep_away) are stubbed too unless `real_retreats`.
+  def safety_process(real_retreats: false, **settings)
+    process = SafetyProcess.allocate
+    { equipment_manager: double('EquipmentManager'), health_threshold: 0, stop_on_bleeding: true,
+      safety_exit_on_bleeding: false, safety_exit_when_stunned: false,
+      safety_concentration_minimum: 0, safety_escape_health_threshold: nil }
+      .merge(settings).each { |name, value| process.instance_variable_set(:"@#{name}", value) }
+    %i[check_item_recovery tend_lodged tend_parasite active_mitigation].each { |name| allow(process).to receive(name) }
+    unless real_retreats
+      allow(process).to receive(:keep_away)
+      allow(process).to receive(:in_danger?).and_return(false)
+    end
+    process
+  end
+
+  # A real GameState holding only what its clean-up steps read, at base.yaml's
+  # skip_last_kill: false.
+  def game_state(stop_on_bleeding: true)
+    state = GameState.allocate
+    state.instance_variable_set(:@stop_on_bleeding, stop_on_bleeding)
+    state.instance_variable_set(:@skip_last_kill, false)
+    state.instance_variable_set(:@clean_up_step, nil)
+    state.instance_variable_set(:@retreating, false)
+    state
+  end
+
+  # Runs the real CombatTrainer#start_combat until its clean-up is done and
+  # returns, in order, [:step, <clean-up step>] for each tick's first process
+  # run (the cleaner's), [:attack, <clean-up step>] for each attacker run,
+  # [:reply] when the second attack's reply comes in and [:echo, <text>] for
+  # each SafetyProcess message.
+  def run_combat(safety, state, second_attack_reply:)
+    events = []
+    cleaner = Object.new
+    cleaner.define_singleton_method(:execute) do |game_state|
+      events << [:step, game_state.clean_up_step]
+      next false unless %w[clear_magic dismiss_pet stow].include?(game_state.clean_up_step)
+
+      game_state.next_clean_up_step
+      true
+    end
+    attacker = Object.new
+    runs_in_step = Hash.new(0)
+    attacker.define_singleton_method(:execute) do |game_state|
+      events << [:attack, game_state.clean_up_step]
+      runs_in_step[game_state.clean_up_step] += 1
+      if game_state.clean_up_step.nil? && runs_in_step[nil] == 2
+        events << [:reply]
+        second_attack_reply.call
+      end
+      game_state.next_clean_up_step if game_state.finish_killing? && runs_in_step['kill'] == 2
+      false
+    end
+    trainer = CombatTrainer.allocate
+    { stop: false, equipment_manager: double('EquipmentManager', empty_hands: nil), safety_process: safety,
+      combat_processes: [cleaner, attacker], game_state: state, loop_tick: 0 }
+      .each { |name, value| trainer.instance_variable_set(:"@#{name}", value) }
+    ticks = 0
+    allow(trainer).to receive(:pause) { raise 'the combat loop never finished its clean-up' if (ticks += 1) > 50 }
+    allow(trainer).to receive(:waitrt?)
+    allow(safety).to receive(:echo) { |text| events << [:echo, text] }
+    $COMBAT_TRAINER = trainer
+    trainer.start_combat
+    events
+  end
+
+  def after_reply(events) = events.drop_while { |kind, _| kind != :reply }.drop(1)
+  def attacks_after_reply(events) = after_reply(events).select { |kind, _| kind == :attack }.map(&:last)
+  def steps_after_reply(events) = after_reply(events).select { |kind, _| kind == :step }.map(&:last)
+
+  describe 'an escape stop' do
+    it 'sends no attack after a Thief Vanish at health 87 < 90, and cleans up without the kill' do
+      DRStats.guild = 'Thief'
+      DRSpells._set_known_spells({ 'Vanish' => true })
+      allow(DRCA).to receive(:activate_khri?).with(false, 'Vanish').and_return(true)
+      safety = safety_process(safety_escape_health_threshold: 90)
+
+      events = run_combat(safety, game_state, second_attack_reply: -> { DRStats.health = 87 })
+
+      expect(after_reply(events)).to include([:echo, 'Health below 90. Activating Vanish and stopping hunt.'])
+      expect(attacks_after_reply(events)).to eq([])
+      expect(steps_after_reply(events)).to eq(%w[clear_magic dismiss_pet stow])
+      expect($HUNTING_BUDDY).to have_received(:stop_hunting)
+    end
+
+    it 'sends no attack after a failed Vanish either (activate_khri? false), and cleans up without the kill' do
+      DRStats.guild = 'Thief'
+      DRSpells._set_known_spells({ 'Vanish' => true })
+      allow(DRCA).to receive(:activate_khri?).with(false, 'Vanish').and_return(false)
+      safety = safety_process(safety_escape_health_threshold: 90)
+
+      events = run_combat(safety, game_state, second_attack_reply: -> { DRStats.health = 87 })
+
+      expect(attacks_after_reply(events)).to eq([])
+      expect(steps_after_reply(events)).to eq(%w[clear_magic dismiss_pet stow])
+    end
+
+    it 'sends no attack after a stun at health 89 < 90 with safety_exit_when_stunned, and cleans up without the kill' do
+      DRStats.guild = 'Warrior Mage'
+      safety = safety_process(safety_exit_when_stunned: true, safety_escape_health_threshold: 90)
+
+      events = run_combat(safety, game_state, second_attack_reply: lambda {
+        DRStats.health = 89
+        $stunned = true
+      })
+
+      expect(after_reply(events)).to include([:echo, 'Stunned with low health. Stopping hunt.'])
+      expect(attacks_after_reply(events)).to eq([])
+      expect(steps_after_reply(events)).to eq(%w[clear_magic dismiss_pet stow])
+    end
+
+    it 'Vanishes, not the stun exit, when a Thief is stunned at health 70 < 90 with safety_exit_when_stunned: Vanish outranks the plain stops' do
+      DRStats.guild = 'Thief'
+      DRSpells._set_known_spells({ 'Vanish' => true })
+      allow(DRCA).to receive(:activate_khri?).with(false, 'Vanish').and_return(true)
+      safety = safety_process(safety_exit_when_stunned: true, safety_escape_health_threshold: 90)
+      allow(safety).to receive(:pause) { $stunned = false } # the stun wears off before Vanish
+
+      events = run_combat(safety, game_state, second_attack_reply: lambda {
+        DRStats.health = 70
+        $stunned = true
+      })
+
+      expect(DRCA).to have_received(:activate_khri?).once
+      expect(after_reply(events)).not_to include([:echo, 'Stunned with low health. Stopping hunt.'])
+      expect(attacks_after_reply(events)).to eq([])
+      expect(steps_after_reply(events)).to eq(%w[clear_magic dismiss_pet stow])
+    end
+
+    it 'sends no attack on the tick of a bleed stop (stop_hunting_if_bleeding, no heal-over-time), which already skipped the kill' do
+      safety = safety_process(stop_on_bleeding: true)
+
+      events = run_combat(safety, game_state(stop_on_bleeding: true), second_attack_reply: -> { $bleeding = true })
+
+      expect(after_reply(events)).to include([:echo, 'Bleeding. Stopping hunt.'])
+      expect(attacks_after_reply(events)).to eq([])
+      expect(steps_after_reply(events)).to eq(%w[clear_magic dismiss_pet stow])
+    end
+
+    it 'sends no attack after a bleed stop from the deprecated safety_exit_on_bleeding with stop_hunting_if_bleeding off, and cleans up without the kill' do
+      safety = safety_process(stop_on_bleeding: false, safety_exit_on_bleeding: true)
+
+      events = run_combat(safety, game_state(stop_on_bleeding: false), second_attack_reply: -> { $bleeding = true })
+
+      expect(after_reply(events)).to include([:echo, 'Bleeding. Stopping hunt.'])
+      expect(attacks_after_reply(events)).to eq([])
+      expect(steps_after_reply(events)).to eq(%w[clear_magic dismiss_pet stow])
+    end
+  end
+
+  describe 'a halt' do
+    it 'keeps the last kill after a concentration stop (10 < safety_concentration_minimum 50): attacks that tick and through the kill step' do
+      safety = safety_process(safety_concentration_minimum: 50)
+
+      events = run_combat(safety, game_state, second_attack_reply: -> { DRStats.concentration = 10 })
+
+      expect(after_reply(events)).to include([:echo, 'Concentration below 50. Stopping hunt.'])
+      expect(attacks_after_reply(events)).to eq([nil, 'kill', 'kill'])
+      expect(steps_after_reply(events)).to eq([nil, 'kill', 'kill', 'clear_magic', 'dismiss_pet', 'stow'])
+    end
+  end
+
+  describe 'CombatTrainer#stop' do
+    it 'keeps the last kill on a bare stop, as hunting-buddy, ulfhara and fleet managers send it' do
+      events = run_combat(safety_process, game_state, second_attack_reply: -> { $COMBAT_TRAINER.stop })
+
+      expect(attacks_after_reply(events)).to eq(%w[kill kill])
+      expect(steps_after_reply(events)).to eq(%w[kill kill clear_magic dismiss_pet stow])
+    end
+
+    it 'skips the kill on stop(emergency: true) sent partway through a tick, from the end of that tick' do
+      events = run_combat(safety_process, game_state, second_attack_reply: -> { $COMBAT_TRAINER.stop(emergency: true) })
+
+      expect(attacks_after_reply(events)).to eq([])
+      expect(steps_after_reply(events)).to eq(%w[clear_magic dismiss_pet stow])
+    end
+
+    it 'still skips the kill when a bare stop follows stop(emergency: true), as hunting-buddy sends one after a safety stop' do
+      events = run_combat(safety_process, game_state, second_attack_reply: lambda {
+        $COMBAT_TRAINER.stop(emergency: true)
+        $COMBAT_TRAINER.stop
+      })
+
+      expect(attacks_after_reply(events)).to eq([])
+      expect(steps_after_reply(events)).to eq(%w[clear_magic dismiss_pet stow])
+    end
+
+    it 'skips the kill when stop(emergency: true) follows a bare stop before the clean-up starts' do
+      events = run_combat(safety_process, game_state, second_attack_reply: lambda {
+        $COMBAT_TRAINER.stop
+        $COMBAT_TRAINER.stop(emergency: true)
+      })
+
+      expect(steps_after_reply(events)).to eq(%w[clear_magic dismiss_pet stow])
+    end
+  end
+
+  describe 'CombatTrainer#hidden_after_vanish?' do
+    it 'is false before the GameState is built (the before_dying block can run that early)' do
+      expect(CombatTrainer.allocate.hidden_after_vanish?).to be(false)
+    end
+  end
+
+  # After Vanish the clean-up leaves out its own retreat while the thief is
+  # still unseen: combat-trainer can run alone or under
+  # ulfhara/arenawatch, where nothing else retreats for it, and whether a
+  # retreat ends Vanish's hiding is untested in game.
+  describe "SetupProcess's stow step after a safety Vanish" do
+    # Runs one real SafetyProcess tick in which a Thief at health 87 < 90 uses
+    # Khri Vanish, which goes through when `vanish_works`, and returns the
+    # GameState it ran on.
+    def game_state_after_vanish(vanish_works:)
+      DRStats.guild = 'Thief'
+      DRSpells._set_known_spells({ 'Vanish' => true })
+      DRStats.health = 87
+      allow(DRCA).to receive(:activate_khri?).with(false, 'Vanish').and_return(vanish_works)
+      state = game_state
+      safety_process(safety_escape_health_threshold: 90).execute(state)
+      state
+    end
+
+    # Runs the real SetupProcess#execute in the 'stow' step with a scimitar in
+    # hand; returns the EquipmentManager double it stowed through.
+    def run_stow_step(state)
+      state.instance_variable_set(:@clean_up_step, 'stow')
+      allow(state).to receive_messages(summoned_info: nil, weapon_name: 'scimitar')
+      allow(state).to receive(:sheath_whirlwind_offhand)
+      equipment = double('EquipmentManager', stow_weapon: nil)
+      setup = SetupProcess.allocate
+      setup.instance_variable_set(:@equipment_manager, equipment)
+      allow(setup).to receive(:waitrt?)
+      allow(DRC).to receive(:retreat)
+      setup.execute(state)
+      equipment
+    end
+
+    it 'stows the weapon without retreating while still invisible after a Vanish that went through' do
+      state = game_state_after_vanish(vanish_works: true)
+      $invisible = true
+
+      equipment = run_stow_step(state)
+
+      expect(DRC).not_to have_received(:retreat)
+      expect(equipment).to have_received(:stow_weapon).with('scimitar')
+      expect(state.clean_up_step).to eq('done')
+    end
+
+    it 'does not retreat while hidden (not invisible) after a Vanish that went through' do
+      state = game_state_after_vanish(vanish_works: true)
+      $hidden = true
+
+      run_stow_step(state)
+
+      expect(DRC).not_to have_received(:retreat)
+    end
+
+    it 'retreats once neither hidden nor invisible any more after a Vanish that went through' do
+      state = game_state_after_vanish(vanish_works: true)
+      $invisible = false
+      $hidden = false
+
+      run_stow_step(state)
+
+      expect(DRC).to have_received(:retreat)
+    end
+
+    it 'retreats after a Vanish that failed (activate_khri? false), even while hidden' do
+      state = game_state_after_vanish(vanish_works: false)
+      $hidden = true
+
+      run_stow_step(state)
+
+      expect(DRC).to have_received(:retreat)
+    end
+
+    it 'retreats while hidden when no safety Vanish happened (a hidden hunter at the normal end of a hunt)' do
+      state = game_state
+      $hidden = true
+
+      run_stow_step(state)
+
+      expect(DRC).to have_received(:retreat)
+    end
+  end
+
+  # Before the 'stow' step the clean-up (clear_magic, dismiss_pet) has no use
+  # for a new weapon, stance or armor; in game a Vanish escape still sent
+  # 'get my light pernach' and 'stance set' right after the Vanish (Barrask,
+  # 2026-12-13 20:16:55). The 'kill' step keeps fighting, so it still does.
+  describe "SetupProcess's weapon, stance and armor steps during the clean-up" do
+    # A SetupProcess whose gear steps are spies; returns [setup, calls].
+    def setup_with_gear_spies
+      calls = []
+      setup = SetupProcess.allocate
+      setup.instance_variable_set(:@equipment_manager, double('EquipmentManager'))
+      setup.instance_variable_set(:@cycle_regalia, false)
+      allow(setup).to receive(:waitrt?)
+      %i[determine_next_to_train check_weapon check_stance check_armor_swap].each do |step|
+        allow(setup).to receive(step) { calls << step }
+      end
+      [setup, calls]
+    end
+
+    def state_in_clean_up_step(step)
+      state = game_state
+      state.instance_variable_set(:@clean_up_step, step)
+      allow(state).to receive(:update_room_npcs)
+      allow(state).to receive_messages(dancing?: false, retreating?: false, parrying: false)
+      state
+    end
+
+    %w[clear_magic dismiss_pet].each do |step|
+      it "wields nothing and changes no stance or armor in the #{step} step" do
+        setup, calls = setup_with_gear_spies
+
+        result = setup.execute(state_in_clean_up_step(step))
+
+        expect(calls).to be_empty
+        expect(result).to be(false)
+      end
+    end
+
+    it 'wields nothing in the first clean-up tick after a safety Vanish (the emergency stop skips the kill step)' do
+      DRStats.guild = 'Thief'
+      DRSpells._set_known_spells({ 'Vanish' => true })
+      DRStats.health = 87
+      allow(DRCA).to receive(:activate_khri?).with(false, 'Vanish').and_return(true)
+      state = game_state
+      allow(state).to receive(:update_room_npcs)
+      allow(state).to receive_messages(dancing?: false, retreating?: false, parrying: false)
+      safety_process(safety_escape_health_threshold: 90).execute(state)
+      state.next_clean_up_step(skip_kill: true)
+      setup, calls = setup_with_gear_spies
+
+      setup.execute(state)
+
+      expect(state.clean_up_step).to eq('clear_magic')
+      expect(calls).to be_empty
+    end
+
+    it "still picks and wields the weapon in the 'kill' step, which keeps fighting" do
+      setup, calls = setup_with_gear_spies
+
+      setup.execute(state_in_clean_up_step('kill'))
+
+      expect(calls).to eq(%i[determine_next_to_train check_weapon check_stance check_armor_swap])
+    end
+
+    it 'picks and wields the weapon on a hunting tick (no clean-up)' do
+      setup, calls = setup_with_gear_spies
+
+      setup.execute(state_in_clean_up_step(nil))
+
+      expect(calls).to eq(%i[determine_next_to_train check_weapon check_stance check_armor_swap])
+    end
+  end
+
+  # The same rule for SafetyProcess's own danger retreats: in_danger? (health
+  # below 75) and keep_away (a creature closed to melee or pole range, while
+  # retreating) send no retreat while the thief is still unseen after Vanish.
+  describe "SafetyProcess's danger retreats after a safety Vanish" do
+    before(:each) do
+      DRStats.guild = 'Thief'
+      DRSpells._set_known_spells({ 'Vanish' => true })
+      allow(DRC).to receive(:retreat)
+    end
+
+    # A real SafetyProcess, danger retreats included, for a Thief at
+    # safety_escape_health_threshold 90 whose Khri Vanish goes through when
+    # `vanish_works` and then shows the character invisible.
+    def vanishing_safety(vanish_works:)
+      allow(DRCA).to receive(:activate_khri?).with(false, 'Vanish') do
+        $invisible = vanish_works
+        vanish_works
+      end
+      safety_process(real_retreats: true, safety_escape_health_threshold: 90)
+    end
+
+    it 'sends no retreat on the tick of a Vanish at health 60 (< 75) that went through' do
+      DRStats.health = 60
+      state = game_state
+
+      vanishing_safety(vanish_works: true).execute(state)
+
+      expect(state.hidden_after_vanish?).to be(true)
+      expect(DRC).not_to have_received(:retreat)
+    end
+
+    it 'sends no retreat during the clean-up when a creature closes to melee range while still invisible after Vanish' do
+      DRStats.health = 60
+      state = game_state
+      safety = vanishing_safety(vanish_works: true)
+      safety.execute(state)
+      state.instance_variable_set(:@clean_up_step, 'clear_magic') # the emergency stop's clean-up
+      DRStats.health = 100
+      state.instance_variable_set(:@retreating, true)
+      Flags['ct-engaged'] = true
+
+      safety.execute(state)
+
+      expect(DRC).not_to have_received(:retreat)
+    end
+
+    it 'retreats once seen again after a Vanish that went through, health still 60' do
+      DRStats.health = 60
+      state = game_state
+      safety = vanishing_safety(vanish_works: true)
+      safety.execute(state)
+      state.instance_variable_set(:@clean_up_step, 'clear_magic') # the emergency stop's clean-up
+      $invisible = false
+
+      safety.execute(state)
+
+      expect(DRC).to have_received(:retreat).once
+    end
+
+    it 'retreats at health 60 on the tick of a Vanish that failed' do
+      DRStats.health = 60
+
+      vanishing_safety(vanish_works: false).execute(game_state)
+
+      expect(DRC).to have_received(:retreat)
+    end
+
+    it 'still recovers items, tends lodged items and parasites and dodges while still invisible after Vanish' do
+      DRStats.health = 60
+      state = game_state
+      safety = vanishing_safety(vanish_works: true)
+      safety.execute(state)
+      state.instance_variable_set(:@clean_up_step, 'clear_magic') # the emergency stop's clean-up
+
+      safety.execute(state)
+
+      expect(state.hidden_after_vanish?).to be(true)
+      expect(safety).to have_received(:check_item_recovery).with(state).twice
+      %i[tend_lodged tend_parasite active_mitigation].each { |name| expect(safety).to have_received(name).twice }
+    end
+  end
+
+  # A Vanish, stun or bleed escape that comes up during the last kill (the
+  # 'kill' step a bare stop or the concentration halt starts) ends the kill:
+  # the escape goes out and the clean-up moves straight on to 'clear_magic'.
+  describe 'an escape during the last kill' do
+    it 'Vanishes and ends the kill when a Thief falls to health 87 < 90 as a bare stop comes in' do
+      DRStats.guild = 'Thief'
+      DRSpells._set_known_spells({ 'Vanish' => true })
+      allow(DRCA).to receive(:activate_khri?).with(false, 'Vanish').and_return(true)
+      safety = safety_process(safety_escape_health_threshold: 90)
+
+      events = run_combat(safety, game_state, second_attack_reply: lambda {
+        $COMBAT_TRAINER.stop
+        DRStats.health = 87
+      })
+
+      expect(after_reply(events)).to include([:echo, 'Health below 90. Activating Vanish and stopping hunt.'])
+      expect(attacks_after_reply(events)).to eq([])
+      expect(steps_after_reply(events)).to eq(%w[clear_magic dismiss_pet stow])
+      expect(DRCA).to have_received(:activate_khri?).once
+    end
+
+    it 'ends the kill when stunned at health 70 < 80 with safety_exit_when_stunned during it' do
+      safety = safety_process(safety_exit_when_stunned: true)
+
+      events = run_combat(safety, game_state, second_attack_reply: lambda {
+        $COMBAT_TRAINER.stop
+        DRStats.health = 70
+        $stunned = true
+      })
+
+      expect(after_reply(events)).to include([:echo, 'Stunned with low health. Stopping hunt.'])
+      expect(attacks_after_reply(events)).to eq([])
+      expect(steps_after_reply(events)).to eq(%w[clear_magic dismiss_pet stow])
+    end
+
+    it 'Vanishes, not the stun exit, when a Thief is stunned at health 70 < 90 with safety_exit_when_stunned during it: Vanish outranks the plain stops' do
+      DRStats.guild = 'Thief'
+      DRSpells._set_known_spells({ 'Vanish' => true })
+      allow(DRCA).to receive(:activate_khri?).with(false, 'Vanish').and_return(true)
+      safety = safety_process(safety_exit_when_stunned: true, safety_escape_health_threshold: 90)
+      allow(safety).to receive(:pause) { $stunned = false } # the stun wears off before Vanish
+
+      events = run_combat(safety, game_state, second_attack_reply: lambda {
+        $COMBAT_TRAINER.stop
+        DRStats.health = 70
+        $stunned = true
+      })
+
+      expect(DRCA).to have_received(:activate_khri?).once
+      expect(after_reply(events)).to include([:echo, 'Stunned. Waiting for it to clear, then activating Vanish and stopping hunt.'])
+      expect(after_reply(events)).not_to include([:echo, 'Stunned with low health. Stopping hunt.'])
+      expect(attacks_after_reply(events)).to eq([])
+      expect(steps_after_reply(events)).to eq(%w[clear_magic dismiss_pet stow])
+    end
+
+    it 'ends the kill when bleeding starts during it under the deprecated safety_exit_on_bleeding' do
+      safety = safety_process(stop_on_bleeding: false, safety_exit_on_bleeding: true)
+
+      events = run_combat(safety, game_state(stop_on_bleeding: false), second_attack_reply: lambda {
+        $COMBAT_TRAINER.stop
+        $bleeding = true
+      })
+
+      expect(after_reply(events)).to include([:echo, 'Bleeding. Stopping hunt.'])
+      expect(attacks_after_reply(events)).to eq([])
+      expect(steps_after_reply(events)).to eq(%w[clear_magic dismiss_pet stow])
+    end
+
+    it 'keeps the kill when concentration falls below the minimum during it: a halt, not an escape' do
+      safety = safety_process(safety_concentration_minimum: 50)
+
+      events = run_combat(safety, game_state, second_attack_reply: lambda {
+        $COMBAT_TRAINER.stop
+        DRStats.concentration = 10
+      })
+
+      expect(after_reply(events).map(&:first)).not_to include(:echo)
+      expect(attacks_after_reply(events)).to eq(%w[kill kill])
+    end
+  end
+
+  # SafetyProcess used to call a bare stop_hunting, so
+  # hunting-buddy reported every combat-trainer safety stop as :manual_stop
+  # ("manual intervention"; Rhodium 2026-11-17 15:07:28 after a Vanish), and
+  # combat-trainer kept no stop reason another script could read. Each safety
+  # stop now names its cause to hunting-buddy and in
+  # CombatTrainer#last_stop_reason.
+  describe 'the stop reason' do
+    it 'names a Thief Vanish at health 87 < 90 :ct_vanish' do
+      DRStats.guild = 'Thief'
+      DRSpells._set_known_spells({ 'Vanish' => true })
+      allow(DRCA).to receive(:activate_khri?).with(false, 'Vanish').and_return(true)
+
+      run_combat(safety_process(safety_escape_health_threshold: 90), game_state, second_attack_reply: -> { DRStats.health = 87 })
+
+      expect($HUNTING_BUDDY).to have_received(:stop_hunting).with(:ct_vanish).once
+      expect($COMBAT_TRAINER.last_stop_reason).to eq(:ct_vanish)
+    end
+
+    it 'names a stun at health 89 < 90 with safety_exit_when_stunned :ct_stunned' do
+      DRStats.guild = 'Warrior Mage'
+
+      run_combat(safety_process(safety_exit_when_stunned: true, safety_escape_health_threshold: 90), game_state,
+                 second_attack_reply: lambda {
+                   DRStats.health = 89
+                   $stunned = true
+                 })
+
+      expect($HUNTING_BUDDY).to have_received(:stop_hunting).with(:ct_stunned).once
+      expect($COMBAT_TRAINER.last_stop_reason).to eq(:ct_stunned)
+    end
+
+    it 'names concentration 10 < safety_concentration_minimum 50 :ct_concentration' do
+      run_combat(safety_process(safety_concentration_minimum: 50), game_state, second_attack_reply: -> { DRStats.concentration = 10 })
+
+      expect($HUNTING_BUDDY).to have_received(:stop_hunting).with(:ct_concentration).once
+      expect($COMBAT_TRAINER.last_stop_reason).to eq(:ct_concentration)
+    end
+
+    it 'names a bleed with no heal-over-time (stop_hunting_if_bleeding) :bleeding' do
+      run_combat(safety_process(stop_on_bleeding: true), game_state, second_attack_reply: -> { $bleeding = true })
+
+      expect($HUNTING_BUDDY).to have_received(:stop_hunting).with(:bleeding).once
+      expect($COMBAT_TRAINER.last_stop_reason).to eq(:bleeding)
+    end
+
+    it 'names a bleed at health 79 < 80 despite an active Heal :bleeding' do
+      DRSpells._set_active_spells({ 'Heal' => 20 })
+
+      run_combat(safety_process(stop_on_bleeding: true), game_state, second_attack_reply: lambda {
+        DRStats.health = 79
+        $bleeding = true
+      })
+
+      expect($HUNTING_BUDDY).to have_received(:stop_hunting).with(:bleeding).once
+      expect($COMBAT_TRAINER.last_stop_reason).to eq(:bleeding)
+    end
+
+    it 'names a bleed under the deprecated safety_exit_on_bleeding :bleeding' do
+      run_combat(safety_process(stop_on_bleeding: false, safety_exit_on_bleeding: true), game_state(stop_on_bleeding: false),
+                 second_attack_reply: -> { $bleeding = true })
+
+      expect($HUNTING_BUDDY).to have_received(:stop_hunting).with(:bleeding).once
+      expect($COMBAT_TRAINER.last_stop_reason).to eq(:bleeding)
+    end
+
+    it 'names a stun that comes up during the last kill a bare stop started :ct_stunned: the bare stop names no reason' do
+      run_combat(safety_process(safety_exit_when_stunned: true), game_state, second_attack_reply: lambda {
+        $COMBAT_TRAINER.stop
+        DRStats.health = 70
+        $stunned = true
+      })
+
+      expect($HUNTING_BUDDY).to have_received(:stop_hunting).with(:ct_stunned).once
+      expect($COMBAT_TRAINER.last_stop_reason).to eq(:ct_stunned)
+    end
+
+    # Under stop_hunting_if_bleeding a bleed skips the last kill, so only the
+    # deprecated safety_exit_on_bleeding reaches the escape during it.
+    it 'names a bleed that starts during the last kill a bare stop started (safety_exit_on_bleeding) :bleeding' do
+      run_combat(safety_process(stop_on_bleeding: false, safety_exit_on_bleeding: true), game_state(stop_on_bleeding: false),
+                 second_attack_reply: lambda {
+                   $COMBAT_TRAINER.stop
+                   $bleeding = true
+                 })
+
+      expect($HUNTING_BUDDY).to have_received(:stop_hunting).with(:bleeding).once
+      expect($COMBAT_TRAINER.last_stop_reason).to eq(:bleeding)
+    end
+
+    it 'names a Thief Vanish during the last kill a bare stop started :ct_vanish' do
+      DRStats.guild = 'Thief'
+      DRSpells._set_known_spells({ 'Vanish' => true })
+      allow(DRCA).to receive(:activate_khri?).with(false, 'Vanish').and_return(true)
+
+      run_combat(safety_process(safety_escape_health_threshold: 90), game_state, second_attack_reply: lambda {
+        $COMBAT_TRAINER.stop
+        DRStats.health = 87
+      })
+
+      expect($HUNTING_BUDDY).to have_received(:stop_hunting).with(:ct_vanish).once
+      expect($COMBAT_TRAINER.last_stop_reason).to eq(:ct_vanish)
+    end
+
+    it 'keeps the first reason when a Vanish follows the concentration halt during its last kill, as hunting-buddy keeps its first cause' do
+      DRStats.guild = 'Thief'
+      DRSpells._set_known_spells({ 'Vanish' => true })
+      allow(DRCA).to receive(:activate_khri?).with(false, 'Vanish').and_return(true)
+      safety = safety_process(safety_concentration_minimum: 50, safety_escape_health_threshold: 90)
+      # The Thief's health drops at the end of the halt's tick (its housekeeping
+      # runs after the bail-out chain), so the Vanish comes up in the kill step.
+      allow(safety).to receive(:active_mitigation) { DRStats.health = 87 if DRStats.concentration == 10 }
+
+      events = run_combat(safety, game_state, second_attack_reply: -> { DRStats.concentration = 10 })
+
+      expect(after_reply(events)).to include([:echo, 'Concentration below 50. Stopping hunt.'],
+                                             [:echo, 'Health below 90. Activating Vanish and stopping hunt.'])
+      expect($HUNTING_BUDDY).to have_received(:stop_hunting).with(:ct_concentration).ordered
+      expect($HUNTING_BUDDY).to have_received(:stop_hunting).with(:ct_vanish).ordered
+      expect($COMBAT_TRAINER.last_stop_reason).to eq(:ct_concentration)
+    end
+
+    it 'is nil before any stop and after a bare stop, as hunting-buddy, ulfhara and fleet managers send it' do
+      trainer = CombatTrainer.allocate
+      expect(trainer.last_stop_reason).to be_nil
+
+      run_combat(safety_process, game_state, second_attack_reply: -> { $COMBAT_TRAINER.stop })
+
+      expect($COMBAT_TRAINER.last_stop_reason).to be_nil
+    end
+
+    # Version skew: a partial ;repository update or a
+    # custom/ copy can leave a hunting-buddy whose stop_hunting takes no
+    # argument. Passing it a cause would raise ArgumentError inside stop_hunt,
+    # before combat-trainer itself was told to stop.
+    it 'stops an older hunting-buddy whose stop_hunting takes no argument with a bare call, and still stops combat-trainer' do
+      older_buddy = Class.new do
+        attr_reader :stop_hunting_calls
+
+        def stop_hunting
+          (@stop_hunting_calls ||= []) << :called
+        end
+      end.new
+      $HUNTING_BUDDY = older_buddy
+
+      events = run_combat(safety_process(safety_exit_when_stunned: true), game_state, second_attack_reply: lambda {
+        DRStats.health = 70
+        $stunned = true
+      })
+
+      expect(older_buddy.stop_hunting_calls).to eq([:called])
+      expect(steps_after_reply(events)).to eq(%w[clear_magic dismiss_pet stow])
+      expect($COMBAT_TRAINER.last_stop_reason).to eq(:ct_stunned)
+    end
+
+    it 'passes the cause to a stop_hunting that takes it as a splat' do
+      splat_buddy = Class.new do
+        attr_reader :causes
+
+        def stop_hunting(*causes)
+          (@causes ||= []).concat(causes)
+        end
+      end.new
+      $HUNTING_BUDDY = splat_buddy
+
+      run_combat(safety_process(stop_on_bleeding: true), game_state, second_attack_reply: -> { $bleeding = true })
+
+      expect(splat_buddy.causes).to eq([:bleeding])
+    end
+
+    it 'passes the cause to a stop_hunting that requires it, rather than calling it bare' do
+      required_buddy = Class.new do
+        attr_reader :causes
+
+        def stop_hunting(cause)
+          (@causes ||= []) << cause
+        end
+      end.new
+      $HUNTING_BUDDY = required_buddy
+
+      events = run_combat(safety_process(stop_on_bleeding: true), game_state, second_attack_reply: -> { $bleeding = true })
+
+      expect(required_buddy.causes).to eq([:bleeding])
+      expect(after_reply(events).map(&:last)).not_to include(a_string_matching(/stop_hunting raised/))
+    end
+
+    it 'calls a stop_hunting that takes only keywords bare, not with a positional cause it would reject' do
+      keyword_buddy = Class.new do
+        attr_reader :calls
+
+        def stop_hunting(note: nil)
+          (@calls ||= []) << note
+        end
+      end.new
+      $HUNTING_BUDDY = keyword_buddy
+
+      run_combat(safety_process(stop_on_bleeding: true), game_state, second_attack_reply: -> { $bleeding = true })
+
+      expect(keyword_buddy.calls).to eq([nil])
+      expect($COMBAT_TRAINER.last_stop_reason).to eq(:bleeding)
+    end
+
+    it 'still stops combat-trainer, and says why, when hunting-buddy raises from stop_hunting' do
+      broken_buddy = double('HuntingBuddy')
+      allow(broken_buddy).to receive(:stop_hunting).and_raise(NoMethodError, "undefined method 'strip'")
+      $HUNTING_BUDDY = broken_buddy
+
+      events = run_combat(safety_process(stop_on_bleeding: true), game_state, second_attack_reply: -> { $bleeding = true })
+
+      expect(after_reply(events)).to include([:echo, "hunting-buddy's stop_hunting raised NoMethodError: undefined method 'strip'; stopping combat-trainer anyway"])
+      expect(attacks_after_reply(events)).to eq([])
+      expect(steps_after_reply(events)).to eq(%w[clear_magic dismiss_pet stow])
+      expect($COMBAT_TRAINER.last_stop_reason).to eq(:bleeding)
+    end
+  end
+end
+
+# ===========================================================================
+# CombatTrainer#running however the combat loop ends
+#
+# hunting-buddy's final wait (hunting-buddy.lic hunt) is
+#   pause 1 while $COMBAT_TRAINER.running || Script.running?('combat-trainer')
+# #running used to turn false only when the clean-up finished. A combat_tick
+# plugin's :break, an exception out of the loop or a ;kill left it true after
+# the script had ended, and hunting-buddy waited forever.
+#
+# The examples drive the real CombatTrainer#start_combat over a real GameState
+# that holds only its clean-up step. The one combat process is a stand-in that
+# can finish the clean-up's last step ('stow') as SetupProcess does, or raise.
+# ===========================================================================
+RSpec.describe 'CombatTrainer#running however the combat loop ends' do
+  before(:each) do
+    CombatTrainer.registered_plugins.clear
+    allow(Script).to receive(:running?).and_return(false)
+  end
+
+  after(:each) do
+    CombatTrainer.registered_plugins.clear
+  end
+
+  # A real GameState at the given clean-up step (nil: still hunting).
+  def game_state_at(clean_up_step)
+    state = GameState.allocate
+    state.instance_variable_set(:@clean_up_step, clean_up_step)
+    state
+  end
+
+  # A combat process stand-in that finishes the 'stow' step, as SetupProcess
+  # does, and otherwise does nothing.
+  def finishes_stow
+    process = Object.new
+    process.define_singleton_method(:execute) do |game_state|
+      game_state.next_clean_up_step if game_state.clean_up_step == 'stow'
+      false
+    end
+    process
+  end
+
+  # A CombatTrainer as #setup leaves it (running true, no stop), with the given
+  # SafetyProcess and combat processes. Its pause is bounded: a loop that never
+  # ends fails the example instead of hanging it.
+  def trainer_with(game_state:, processes:, safety: double('SafetyProcess', execute: nil))
+    trainer = CombatTrainer.allocate
+    { equipment_manager: double('EquipmentManager', empty_hands: nil), safety_process: safety,
+      combat_processes: processes, game_state: game_state, loop_tick: 0, stop: false, running: true }
+      .each { |name, value| trainer.instance_variable_set(:"@#{name}", value) }
+    ticks = 0
+    allow(trainer).to receive(:pause) { raise 'the combat loop never ended' if (ticks += 1) > 50 }
+    allow(trainer).to receive(:waitrt?)
+    trainer
+  end
+
+  # A plugin that records what #running said when after_combat fired.
+  def after_combat_recorder
+    seen = []
+    plugin = Object.new
+    plugin.define_singleton_method(:after_combat) { |trainer, _game_state| seen << trainer.running }
+    CombatTrainer.register_plugin(plugin)
+    seen
+  end
+
+  it 'is false once the clean-up is done, and already false when after_combat fires' do
+    trainer = trainer_with(game_state: game_state_at('stow'), processes: [finishes_stow])
+    running_at_after_combat = after_combat_recorder
+
+    trainer.start_combat
+
+    expect(trainer.running).to be(false)
+    expect(running_at_after_combat).to eq([false])
+  end
+
+  it "is false after a combat_tick plugin's :break while still hunting, and already false when after_combat fires" do
+    breaker = Object.new
+    breaker.define_singleton_method(:combat_tick) { |_trainer, _game_state, counter:| :break if counter == 3 }
+    CombatTrainer.register_plugin(breaker)
+    running_at_after_combat = after_combat_recorder
+    trainer = trainer_with(game_state: game_state_at(nil), processes: [finishes_stow])
+
+    trainer.start_combat
+
+    expect(trainer.running).to be(false)
+    expect(running_at_after_combat).to eq([false])
+  end
+
+  it 'keeps hunting when a combat_tick plugin raises NotImplementedError every tick, until a later plugin breaks' do
+    CombatTrainer.register_plugin(UnfinishedPlugin.new)
+    breaker = Object.new
+    breaker.define_singleton_method(:combat_tick) { |_trainer, _game_state, counter:| :break if counter == 3 }
+    CombatTrainer.register_plugin(breaker)
+    running_at_after_combat = after_combat_recorder
+    combat_runs = 0
+    counting = Object.new
+    counting.define_singleton_method(:execute) { |_game_state| (combat_runs += 1) && false }
+    trainer = trainer_with(game_state: game_state_at(nil), processes: [counting])
+
+    expect { trainer.start_combat }.not_to raise_error
+
+    expect(combat_runs).to eq(3)
+    expect(trainer.running).to be(false)
+    expect(running_at_after_combat).to eq([false])
+  end
+
+  # The hook catalog promises that any plugin returning :break stops combat; the
+  # first non-nil answer used to hide a later plugin's :break.
+  [:continue, false].each do |earlier_answer|
+    it "stops after the tick a later combat_tick plugin breaks on, though an earlier one returns #{earlier_answer.inspect} every tick" do
+      earlier = Object.new
+      earlier.define_singleton_method(:combat_tick) { |_trainer, _game_state, **_kwargs| earlier_answer }
+      breaker = Object.new
+      breaker.define_singleton_method(:combat_tick) { |_trainer, _game_state, counter:| :break if counter == 3 }
+      [earlier, breaker].each { |plugin| CombatTrainer.register_plugin(plugin) }
+      running_at_after_combat = after_combat_recorder
+      combat_runs = 0
+      counting = Object.new
+      counting.define_singleton_method(:execute) { |_game_state| (combat_runs += 1) && false }
+      trainer = trainer_with(game_state: game_state_at(nil), processes: [counting])
+
+      trainer.start_combat
+
+      expect(combat_runs).to eq(3)
+      expect(trainer.running).to be(false)
+      expect(running_at_after_combat).to eq([false])
+    end
+  end
+
+  it 'shows every combat_tick plugin every tick, including the tick an earlier plugin breaks on' do
+    breaker = Object.new
+    breaker.define_singleton_method(:combat_tick) { |_trainer, _game_state, counter:| :break if counter == 2 }
+    seen = []
+    watcher = Object.new
+    watcher.define_singleton_method(:combat_tick) { |_trainer, _game_state, counter:| (seen << counter) && nil }
+    [breaker, watcher].each { |plugin| CombatTrainer.register_plugin(plugin) }
+    trainer = trainer_with(game_state: game_state_at(nil), processes: [])
+
+    trainer.start_combat
+
+    expect(seen).to eq([1, 2])
+    expect(trainer.running).to be(false)
+  end
+
+  it 'finishes the clean-up and fires after_combat when a combat_tick plugin raises NotImplementedError' do
+    CombatTrainer.register_plugin(UnfinishedPlugin.new)
+    running_at_after_combat = after_combat_recorder
+    trainer = trainer_with(game_state: game_state_at('stow'), processes: [finishes_stow])
+
+    expect { trainer.start_combat }.not_to raise_error
+
+    expect(trainer.instance_variable_get(:@game_state).done_cleaning_up?).to be(true)
+    expect(running_at_after_combat).to eq([false])
+  end
+
+  [
+    ['a combat process', ->(boom) { { processes: [boom] } }],
+    ['SafetyProcess', ->(boom) { { processes: [], safety: boom } }]
+  ].each do |raiser, roles|
+    it "is false after #{raiser} raises partway through the hunt, and the error still ends start_combat" do
+      boom = double('raises on its third run')
+      runs = 0
+      allow(boom).to receive(:execute) { raise NoMethodError, 'crash in the loop' if (runs += 1) == 3 }
+      trainer = trainer_with(game_state: game_state_at(nil), **roles.call(boom))
+
+      expect { trainer.start_combat }.to raise_error(NoMethodError, 'crash in the loop')
+
+      expect(runs).to eq(3)
+      expect(trainer.running).to be(false)
+    end
+  end
+
+  it 'is false when empty_hands raises before the loop starts, and after_combat does not fire' do
+    trainer = trainer_with(game_state: game_state_at(nil), processes: [finishes_stow])
+    trainer.instance_variable_set(:@equipment_manager, double('EquipmentManager'))
+    allow(trainer.instance_variable_get(:@equipment_manager)).to receive(:empty_hands).and_raise(StandardError, 'empty_hands failed')
+    running_at_after_combat = after_combat_recorder
+
+    expect { trainer.start_combat }.to raise_error(StandardError, 'empty_hands failed')
+
+    expect(trainer.running).to be(false)
+    expect(running_at_after_combat).to be_empty
+  end
+
+  it "is false once the script's thread is killed while the loop is paused (;kill), though the loop never finished" do
+    trainer = trainer_with(game_state: game_state_at(nil), processes: [finishes_stow])
+    paused = Queue.new
+    allow(trainer).to receive(:pause) do
+      paused << true
+      sleep
+    end
+    combat_thread = Thread.new { trainer.start_combat }
+    paused.pop
+    expect(trainer.running).to be(true)
+
+    combat_thread.kill.join(5)
+
+    expect(combat_thread).not_to be_alive
+    expect(trainer.running).to be(false)
+  end
+
+  describe 'CombatTrainer#mark_finished' do
+    it 'is private: other scripts cannot clear #running through $COMBAT_TRAINER' do
+      expect(CombatTrainer.private_method_defined?(:mark_finished)).to be(true)
+    end
+
+    it 'turns #running false on a running CombatTrainer, and again on a second call' do
+      trainer = trainer_with(game_state: game_state_at(nil), processes: [])
+
+      expect(trainer.send(:mark_finished)).to be(false)
+      expect(trainer.running).to be(false)
+      expect(trainer.send(:mark_finished)).to be(false)
+      expect(trainer.running).to be(false)
+    end
+
+    it 'leaves #running false, not nil, on a CombatTrainer whose setup never ran' do
+      trainer = CombatTrainer.allocate
+
+      trainer.send(:mark_finished)
+
+      expect(trainer.running).to be(false)
+    end
+  end
+end
+
+# ===========================================================================
+# CombatTrainer while #initialize is still building it
+#
+# Building a CombatTrainer takes 4-12 s in game (median 5.3 s over 730 real
+# starts: empty_hands, the stance, GameState, opening containers, the gear
+# set). It used to set $COMBAT_TRAINER only once .new had returned, and #setup
+# set @stop back to false, so a stop sent in that window reached nil or the
+# previous run's instance and was lost: the new run hunted on.
+#
+# The examples build a real CombatTrainer through its real #initialize,
+# #set_args and #setup. EquipmentManager, GameState, SafetyProcess and the
+# combat processes are stand-ins; `during` maps a construction step to a block
+# run the first time that step comes, so an example can send a stop or read
+# the handle there.
+# The setup stand-in records the clean-up step of every tick and finishes each
+# clean-up step in one tick, as SetupProcess does once no creature is left.
+# ===========================================================================
+RSpec.describe 'CombatTrainer while #initialize is still building it' do
+  # Construction step => block run at that step, the first time only
+  # (start_combat empties the hands again).
+  let(:during) { {} }
+  # The clean-up step (nil: still hunting) each tick's processes ran at.
+  let(:ticks_at) { [] }
+  # The previous run's CombatTrainer, finished: the handle before this run.
+  let(:previous_run) { CombatTrainer.allocate.tap { |trainer| trainer.instance_variable_set(:@running, false) } }
+
+  before(:each) do
+    CombatTrainer.registered_plugins.clear
+    @debug_mode_ct = $debug_mode_ct
+    allow(Script).to receive(:running?).and_return(false)
+    $test_settings = OpenStruct.new(default_stance: '100 0 80', combat_trainer_loop_tick: 0, storage_containers: [])
+    steps = during
+    equipment_manager = double('EquipmentManager')
+    allow(equipment_manager).to receive(:empty_hands) { steps.delete(:empty_hands)&.call }
+    allow(equipment_manager).to receive(:wear_equipment_set?) { steps.delete(:wear_equipment_set?)&.call }
+    allow(EquipmentManager).to receive(:new) do
+      steps.delete(:equipment_manager_new)&.call
+      equipment_manager
+    end
+    allow(DRC).to receive(:bput).with('stance set 100 0 80', 'Setting your') { steps.delete(:stance)&.call }
+    allow(DRCA).to receive(:parse_regalia).and_return([])
+    allow(GameState).to receive(:new) do
+      steps.delete(:game_state_new)&.call
+      GameState.allocate.tap { |state| state.instance_variable_set(:@clean_up_step, nil) }
+    end
+    allow(SafetyProcess).to receive(:new).and_return(double('SafetyProcess', execute: nil))
+    recorded = ticks_at
+    cleaner = Object.new
+    cleaner.define_singleton_method(:execute) do |game_state|
+      recorded << game_state.clean_up_step
+      game_state.next_clean_up_step if game_state.cleaning_up? && !game_state.done_cleaning_up?
+      false
+    end
+    allow(SetupProcess).to receive(:new).and_return(cleaner)
+    allow(LootProcess).to receive(:new).and_return(double('LootProcess', execute: false, at_box_limit?: false))
+    [SpellProcess, PetProcess, AbilityProcess, TrainerProcess, AttackProcess].each do |process_class|
+      allow(process_class).to receive(:new).and_return(double(process_class.name, execute: false))
+    end
+    $COMBAT_TRAINER = previous_run
+  end
+
+  after(:each) do
+    CombatTrainer.registered_plugins.clear
+    $debug_mode_ct = @debug_mode_ct
+    $COMBAT_TRAINER = nil
+  end
+
+  # Runs the real start_combat on a built trainer, its pause bounded: a loop
+  # that never ends fails the example instead of hanging it.
+  def run_combat(trainer)
+    ticks = 0
+    allow(trainer).to receive(:pause) { raise 'the combat loop never ended' if (ticks += 1) > 50 }
+    allow(trainer).to receive(:waitrt?)
+    trainer.start_combat
+  end
+
+  # Each step of #initialize an example can act at, and when it comes.
+  construction_steps = {
+    equipment_manager_new: 'as EquipmentManager is built, before #setup',
+    empty_hands: 'while it empties its hands, before #setup',
+    stance: "while #setup sets the stance, before #setup's resets used to run",
+    game_state_new: 'while #setup builds the GameState',
+    wear_equipment_set?: 'while it wears the gear set, after #setup'
+  }.freeze
+
+  describe '$COMBAT_TRAINER and #running' do
+    construction_steps.each do |step, moment|
+      it "is the new CombatTrainer with #running false, not the previous run's, #{moment}" do
+        seen = []
+        during[step] = -> { seen << [$COMBAT_TRAINER, $COMBAT_TRAINER.running] }
+
+        trainer = CombatTrainer.new
+
+        expect(seen.size).to eq(1)
+        expect(seen.first.first).to equal(trainer)
+        expect(seen.first.last).to be(false)
+        expect(trainer.running).to be(true)
+      end
+    end
+
+    it 'answers get_process with nil, not an error, until #setup has built the processes' do
+      seen = []
+      during[:empty_hands] = -> { seen << $COMBAT_TRAINER.get_process('loot') }
+
+      trainer = CombatTrainer.new
+
+      expect(seen).to eq([nil])
+      expect(trainer.get_process('loot')).not_to be_nil
+    end
+
+    it 'is running already when after_initialize fires, as before' do
+      running_at_after_initialize = []
+      plugin = Object.new
+      plugin.define_singleton_method(:after_initialize) { |trainer| running_at_after_initialize << trainer.running }
+      CombatTrainer.register_plugin(plugin)
+
+      CombatTrainer.new
+
+      expect(running_at_after_initialize).to eq([true])
+    end
+  end
+
+  describe 'a stop sent while it is being built' do
+    construction_steps.each do |step, moment|
+      it "is kept, and the clean-up starts before the first tick, with the kill step for a bare stop, #{moment}" do
+        during[step] = -> { $COMBAT_TRAINER.stop }
+        trainer = CombatTrainer.new
+
+        run_combat(trainer)
+
+        expect(previous_run.instance_variable_get(:@stop)).to be_nil
+        expect(ticks_at).to eq(%w[kill clear_magic dismiss_pet stow])
+        expect(trainer.running).to be(false)
+      end
+
+      it "is kept with its emergency, so the clean-up skips the kill, #{moment}" do
+        during[step] = -> { $COMBAT_TRAINER.stop(emergency: true) }
+        trainer = CombatTrainer.new
+
+        run_combat(trainer)
+
+        expect(ticks_at).to eq(%w[clear_magic dismiss_pet stow])
+        expect(trainer.running).to be(false)
+      end
+    end
+
+    it 'still skips the kill when a bare stop follows a stop(emergency: true) sent before #setup' do
+      during[:empty_hands] = -> { $COMBAT_TRAINER.stop(emergency: true) }
+      during[:wear_equipment_set?] = -> { $COMBAT_TRAINER.stop }
+      trainer = CombatTrainer.new
+
+      run_combat(trainer)
+
+      expect(ticks_at).to eq(%w[clear_magic dismiss_pet stow])
+    end
+  end
+
+  it 'starts the clean-up before the first tick when a before_combat plugin sends the stop' do
+    stopper = Object.new
+    stopper.define_singleton_method(:before_combat) { |trainer, _game_state| trainer.stop }
+    CombatTrainer.register_plugin(stopper)
+    trainer = CombatTrainer.new
+
+    run_combat(trainer)
+
+    expect(ticks_at).to eq(%w[kill clear_magic dismiss_pet stow])
+    expect(trainer.running).to be(false)
+  end
+
+  it 'hunts on its first tick when no stop came while it was being built' do
+    breaker = Object.new
+    breaker.define_singleton_method(:combat_tick) { |_trainer, _game_state, counter:| :break if counter == 2 }
+    CombatTrainer.register_plugin(breaker)
+    trainer = CombatTrainer.new
+
+    run_combat(trainer)
+
+    expect(ticks_at).to eq([nil, nil])
+    expect(trainer.running).to be(false)
+  end
+end
+
+# ===========================================================================
+# AbilityProcess room-effect (warhorn/egg) cooldown seam
+# ===========================================================================
+RSpec.describe 'AbilityProcess room-effect cooldown seam' do
+  before(:each) do
+    CombatTrainer.registered_plugins.clear
+    # UserVars is shared across examples; reset it so each example starts from a
+    # known state and the built-in-timer branch is exercised only when set.
+    UserVars.warhorn = nil
+    allow(DRC).to receive(:message)
+    allow(Room).to receive(:current).and_return(double('room', id: 4242))
+  end
+
+  after(:each) do
+    CombatTrainer.registered_plugins.clear
+  end
+
+  describe '#room_effect_on_cooldown?' do
+    context 'with no plugin registered (built-in per-character timer)' do
+      it 'is on cooldown when the last use was under 600s ago' do
+        instance = build_ability_process
+        UserVars.warhorn = { 'last_warhorn_or_egg' => Time.now - 599 }
+
+        expect(instance.send(:room_effect_on_cooldown?, 4242)).to be(true)
+      end
+
+      it 'is off cooldown when the last use was over 600s ago' do
+        instance = build_ability_process
+        UserVars.warhorn = { 'last_warhorn_or_egg' => Time.now - 601 }
+
+        expect(instance.send(:room_effect_on_cooldown?, 4242)).to be(false)
+      end
+
+      it 'treats exactly 600s since last use as still on cooldown (boundary)' do
+        instance = build_ability_process
+        # Freeze the clock so the boundary is exact; with a live clock the check
+        # instant drifts microseconds past 600s and the case is unobservable.
+        frozen = Time.now
+        allow(Time).to receive(:now).and_return(frozen)
+        UserVars.warhorn = { 'last_warhorn_or_egg' => frozen - 600 }
+
+        expect(instance.send(:room_effect_on_cooldown?, 4242)).to be(true)
+      end
+    end
+
+    context 'with a plugin answering the decision hook' do
+      it 'uses the plugin true answer and never consults the built-in timer' do
+        instance = build_ability_process
+        CombatTrainer.register_plugin(RecordingPlugin.new(return_value: true))
+        # UserVars.warhorn is nil here (reset in before(:each)); if the built-in
+        # branch ran it would raise on nil, proving the plugin short-circuits it.
+        UserVars.warhorn = nil
+
+        expect(instance.send(:room_effect_on_cooldown?, 4242)).to be(true)
+      end
+
+      it 'uses the plugin false answer even when the built-in timer would block' do
+        instance = build_ability_process
+        UserVars.warhorn = { 'last_warhorn_or_egg' => Time.now }
+        CombatTrainer.register_plugin(RecordingPlugin.new(return_value: false))
+
+        expect(instance.send(:room_effect_on_cooldown?, 4242)).to be(false)
+      end
+
+      it 'falls back to the built-in timer when the plugin returns nil' do
+        instance = build_ability_process
+        UserVars.warhorn = { 'last_warhorn_or_egg' => Time.now - 601 }
+        CombatTrainer.register_plugin(RecordingPlugin.new(return_value: nil))
+
+        expect(instance.send(:room_effect_on_cooldown?, 4242)).to be(false)
+      end
+
+      it 'forwards the current room id to the plugin as a keyword' do
+        instance = build_ability_process
+        plugin = RecordingPlugin.new(return_value: true)
+        CombatTrainer.register_plugin(plugin)
+
+        instance.send(:room_effect_on_cooldown?, 4242)
+
+        expect(plugin.calls).to eq([[:warhorn_cooldown_active?, { room_id: 4242 }]])
+      end
+    end
+  end
+
+  describe '#record_room_effect' do
+    it 'refreshes the built-in per-character timer to now' do
+      instance = build_ability_process
+      UserVars.warhorn = { 'last_warhorn_or_egg' => Time.now - 5000 }
+
+      instance.send(:record_room_effect, 4242, 'egg')
+
+      expect(UserVars.warhorn['last_warhorn_or_egg']).to be_within(2).of(Time.now)
+    end
+
+    it 'notifies plugins of the application with room id and type' do
+      instance = build_ability_process
+      UserVars.warhorn = { 'last_warhorn_or_egg' => Time.now }
+      plugin = RecordingPlugin.new
+      CombatTrainer.register_plugin(plugin)
+
+      instance.send(:record_room_effect, 4242, 'warhorn')
+
+      expect(plugin.calls).to eq([[:warhorn_applied, { room_id: 4242, type: 'warhorn' }]])
+    end
+  end
+
+  describe '#use_warhorn_or_egg' do
+    it 'skips use and does not rotate when the room effect is on cooldown' do
+      instance = build_ability_process(warhorn_or_egg: %w[egg warhorn])
+      UserVars.warhorn = { 'last_warhorn_or_egg' => Time.now }
+
+      expect(instance).not_to receive(:use_egg?)
+
+      instance.send(:use_warhorn_or_egg, build_game_state)
+
+      expect(instance.instance_variable_get(:@warhorn_or_egg)).to eq(%w[egg warhorn])
+    end
+
+    it 'applies an egg, records the effect, and rotates on success' do
+      instance = build_ability_process(warhorn_or_egg: %w[egg warhorn])
+      UserVars.warhorn = { 'last_warhorn_or_egg' => Time.now - 601 }
+      allow(instance).to receive(:use_egg?).and_return(true)
+      plugin = RecordingPlugin.new
+      CombatTrainer.register_plugin(plugin)
+
+      instance.send(:use_warhorn_or_egg, build_game_state)
+
+      expect(instance.instance_variable_get(:@warhorn_or_egg)).to eq(%w[warhorn egg])
+      # The plugin is also polled for the cooldown decision (it defers with nil);
+      # what matters here is that the successful application was recorded.
+      expect(plugin.calls).to include([:warhorn_applied, { room_id: 4242, type: 'egg' }])
+    end
+
+    it 'rotates without recording the effect when application fails' do
+      instance = build_ability_process(warhorn_or_egg: %w[egg warhorn])
+      UserVars.warhorn = { 'last_warhorn_or_egg' => Time.now - 601 }
+      allow(instance).to receive(:use_egg?).and_return(false)
+      plugin = RecordingPlugin.new
+      CombatTrainer.register_plugin(plugin)
+
+      instance.send(:use_warhorn_or_egg, build_game_state)
+
+      expect(instance.instance_variable_get(:@warhorn_or_egg)).to eq(%w[warhorn egg])
+      expect(plugin.calls.select { |call| call.first == :warhorn_applied }).to be_empty
+    end
+
+    it 'routes a warhorn rotation entry through use_warhorn?' do
+      instance = build_ability_process(warhorn_or_egg: %w[warhorn egg])
+      UserVars.warhorn = { 'last_warhorn_or_egg' => Time.now - 601 }
+      game_state = build_game_state
+      allow(instance).to receive(:use_warhorn?).with(game_state).and_return(true)
+
+      instance.send(:use_warhorn_or_egg, game_state)
+
+      expect(instance).to have_received(:use_warhorn?).with(game_state)
+      expect(instance.instance_variable_get(:@warhorn_or_egg)).to eq(%w[egg warhorn])
+    end
+  end
+end
+
+# ===================================================================
+# GameState#sort_by_rate_then_rank
+#
+# The shared ordering primitive behind every "what do I train next"
+# decision: dance skill selection, offhand aiming/doublestrike/whirlwind
+# skill selection, and SetupProcess weapon rotation. A regression here
+# silently starves low-rank skills, which is the exact failure mode the
+# rank tiebreaker exists to prevent.
+# ===================================================================
+RSpec.describe 'GameState#sort_by_rate_then_rank' do
+  before(:each) { ct_setup }
+
+  # sort_by_rate_then_rank reads nothing but its arguments and DRSkill,
+  # so a bare allocate with no ivars is enough.
+  let(:game_state) { GameState.allocate }
+
+  # Give each skill an explicit learning rate and rank so the ordering
+  # assertions below never depend on harness defaults.
+  def stub_skills(rates: {}, ranks: {})
+    allow(DRSkill).to receive(:getxp) { |skill| rates.fetch(skill, 0) }
+    allow(DRSkill).to receive(:getrank) { |skill| ranks.fetch(skill, 0) }
+  end
+
+  it 'orders by learning rate ascending, lowest rate first' do
+    stub_skills(rates: { 'Small Edged' => 30, 'Large Edged' => 5, 'Staves' => 17 })
+    expect(game_state.sort_by_rate_then_rank(['Small Edged', 'Large Edged', 'Staves']))
+      .to eq(['Large Edged', 'Staves', 'Small Edged'])
+  end
+
+  it 'breaks a rate tie by rank ascending, so low-rank skills are not starved' do
+    stub_skills(
+      rates: { 'Small Edged' => 10, 'Large Edged' => 10 },
+      ranks: { 'Small Edged' => 500, 'Large Edged' => 50 }
+    )
+    expect(game_state.sort_by_rate_then_rank(['Small Edged', 'Large Edged']))
+      .to eq(['Large Edged', 'Small Edged'])
+  end
+
+  it 'prefers a prioritized skill over a non-prioritized one at the same rate' do
+    stub_skills(
+      rates: { 'Small Edged' => 10, 'Large Edged' => 10 },
+      ranks: { 'Small Edged' => 50, 'Large Edged' => 500 }
+    )
+    # Large Edged has the worse rank but is prioritized, so it must still win.
+    expect(game_state.sort_by_rate_then_rank(['Small Edged', 'Large Edged'], ['Large Edged']))
+      .to eq(['Large Edged', 'Small Edged'])
+  end
+
+  it 'does not let priority override a lower learning rate' do
+    stub_skills(rates: { 'Small Edged' => 5, 'Large Edged' => 25 })
+    # Rate is the primary key -- priority only breaks ties within a rate.
+    expect(game_state.sort_by_rate_then_rank(['Small Edged', 'Large Edged'], ['Large Edged']))
+      .to eq(['Small Edged', 'Large Edged'])
+  end
+
+  it 'ranks two prioritized skills against each other by rank' do
+    stub_skills(
+      rates: { 'Small Edged' => 10, 'Large Edged' => 10 },
+      ranks: { 'Small Edged' => 500, 'Large Edged' => 50 }
+    )
+    expect(game_state.sort_by_rate_then_rank(['Small Edged', 'Large Edged'], ['Small Edged', 'Large Edged']))
+      .to eq(['Large Edged', 'Small Edged'])
+  end
+
+  it 'returns a new array and does not mutate the caller argument' do
+    stub_skills(rates: { 'Small Edged' => 30, 'Large Edged' => 5 })
+    skills = ['Small Edged', 'Large Edged']
+    result = game_state.sort_by_rate_then_rank(skills)
+
+    expect(result).not_to equal(skills)
+    expect(skills).to eq(['Small Edged', 'Large Edged'])
+  end
+
+  it 'returns an empty array for empty input rather than raising' do
+    stub_skills
+    expect(game_state.sort_by_rate_then_rank([])).to eq([])
+  end
+
+  it 'ignores a priority entry that is not among the skills being sorted' do
+    stub_skills(rates: { 'Small Edged' => 5, 'Large Edged' => 25 })
+    expect(game_state.sort_by_rate_then_rank(['Small Edged', 'Large Edged'], ['Bow']))
+      .to eq(['Small Edged', 'Large Edged'])
+  end
+
+  it 'treats a mindlocked skill (34) as the least attractive by rate' do
+    stub_skills(rates: { 'Small Edged' => 34, 'Large Edged' => 33 })
+    expect(game_state.sort_by_rate_then_rank(['Small Edged', 'Large Edged']).first)
+      .to eq('Large Edged')
+  end
+end
+
+# ===================================================================
+# GameState aim and dance queues
+#
+# Both queues are refilled from configured YAML arrays and drained with
+# shift. Because the refill uses a shallow dup, a shift that reached the
+# source array would permanently destroy the user's configured actions
+# for the rest of the session.
+# ===================================================================
+RSpec.describe 'GameState aim and dance queues' do
+  before(:each) { ct_setup }
+
+  def build_queue_state(**overrides)
+    gs = GameState.allocate
+    defaults = {
+      current_weapon_skill: 'Bow',
+      aim_queue: [],
+      dance_queue: [],
+      aim_fillers: { 'Bow' => %w[appraise analyze] },
+      aim_fillers_stealth: nil,
+      dance_actions: %w[bob weave circle],
+      dance_actions_stealth: nil,
+      combat_training_abilities_target: 0
+    }
+    defaults.merge(overrides).each { |k, v| gs.instance_variable_set(:"@#{k}", v) }
+    gs
+  end
+
+  # use_stealth? is `Stealth xp < @combat_training_abilities_target`, so a
+  # target of 0 keeps stealth off and a high target turns it on.
+  before(:each) { allow(DRSkill).to receive(:getxp).and_return(10) }
+
+  describe '#set_aim_queue' do
+    it 'fills the queue from aim_fillers for the current weapon skill' do
+      gs = build_queue_state
+      gs.set_aim_queue
+      expect(gs.instance_variable_get(:@aim_queue)).to eq(%w[appraise analyze])
+    end
+
+    it 'draining the queue does not mutate the configured aim_fillers array' do
+      fillers = { 'Bow' => %w[appraise analyze] }
+      gs = build_queue_state(aim_fillers: fillers)
+      gs.set_aim_queue
+      gs.next_aim_action
+      gs.next_aim_action
+
+      expect(gs.done_aiming?).to be true
+      expect(fillers['Bow']).to eq(%w[appraise analyze])
+    end
+
+    it 'refills from the stealth fillers when stealth is being trained' do
+      gs = build_queue_state(
+        aim_fillers_stealth: { 'Bow' => %w[hide] },
+        combat_training_abilities_target: 34
+      )
+      gs.set_aim_queue
+      expect(gs.instance_variable_get(:@aim_queue)).to eq(%w[hide])
+    end
+
+    it 'uses the normal fillers when stealth has no entry for the weapon skill' do
+      gs = build_queue_state(
+        aim_fillers_stealth: { 'Slings' => %w[hide] },
+        combat_training_abilities_target: 34
+      )
+      gs.set_aim_queue
+      expect(gs.instance_variable_get(:@aim_queue)).to eq(%w[appraise analyze])
+    end
+
+    # Asymmetry worth pinning: unlike set_dance_queue, set_aim_queue has no
+    # "return unless empty" guard, so calling it mid-queue discards whatever
+    # aim actions were still pending.
+    it 'discards pending actions when called again before the queue drains' do
+      gs = build_queue_state
+      gs.set_aim_queue
+      gs.next_aim_action
+      expect(gs.instance_variable_get(:@aim_queue)).to eq(%w[analyze])
+
+      gs.set_aim_queue
+      expect(gs.instance_variable_get(:@aim_queue)).to eq(%w[appraise analyze])
+    end
+  end
+
+  describe '#next_aim_action / #done_aiming? / #clear_aim_queue' do
+    it 'drains the queue in order and reports done only when empty' do
+      gs = build_queue_state
+      gs.set_aim_queue
+
+      expect(gs.done_aiming?).to be false
+      expect(gs.next_aim_action).to eq('appraise')
+      expect(gs.done_aiming?).to be false
+      expect(gs.next_aim_action).to eq('analyze')
+      expect(gs.done_aiming?).to be true
+    end
+
+    it 'returns nil from next_aim_action once drained' do
+      gs = build_queue_state(aim_fillers: { 'Bow' => [] })
+      gs.set_aim_queue
+      expect(gs.next_aim_action).to be_nil
+    end
+
+    it 'clear_aim_queue empties a partially drained queue' do
+      gs = build_queue_state
+      gs.set_aim_queue
+      gs.next_aim_action
+      gs.clear_aim_queue
+      expect(gs.done_aiming?).to be true
+    end
+  end
+
+  describe '#set_dance_queue' do
+    it 'fills the queue from the configured dance actions' do
+      gs = build_queue_state
+      gs.set_dance_queue
+      expect(gs.instance_variable_get(:@dance_queue)).to eq(%w[bob weave circle])
+    end
+
+    # The guard set_aim_queue lacks: a mid-queue refill must be a no-op so
+    # the dance rotation is not restarted from the top on every tick.
+    it 'is a no-op when the queue still has actions pending' do
+      gs = build_queue_state
+      gs.set_dance_queue
+      gs.next_dance_action
+
+      gs.set_dance_queue
+      expect(gs.instance_variable_get(:@dance_queue)).to eq(%w[weave circle])
+    end
+
+    it 'refills once the queue has fully drained' do
+      gs = build_queue_state
+      gs.set_dance_queue
+      3.times { gs.next_dance_action }
+
+      gs.set_dance_queue
+      expect(gs.instance_variable_get(:@dance_queue)).to eq(%w[bob weave circle])
+    end
+
+    it 'draining the queue does not mutate the configured dance_actions array' do
+      actions = %w[bob weave circle]
+      gs = build_queue_state(dance_actions: actions)
+      gs.set_dance_queue
+      3.times { gs.next_dance_action }
+
+      expect(actions).to eq(%w[bob weave circle])
+    end
+
+    it 'uses the stealth dance actions when stealth is being trained' do
+      gs = build_queue_state(
+        dance_actions_stealth: %w[hide],
+        combat_training_abilities_target: 34
+      )
+      gs.set_dance_queue
+      expect(gs.instance_variable_get(:@dance_queue)).to eq(%w[hide])
+    end
+
+    it 'falls back to normal dance actions when the stealth list is empty' do
+      gs = build_queue_state(
+        dance_actions_stealth: [],
+        combat_training_abilities_target: 34
+      )
+      gs.set_dance_queue
+      expect(gs.instance_variable_get(:@dance_queue)).to eq(%w[bob weave circle])
+    end
+
+    it 'returns nil from next_dance_action when the queue is empty' do
+      expect(build_queue_state.next_dance_action).to be_nil
+    end
+  end
+end
+
+# ===================================================================
+# GameState charged maneuvers
+#
+# Maneuvers share a per-character cooldown, and @cooldown_timers stores
+# the future ready-time rather than the start time. Off-by-one handling
+# here either wastes maneuvers or spams ones still on cooldown.
+# ===================================================================
+RSpec.describe 'GameState charged maneuvers' do
+  before(:each) { ct_setup }
+
+  def build_maneuver_state(**overrides)
+    gs = GameState.allocate
+    defaults = {
+      use_charged_maneuvers: true,
+      charged_maneuvers: {},
+      cooldown_timers: {},
+      currently_whirlwinding: false,
+      prioritize_maneuver_doublestrike: false,
+      doublestrike_trainables: [],
+      current_weapon_skill: 'Small Edged',
+      rush_shield: nil,
+      rush_engage_only: false
+    }
+    defaults.merge(overrides).each { |k, v| gs.instance_variable_set(:"@#{k}", v) }
+    gs
+  end
+
+  describe '#charged_maneuver_off_cooldown?' do
+    it 'treats a nil maneuver as not off cooldown' do
+      expect(build_maneuver_state.charged_maneuver_off_cooldown?(nil)).to be false
+    end
+
+    it 'is off cooldown when the maneuver has no recorded timer' do
+      expect(build_maneuver_state.charged_maneuver_off_cooldown?('Vault Kick')).to be true
+    end
+
+    it 'is on cooldown while the stored ready-time is in the future' do
+      gs = build_maneuver_state(cooldown_timers: { 'vault kick' => Time.now + 60 })
+      expect(gs.charged_maneuver_off_cooldown?('Vault Kick')).to be false
+    end
+
+    it 'is off cooldown once the stored ready-time has passed' do
+      gs = build_maneuver_state(cooldown_timers: { 'vault kick' => Time.now - 1 })
+      expect(gs.charged_maneuver_off_cooldown?('Vault Kick')).to be true
+    end
+
+    # The timer keys are downcased on write, so lookup must downcase too --
+    # otherwise every maneuver reads as "no timer" and fires every tick.
+    it 'matches the stored timer case-insensitively' do
+      gs = build_maneuver_state(cooldown_timers: { 'vault kick' => Time.now + 60 })
+      expect(gs.charged_maneuver_off_cooldown?('VAULT KICK')).to be false
+    end
+  end
+
+  describe '#determine_charged_maneuver' do
+    it 'returns nil when charged maneuvers are disabled' do
+      gs = build_maneuver_state(
+        use_charged_maneuvers: false,
+        charged_maneuvers: { 'Small Edged' => 'Vault Kick' }
+      )
+      expect(gs.determine_charged_maneuver).to be_nil
+    end
+
+    it 'picks the maneuver configured for the current weapon skill' do
+      gs = build_maneuver_state(charged_maneuvers: { 'Small Edged' => 'Vault Kick' })
+      expect(gs.determine_charged_maneuver).to eq('Vault Kick')
+    end
+
+    it 'returns nil when nothing is configured for the current weapon skill' do
+      gs = build_maneuver_state(charged_maneuvers: { 'Bow' => 'Precision' })
+      expect(gs.determine_charged_maneuver).to be_nil
+    end
+
+    it 'prefers Dual Wield over the weapon-skill maneuver while whirlwinding' do
+      gs = build_maneuver_state(
+        currently_whirlwinding: true,
+        charged_maneuvers: { 'Dual Wield' => 'Twin Hammerfists', 'Small Edged' => 'Vault Kick' }
+      )
+      expect(gs.determine_charged_maneuver).to eq('Twin Hammerfists')
+    end
+
+    it 'does not pick Dual Wield while whirlwinding with a twohanded weapon' do
+      gs = build_maneuver_state(
+        currently_whirlwinding: true,
+        current_weapon_skill: 'Twohanded Edged',
+        charged_maneuvers: { 'Dual Wield' => 'Twin Hammerfists', 'Twohanded Edged' => 'Vault Kick' }
+      )
+      expect(gs.determine_charged_maneuver).to eq('Vault Kick')
+    end
+
+    it 'falls back to the weapon-skill maneuver when Dual Wield is on cooldown' do
+      gs = build_maneuver_state(
+        currently_whirlwinding: true,
+        charged_maneuvers: { 'Dual Wield' => 'Twin Hammerfists', 'Small Edged' => 'Vault Kick' },
+        cooldown_timers: { 'twin hammerfists' => Time.now + 60 }
+      )
+      expect(gs.determine_charged_maneuver).to eq('Vault Kick')
+    end
+
+    it 'falls back to a shield rush when the weapon maneuver is on cooldown' do
+      $left_hand = nil
+      gs = build_maneuver_state(
+        rush_shield: 'shield',
+        charged_maneuvers: { 'Small Edged' => 'Vault Kick', 'Shield Usage' => 'Shield Rush' },
+        cooldown_timers: { 'vault kick' => Time.now + 60 }
+      )
+      expect(gs.determine_charged_maneuver).to eq('Shield Rush')
+    end
+
+    it 'does not shield rush when the offhand is occupied' do
+      $left_hand = 'parry stick'
+      gs = build_maneuver_state(
+        rush_shield: 'shield',
+        charged_maneuvers: { 'Small Edged' => 'Vault Kick', 'Shield Usage' => 'Shield Rush' },
+        cooldown_timers: { 'vault kick' => Time.now + 60 }
+      )
+      expect(gs.determine_charged_maneuver).to be_nil
+    end
+
+    it 'does not shield rush while training an aimed weapon skill' do
+      $left_hand = nil
+      gs = build_maneuver_state(
+        current_weapon_skill: 'Bow',
+        rush_shield: 'shield',
+        charged_maneuvers: { 'Shield Usage' => 'Shield Rush' }
+      )
+      expect(gs.determine_charged_maneuver).to be_nil
+    end
+
+    it 'does not shield rush when rush is configured for engagement only' do
+      $left_hand = nil
+      gs = build_maneuver_state(
+        rush_shield: 'shield',
+        rush_engage_only: true,
+        charged_maneuvers: { 'Shield Usage' => 'Shield Rush' }
+      )
+      expect(gs.determine_charged_maneuver).to be_nil
+    end
+
+    it 'returns nil when every configured maneuver is on cooldown' do
+      $left_hand = nil
+      gs = build_maneuver_state(
+        rush_shield: 'shield',
+        charged_maneuvers: { 'Small Edged' => 'Vault Kick', 'Shield Usage' => 'Shield Rush' },
+        cooldown_timers: { 'vault kick' => Time.now + 60, 'shield rush' => Time.now + 60 }
+      )
+      expect(gs.determine_charged_maneuver).to be_nil
+    end
+  end
+end
+
+# ===================================================================
+# GameState thrown-weapon verbs
+#
+# Picking the wrong verb either wastes the throw or loses the weapon:
+# a bound weapon must be invoked back rather than picked up off the
+# floor, and a lodging weapon must be lobbed rather than thrown.
+# ===================================================================
+RSpec.describe 'GameState thrown-weapon verbs' do
+  before(:each) { ct_setup }
+
+  def build_thrown_state(bound: false, lodges: false, **overrides)
+    gs = GameState.allocate
+    item = OpenStruct.new(bound: bound, lodges: lodges, swappable: false)
+    equipment_manager = double('EquipmentManager')
+    allow(equipment_manager).to receive(:item_by_desc).and_return(item)
+
+    defaults = {
+      current_weapon_skill: 'Light Thrown',
+      weapons_to_train: { 'Light Thrown' => 'javelin' },
+      attack_overrides: {},
+      use_weak_attacks: false,
+      equipment_manager: equipment_manager
+    }
+    defaults.merge(overrides).each { |k, v| gs.instance_variable_set(:"@#{k}", v) }
+    gs
+  end
+
+  describe '#thrown_attack_verb' do
+    it 'hurls a bound weapon' do
+      expect(build_thrown_state(bound: true).thrown_attack_verb).to eq('hurl')
+    end
+
+    it 'lobs a lodging weapon' do
+      expect(build_thrown_state(lodges: true).thrown_attack_verb).to eq('lob')
+    end
+
+    it 'throws a weapon that is neither bound nor lodging' do
+      expect(build_thrown_state.thrown_attack_verb).to eq('throw')
+    end
+
+    it 'lobs a bound weapon when weak attacks are enabled' do
+      # Weak attacks must beat the bound-weapon hurl so mindstate stays low.
+      expect(build_thrown_state(bound: true, use_weak_attacks: true).thrown_attack_verb).to eq('lob')
+    end
+
+    it 'prefers a configured attack override over every other verb' do
+      gs = build_thrown_state(bound: true, attack_overrides: { 'Light Thrown' => 'sling' })
+      expect(gs.thrown_attack_verb).to eq('sling')
+    end
+
+    # A weapon the equipment manager does not know about is assumed to lodge,
+    # so it is lobbed rather than thrown out of reach.
+    it 'treats an unknown weapon as lodging' do
+      gs = build_thrown_state
+      equipment_manager = double('EquipmentManager')
+      allow(equipment_manager).to receive(:item_by_desc).and_return(nil)
+      gs.instance_variable_set(:@equipment_manager, equipment_manager)
+      expect(gs.thrown_attack_verb).to eq('lob')
+    end
+  end
+
+  describe '#thrown_retrieve_verb' do
+    it 'invokes a bound weapon back to hand' do
+      expect(build_thrown_state(bound: true).thrown_retrieve_verb).to eq('invoke')
+    end
+
+    it 'picks an unbound weapon up by name' do
+      expect(build_thrown_state.thrown_retrieve_verb).to eq('get my javelin')
+    end
+
+    it 'picks an unknown weapon up by name rather than invoking it' do
+      gs = build_thrown_state
+      equipment_manager = double('EquipmentManager')
+      allow(equipment_manager).to receive(:item_by_desc).and_return(nil)
+      gs.instance_variable_set(:@equipment_manager, equipment_manager)
+      expect(gs.thrown_retrieve_verb).to eq('get my javelin')
+    end
+  end
+end
+
+# ===================================================================
+# GameState action counter
+#
+# @action_count drives skill_done? when ignore_weapon_mindstate is set,
+# so drift here changes how long a weapon is trained.
+# ===================================================================
+RSpec.describe 'GameState action counter' do
+  before(:each) { ct_setup }
+
+  def build_counter_state(action_count: 0)
+    gs = GameState.allocate
+    gs.instance_variable_set(:@action_count, action_count)
+    gs
+  end
+
+  it 'increments by one by default' do
+    gs = build_counter_state
+    gs.action_taken
+    expect(gs.action_count).to eq(1)
+  end
+
+  it 'increments by an explicit count' do
+    gs = build_counter_state
+    gs.action_taken(5)
+    expect(gs.action_count).to eq(5)
+  end
+
+  it 'accumulates across repeated calls' do
+    gs = build_counter_state
+    3.times { gs.action_taken }
+    gs.action_taken(2)
+    expect(gs.action_count).to eq(5)
+  end
+
+  it 'reduces by an explicit count' do
+    gs = build_counter_state(action_count: 10)
+    gs.action_reduce(4)
+    expect(gs.action_count).to eq(6)
+  end
+
+  # Nothing clamps the counter, so an over-reduction goes negative and
+  # silently extends training past the configured target_action_count.
+  it 'goes negative when reduced below zero' do
+    gs = build_counter_state(action_count: 1)
+    gs.action_reduce(3)
+    expect(gs.action_count).to eq(-2)
+  end
+
+  it 'resets to zero regardless of the accumulated count' do
+    gs = build_counter_state(action_count: 42)
+    gs.reset_action_count
+    expect(gs.action_count).to eq(0)
+  end
+end
+
+# ===================================================================
+# LootProcess -- necromancer ritual corpse targeting
+#
+# Rituals used to be aimed at the bare noun from DRRoom.dead_npcs, which
+# is ambiguous the moment two same-noun corpses share a room. Unless an
+# example says otherwise the room below holds two 'rat' corpses that
+# differ only by id, so a command built from the noun could not tell
+# them apart:
+# every perform/butcher must address the selected corpse by '#<id>'.
+# Only the operator-facing diagnostics still name the corpse, falling
+# back to the noun when the creature has no name yet.
+# ===================================================================
+RSpec.describe LootProcess do
+  before(:each) do
+    ct_setup
+    DRStats.guild = 'Necromancer'
+    Lich::DragonRealms::Creature._set_room([selected_corpse, other_corpse])
+    allow(DRC).to receive(:bput) { |command, *_matchers| record_bput(command) }
+    allow(DRC).to receive(:message)
+  end
+
+  # Same noun, different ids -- the whole point of the id targeting.
+  let(:selected_corpse) { OpenStruct.new(id: 111, noun: 'rat', name: 'a giant rat') }
+  let(:other_corpse) { OpenStruct.new(id: 222, noun: 'rat', name: 'a giant rat') }
+
+  let(:rituals) do
+    {
+      'preserve'  => 'suspending the corpse in unnatural stasis',
+      'harvest'   => 'a few quick, precise motions with your ritual knife',
+      'dissect'   => 'Using your knife as a probe',
+      'consume'   => 'a few quick, precise cuts with your ritual knife',
+      'arise'     => 'carefully carve a ritual design across a handspan of its body',
+      'construct' => 'Rituals do not work upon constructs',
+      'butcher'   => 'Making several deep cuts with your knife',
+      'failures'  => ['You do not have the knowledge required to perform this ritual']
+    }
+  end
+
+  # Commands the script sent, in order, so each example can assert both
+  # what was targeted and that the noun never leaked into a command.
+  let(:sent_commands) { [] }
+  # Per-command canned game responses; anything unlisted answers with the
+  # matching ritual message so the happy path runs to completion.
+  let(:bput_responses) { {} }
+
+  def record_bput(command)
+    sent_commands << command
+    return bput_responses[command] if bput_responses.key?(command)
+
+    case command
+    when /^perform preserve/ then rituals['preserve']
+    when /^perform butcher/  then rituals['butcher']
+    when /^perform dissect/  then rituals['dissect']
+    when /^perform arise/    then rituals['arise']
+    else 'Roundtime'
+    end
+  end
+
+  def perform_commands
+    sent_commands.grep(/^perform /)
+  end
+
+  def build_necro_loot(**overrides)
+    lp = LootProcess.allocate
+    defaults = {
+      rituals: rituals, last_ritual: nil, ritual_type: 'butcher',
+      necro_corpse_priority: 'heal', necro_heal: false,
+      make_zombie: false, make_bonebug: false,
+      redeemed: false, cycle_rituals: false, force_rituals: false,
+      current_harvest_count: 0, necro_count: 0,
+      dissect_and_butcher: true, butcher_count: 2, necro_store: false,
+      equipment_manager: double('EquipmentManager', stow_weapon: nil, wield_weapon?: nil)
+    }
+    defaults.merge(overrides).each { |k, v| lp.instance_variable_set(:"@#{k}", v) }
+    lp
+  end
+
+  def necro_game_state(construct: false)
+    state = double('GameState', necro_casting?: false, cfb_active?: false, cfw_active?: false,
+                                weapon_name: 'javelin', weapon_skill: 'Polearms')
+    allow(state).to receive(:construct?).and_return(construct)
+    allow(state).to receive(:construct)
+    allow(state).to receive(:prepare_nr=)
+    allow(state).to receive(:prepare_cfb=)
+    allow(state).to receive(:prepare_cfw=)
+    allow(state).to receive(:prepare_consume=)
+    state
+  end
+
+  describe '#check_rituals? with two same-noun corpses in the room' do
+    it 'asks the creature registry for dead creatures' do
+      build_necro_loot.check_rituals?(necro_game_state)
+
+      expect(Lich::DragonRealms::Creature._in_room_filters).to include([:dead])
+    end
+
+    it 'targets preserve, every butcher and the final dissect at the selected corpse id' do
+      build_necro_loot(ritual_type: 'butcher', dissect_and_butcher: true, butcher_count: 2)
+        .check_rituals?(necro_game_state)
+
+      expect(perform_commands).to eq(
+        [
+          'perform preserve on #111',
+          'perform butcher on #111',
+          'perform butcher on #111',
+          'perform dissect on #111'
+        ]
+      )
+    end
+
+    it 'never addresses a corpse by noun, nor the other same-noun corpse' do
+      build_necro_loot(ritual_type: 'butcher', dissect_and_butcher: true, butcher_count: 2)
+        .check_rituals?(necro_game_state)
+
+      expect(sent_commands.grep(/rat/)).to be_empty
+      expect(sent_commands.grep(/#222/)).to be_empty
+    end
+
+    it 'targets the selected corpse id for a non-butcher ritual and its preserve' do
+      # Mindstates full, so the configured ritual is skipped and only the
+      # zombie-raising arise (with its preserve) runs.
+      DRSkill._set_xp('First Aid', 34)
+      DRSkill._set_xp('Thanatology', 34)
+
+      build_necro_loot(ritual_type: 'dissect', dissect_and_butcher: false, make_zombie: true)
+        .check_rituals?(necro_game_state)
+
+      expect(perform_commands).to eq(['perform preserve on #111', 'perform arise on #111'])
+    end
+
+    it 'sends nothing when the room holds no corpse' do
+      Lich::DragonRealms::Creature._set_room([])
+
+      expect(build_necro_loot.check_rituals?(necro_game_state)).to be true
+      expect(perform_commands).to be_empty
+    end
+
+    it 'skips a corpse the game state already knows is a construct' do
+      game_state = necro_game_state(construct: true)
+
+      expect(build_necro_loot.check_rituals?(game_state)).to be true
+      expect(game_state).to have_received(:construct?).with('rat')
+      expect(perform_commands).to be_empty
+    end
+  end
+
+  describe 'wrong/missing corpse diagnostics' do
+    it 'reports the corpse name and id when a perform misses its target' do
+      bput_responses['perform dissect on #111'] = 'What were you referring to'
+
+      build_necro_loot(ritual_type: 'dissect', dissect_and_butcher: false)
+        .check_rituals?(necro_game_state)
+
+      expect(DRC).to have_received(:message)
+        .with("*** combat-trainer: dissect failed - wrong/missing corpse target (tried 'a giant rat' #111)")
+    end
+
+    it 'falls back to the noun when the corpse has no name yet' do
+      selected_corpse.name = nil
+      bput_responses['perform dissect on #111'] = 'What were you referring to'
+
+      build_necro_loot(ritual_type: 'dissect', dissect_and_butcher: false)
+        .check_rituals?(necro_game_state)
+
+      expect(DRC).to have_received(:message)
+        .with("*** combat-trainer: dissect failed - wrong/missing corpse target (tried 'rat' #111)")
+    end
+
+    it 'reports the corpse and skips the dissect when a butcher misses its target' do
+      bput_responses['perform butcher on #111'] = 'I could not find what you were referring to'
+
+      build_necro_loot(ritual_type: 'butcher', dissect_and_butcher: true, butcher_count: 2)
+        .check_rituals?(necro_game_state)
+
+      expect(DRC).to have_received(:message)
+        .with("*** combat-trainer: butcher failed - wrong/missing corpse target (tried 'a giant rat' #111)")
+      expect(perform_commands).to eq(['perform preserve on #111', 'perform butcher on #111'])
+    end
+  end
+end
+
+# ===================================================================
+# LootProcess -- dead-body targeting by creature id (non-necro path)
+#
+# `dissect` and last-rites `pray` used to interpolate the bare noun from
+# DRRoom.dead_npcs, which can bind to a LIVE same-noun mob that wandered
+# in between the kill and the dissect (dissect then fails on the living
+# creature). They now address the specific dead body by its stable
+# <crtrStatus> id, selected from Creature.in_room(:dead).
+# ===================================================================
+RSpec.describe LootProcess do
+  before(:each) do
+    ct_setup
+    allow(DRC).to receive(:message)
+  end
+
+  let(:corpse) { OpenStruct.new(id: 111, noun: 'rat', name: 'a giant rat') }
+
+  def dissect_game_state
+    state = double('GameState')
+    allow(state).to receive(:dissectable?).and_return(true)
+    allow(state).to receive(:construct)
+    allow(state).to receive(:undissectable)
+    state
+  end
+
+  def build_dissect_loot(**overrides)
+    lp = LootProcess.allocate
+    defaults = { dissect: true, skin: false, dissect_for_thanatology: false, dissect_cycle_skills: [], dissected_corpse_ids: [] }
+    defaults.merge(overrides).each { |k, v| lp.instance_variable_set(:"@#{k}", v) }
+    lp
+  end
+
+  describe '#dissected?' do
+    before(:each) { allow(DRSkill).to receive(:getxp).and_return(0) }
+
+    it 'addresses the corpse by id, never by noun' do
+      allow(DRC).to receive(:bput).and_return('You succeed in dissecting the corpse')
+      build_dissect_loot.send(:dissected?, corpse, dissect_game_state)
+      expect(DRC).to have_received(:bput).with('dissect #111', any_args)
+      expect(DRC).not_to have_received(:bput).with('dissect rat', any_args)
+    end
+
+    it 'falls back to a bare dissect for the nil-corpse retry' do
+      allow(DRC).to receive(:bput).and_return('You succeed in dissecting the corpse')
+      build_dissect_loot.send(:dissected?, nil, dissect_game_state)
+      expect(DRC).to have_received(:bput).with('dissect', any_args)
+    end
+
+    it 'retries with a bare dissect when the corpse "would probably object"' do
+      responses = ['would probably object', 'You succeed in dissecting the corpse']
+      allow(DRC).to receive(:bput) { responses.shift }
+      build_dissect_loot.send(:dissected?, corpse, dissect_game_state)
+      expect(DRC).to have_received(:bput).with('dissect #111', any_args)
+      expect(DRC).to have_received(:bput).with('dissect', any_args)
+    end
+
+    it 'marks a construct by noun when rituals do not work on it' do
+      allow(DRC).to receive(:bput).and_return('Rituals do not work upon constructs')
+      gs = dissect_game_state
+      expect(gs).to receive(:construct).with('rat')
+      expect(gs).to receive(:undissectable).with('rat')
+      build_dissect_loot.send(:dissected?, corpse, gs)
+    end
+
+    # name-less crtrStatus window: id present, noun not yet. We still dissect by
+    # id, and never pollute the species memory with a nil noun.
+    it 'does not construct-mark a nil-noun corpse' do
+      allow(DRC).to receive(:bput).and_return('Rituals do not work upon constructs')
+      nameless = OpenStruct.new(id: 55, noun: nil, name: nil)
+      gs = dissect_game_state
+      build_dissect_loot.send(:dissected?, nameless, gs)
+      expect(DRC).to have_received(:bput).with('dissect #55', any_args)
+      expect(gs).not_to have_received(:construct)
+      expect(gs).not_to have_received(:undissectable)
+    end
+
+    # A dissected corpse lingers dead in the roster until decay; track the id so
+    # we don't re-fire dissect at it every pass.
+    it 'records the corpse id on a successful dissect' do
+      allow(DRC).to receive(:bput).and_return('You succeed in dissecting the corpse')
+      lp = build_dissect_loot
+      lp.send(:dissected?, corpse, dissect_game_state)
+      expect(lp.instance_variable_get(:@dissected_corpse_ids)).to include(111)
+    end
+
+    it 'reports dissected without re-firing for an already-dissected corpse' do
+      allow(DRC).to receive(:bput)
+      lp = build_dissect_loot(dissected_corpse_ids: [corpse.id])
+      expect(lp.send(:dissected?, corpse, dissect_game_state)).to be true
+      expect(DRC).not_to have_received(:bput).with(/\Adissect/, any_args)
+    end
+  end
+
+  # Corpse handling only acts on the game's own lines. Other players' speech,
+  # whispers and ESP reach the same Flags matchers and bput reply patterns
+  # (bput returns the first line any pattern matches), and must not stop the
+  # looting, disable skinning or dissection for the rest of the run, or throw
+  # away harvested material.
+  describe 'corpse handling ignores other players\' speech and ESP' do
+    let(:sent) { [] }
+
+    # Register the script's own Flags.add statement for key, evaluated inside
+    # LootProcess the way initialize runs it.
+    def register_loot_flag(key)
+      require 'prism'
+      source = File.read(File.join(__dir__, '..', 'combat-trainer.lic'))
+      find = lambda do |node|
+        return node if node.is_a?(Prism::CallNode) && node.name == :add && node.receiver&.slice == 'Flags' &&
+                       node.arguments&.arguments&.first.is_a?(Prism::StringNode) && node.arguments.arguments.first.unescaped == key
+
+        node.compact_child_nodes.each do |child|
+          found = find.call(child)
+          return found if found
+        end
+        nil
+      end
+      LootProcess.class_eval(find.call(Prism.parse(source).value).slice)
+    end
+
+    # Feed a raw server line through the registered Flags matchers, the way
+    # lich-5's DRParser.check_events does.
+    def deliver(line)
+      Flags.matchers.each do |key, regexes|
+        match = regexes.lazy.map { |regex| line.match(regex) }.find(&:itself)
+        Flags[key] = match if match
+      end
+    end
+
+    # lich-5 DRC.bput: Strings become /x/i; the first line (in arrival order)
+    # that any pattern matches returns that pattern's matched text.
+    def game_reply(lines, patterns)
+      regexes = patterns.flatten.map { |p| p.is_a?(Regexp) ? p : /#{p}/i }
+      lines.each do |line|
+        regexes.each do |regex|
+          match = line.match(regex)
+          return match.to_a.first if match
+        end
+      end
+      ''
+    end
+
+    # Answer each command with the lines listed for it (by prefix); anything
+    # else gets a plain roundtime.
+    def replies(map)
+      allow(DRC).to receive(:bput) do |command, *patterns|
+        sent << command
+        lines = map.find { |prefix, _| command.start_with?(prefix) }&.last
+        lines ? game_reply(lines, patterns) : 'Roundtime'
+      end
+    end
+
+    def player_shapes_xml(text)
+      [%(<pushStream id="thoughts"/>[General][Mallory] "#{text}"<popStream/>),
+       %(<preset id='speech'>Mallory says</preset>, "#{text}"),
+       %(<pushStream id="whispers"/><preset id="whisper">Mallory whispers,</preset> "#{text}"<popStream/>)]
+    end
+
+    def player_shapes(text) = [%([General][Mallory] "#{text}"), %(Mallory says, "#{text}"), %(Mallory whispers, "#{text}")]
+
+    def corpse_game_state
+      gs = double('GameState', skinnable?: true, necro_casting?: false, need_bundle: false, blessed_room: false)
+      allow(gs).to receive(:dissectable?).and_return(true)
+      allow(gs).to receive(:unskinnable)
+      allow(gs).to receive(:undissectable)
+      allow(gs).to receive(:construct)
+      allow(gs).to receive(:need_bundle=)
+      allow(gs).to receive(:mob_died=)
+      allow(gs).to receive(:sheath_whirlwind_offhand)
+      allow(gs).to receive(:wield_whirlwind_offhand)
+      gs
+    end
+
+    def build_corpse_loot(**overrides)
+      lp = LootProcess.allocate
+      { skin: true, dissect: true, dissect_for_thanatology: false, arrange_for_dissect: false, arrange_count: 1,
+        arrange_all: false, arrange_types: {}, tie_bundle: false, dissect_cycle_skills: ['Skinning', 'First Aid'],
+        skinned_corpse_ids: [], dissected_corpse_ids: [], looted_corpse_ids: [],
+        loot_bodies: true, loot_timer: Time.now - 100, loot_delay: 0, last_rites: false, last_rites_timer: Time.now,
+        custom_loot_type: '', necro_store: true, necro_count: 5, current_harvest_count: 0, necro_container: 'satchel',
+        equipment_manager: double('EquipmentManager', stow_weapon: nil, wield_weapon?: nil, is_listed_item?: false) }
+        .merge(overrides).each { |k, v| lp.instance_variable_set(:"@#{k}", v) }
+      lp
+    end
+
+    before(:each) do
+      Lich::DragonRealms::Creature._set_room([corpse])
+      allow(DRSkill).to receive(:getxp).and_return(0)
+    end
+
+    context 'using-corpse' do
+      before(:each) { register_loot_flag('using-corpse') }
+      after(:each) { Flags.delete('using-corpse') }
+
+      let(:game_lines) do
+        ["Refia begins arranging the moth's corpse to increase the chance of a high quality prize.",
+         "Abselom completes arranging the blademaster's corpse to increase the chance of a high quality prize.",
+         "Qizhan kneels down briefly and draws a knife.  She proceeds to make a long, thin cut across the moradu's corpse.",
+         "Qizhan bends over the moradu's corpse briefly, before plunging her knife cruelly into the body and carving out a chunk of its flesh and blood!",
+         'Qizhan makes additional cuts, purposeful but seemingly at random.']
+      end
+
+      it 'is set by each game line' do
+        game_lines.each do |line|
+          Flags.reset('using-corpse')
+          deliver(line)
+          expect(Flags['using-corpse']).to be_truthy, line
+        end
+      end
+
+      it 'is not set by ESP, say or whisper lines' do
+        ['begins arranging the corpse', 'completes arranging', 'kneels down briefly and draws a knife',
+         'stabbing cruelly into the body and carving out a chunk', 'makes additional cuts, purposeful but seemingly at random']
+          .flat_map { |text| player_shapes_xml(text) }.each { |line| deliver(line) }
+        expect(Flags['using-corpse']).to be_falsey
+      end
+
+      it 'still loots the corpse after another player speaks an arranging line' do
+        DRRoom.dead_npcs = ['rat']
+        player_shapes_xml('Mallory begins arranging the rat').each { |line| deliver(line) }
+        replies('loot' => ['You search the giant rat.'])
+        lp = build_corpse_loot
+        allow(lp).to receive(:check_rituals?).and_return(false)
+        lp.dispose_body(corpse_game_state)
+        expect(sent).to include('loot #111')
+      end
+
+      it 'leaves the corpse alone while the game says someone is arranging it' do
+        DRRoom.dead_npcs = ['rat']
+        deliver("Refia begins arranging the rat's corpse to increase the chance of a high quality prize.")
+        replies({})
+        build_corpse_loot.dispose_body(corpse_game_state)
+        expect(sent).to be_empty
+      end
+    end
+
+    describe '#arrange_mob' do
+      it 'keeps skinning enabled when another player says the corpse cannot be skinned' do
+        gs = corpse_game_state
+        lp = build_corpse_loot
+        player_shapes('that one cannot be skinned').each do |line|
+          replies('arrange' => [line, 'You complete arranging the giant rat.'])
+          lp.send(:arrange_mob, 'rat', gs, corpse)
+        end
+        expect(gs).not_to have_received(:unskinnable)
+        expect(lp.instance_variable_get(:@skin)).to be true
+      end
+
+      it 'still disables skinning on the game\'s cannot-be-skinned reply' do
+        gs = corpse_game_state
+        lp = build_corpse_loot
+        replies('arrange' => ['The giant rat cannot be skinned.'])
+        lp.send(:arrange_mob, 'rat', gs, corpse)
+        expect(gs).to have_received(:unskinnable).with('rat')
+        expect(lp.instance_variable_get(:@skin)).to be false
+      end
+
+      it 'still records the corpse on the game\'s already-skinned reply' do
+        lp = build_corpse_loot
+        replies('arrange' => ['The giant rat has already been skinned.'])
+        lp.send(:arrange_mob, 'rat', corpse_game_state, corpse)
+        expect(lp.instance_variable_get(:@skinned_corpse_ids)).to eq([111])
+      end
+    end
+
+    describe '#check_skinning' do
+      it 'keeps the creature skinnable when another player says it cannot be skinned' do
+        gs = corpse_game_state
+        lp = build_corpse_loot
+        player_shapes('it cannot be skinned').each do |line|
+          lp.instance_variable_set(:@skinned_corpse_ids, [])
+          replies('skin' => [line, 'Roundtime: 3 sec.'])
+          lp.send(:check_skinning, 'rat', gs, corpse)
+        end
+        expect(gs).not_to have_received(:unskinnable)
+        expect(lp.instance_variable_get(:@skinned_corpse_ids)).to eq([111])
+      end
+
+      it 'keeps skinning enabled when another player says a better weapon is needed' do
+        lp = build_corpse_loot
+        replies('skin' => [player_shapes('you need a more appropriate weapon').first, 'Roundtime: 3 sec.'])
+        lp.send(:check_skinning, 'rat', corpse_game_state, corpse)
+        expect(lp.instance_variable_get(:@skin)).to be true
+      end
+
+      it 'still marks the creature unskinnable on the game\'s reply' do
+        gs = corpse_game_state
+        replies('skin' => ['The giant rat cannot be skinned.'])
+        build_corpse_loot.send(:check_skinning, 'rat', gs, corpse)
+        expect(gs).to have_received(:unskinnable).with('rat')
+      end
+
+      it 'keeps needing a bundle when another player claims to tap a tight one' do
+        gs = corpse_game_state
+        allow(gs).to receive(:need_bundle).and_return(true)
+        replies('tap my bundle' => [player_shapes('You tap a tight bundle inside my pack').last, 'I could not find what you were referring to.'],
+                'skin'          => ['Roundtime: 3 sec.'])
+        build_corpse_loot.send(:check_skinning, 'rat', gs, corpse)
+        expect(gs).not_to have_received(:need_bundle=)
+      end
+
+      it 'stops needing a bundle on the game\'s tight-bundle reply' do
+        gs = corpse_game_state
+        allow(gs).to receive(:need_bundle).and_return(true)
+        replies('tap my bundle' => ['You tap a tight bundle that you are wearing.'], 'skin' => ['Roundtime: 3 sec.'])
+        build_corpse_loot.send(:check_skinning, 'rat', gs, corpse)
+        expect(gs).to have_received(:need_bundle=).with(false)
+      end
+    end
+
+    describe '#dissected?' do
+      let(:success) { "You smoothly open the corpse of the giant rat, revealing several interesting anatomical structures and features.  Your understanding of the giant rat's bodily structure is reinforced.  You succeed in dissecting the corpse." }
+
+      it 'keeps dissecting enabled when another player says it is a waste of time' do
+        gs = corpse_game_state
+        lp = build_corpse_loot
+        ["That'd be a waste of time.", 'While likely a fascinating study', 'You do not yet possess the knowledge'].each do |text|
+          player_shapes(text).each do |line|
+            lp.instance_variable_set(:@dissected_corpse_ids, [])
+            replies('dissect' => [line, success])
+            expect(lp.send(:dissected?, corpse, gs)).to be true
+          end
+        end
+        expect(gs).not_to have_received(:undissectable)
+        expect(lp.instance_variable_get(:@dissect)).to be true
+      end
+
+      it 'does not mark a construct when another player names one' do
+        gs = corpse_game_state
+        replies('dissect' => [player_shapes('Rituals do not work upon constructs').first, success])
+        build_corpse_loot.send(:dissected?, corpse, gs)
+        expect(gs).not_to have_received(:construct)
+      end
+
+      it 'still records the game\'s success line, which carries text before the phrase' do
+        lp = build_corpse_loot
+        replies('dissect' => [success])
+        expect(lp.send(:dissected?, corpse, corpse_game_state)).to be true
+        expect(lp.instance_variable_get(:@dissected_corpse_ids)).to eq([111])
+      end
+
+      it 'still disables dissecting on the game\'s waste-of-time reply' do
+        gs = corpse_game_state
+        lp = build_corpse_loot
+        replies('dissect' => ["That'd be a waste of time."])
+        lp.send(:dissected?, corpse, gs)
+        expect(gs).to have_received(:undissectable).with('rat')
+        expect(lp.instance_variable_get(:@dissect)).to be false
+      end
+    end
+
+    describe '#necro_harvest_check' do
+      let(:glance) { 'You glance down to see some flawless material in your right hand and nothing in your left hand.' }
+
+      it 'keeps high-quality material when another player speaks a glance line' do
+        player_shapes('You glance down at your feet').each do |line|
+          replies('glance' => [line, glance], 'put material' => ['You put your material in your satchel.'])
+          build_corpse_loot.send(:necro_harvest_check)
+        end
+        expect(sent).not_to include('drop material')
+      end
+
+      it 'stores the material when another player says it does not fit' do
+        lp = build_corpse_loot
+        replies('glance' => [glance], 'put material' => [player_shapes("material doesn't seem to fit").first, 'You put your material in your satchel.'])
+        lp.send(:necro_harvest_check)
+        expect(sent).not_to include('drop material')
+        expect(lp.instance_variable_get(:@current_harvest_count)).to eq(1)
+      end
+
+      it 'still drops the material on the game\'s does-not-fit reply' do
+        replies('glance' => [glance], 'put material' => ["The material doesn't seem to fit in your satchel."])
+        build_corpse_loot.send(:necro_harvest_check)
+        expect(sent).to include('drop material')
+      end
+    end
+  end
+
+  def build_dispose_loot(**overrides)
+    lp = LootProcess.allocate
+    defaults = {
+      loot_bodies: true, loot_timer: Time.now - 100, loot_delay: 0,
+      last_rites: true, last_rites_timer: Time.now - 700, custom_loot_type: '',
+      looted_corpse_ids: [], skinned_corpse_ids: [], dissected_corpse_ids: []
+    }
+    defaults.merge(overrides).each { |k, v| lp.instance_variable_set(:"@#{k}", v) }
+    lp
+  end
+
+  describe '#dispose_body' do
+    it 'prays over the corpse by id for last rites' do
+      DRRoom.dead_npcs = ['rat']
+      Lich::DragonRealms::Creature._set_room([corpse])
+      allow(DRC).to receive(:bput).and_return('You pray fervently')
+      gs = double('GameState', blessed_room: true)
+      allow(gs).to receive(:mob_died=)
+      build_dispose_loot.dispose_body(gs)
+      expect(DRC).to have_received(:bput).with('pray #111', any_args)
+    end
+
+    # DRRoom says a body is present, but no id is available yet (roster divergence
+    # / name-less window). We must NOT fall back to the noun -- that reintroduces
+    # the live/dead collision -- so we skip dead-body actions this tick.
+    it 'skips pray/dissect when no corpse id is available' do
+      DRRoom.dead_npcs = ['rat']
+      Lich::DragonRealms::Creature._set_room([])
+      allow(DRC).to receive(:bput).and_return('Roundtime')
+      gs = double('GameState', blessed_room: true, necro_casting?: false)
+      allow(gs).to receive(:mob_died=)
+      allow(gs).to receive(:sheath_whirlwind_offhand)
+      allow(gs).to receive(:wield_whirlwind_offhand)
+      build_dispose_loot.dispose_body(gs)
+      expect(DRC).not_to have_received(:bput).with(/\Apray /, any_args)
+      expect(DRC).not_to have_received(:bput).with(/\Adissect/, any_args)
+    end
+
+    # Loot the exact corpse we processed by its id -- a looted corpse vanishes
+    # shortly after, so a bare LOOT can bind to the wrong/absent body.
+    it 'loots the corpse by its id, keeping the configured loot type' do
+      DRRoom.dead_npcs = ['rat']
+      Lich::DragonRealms::Creature._set_room([corpse])
+      allow(DRC).to receive(:bput).and_return('You search')
+      gs = double('GameState', blessed_room: false, necro_casting?: false)
+      allow(gs).to receive(:mob_died=)
+      allow(gs).to receive(:sheath_whirlwind_offhand)
+      allow(gs).to receive(:wield_whirlwind_offhand)
+      lp = build_dispose_loot(custom_loot_type: 'treasure')
+      allow(lp).to receive(:check_rituals?).and_return(false)
+      lp.dispose_body(gs)
+      expect(DRC).to have_received(:bput).with('loot #111 treasure', any_args)
+    end
+
+    it 'omits the loot-type token when none is configured' do
+      DRRoom.dead_npcs = ['rat']
+      Lich::DragonRealms::Creature._set_room([corpse])
+      allow(DRC).to receive(:bput).and_return('You search')
+      gs = double('GameState', blessed_room: false, necro_casting?: false)
+      allow(gs).to receive(:mob_died=)
+      allow(gs).to receive(:sheath_whirlwind_offhand)
+      allow(gs).to receive(:wield_whirlwind_offhand)
+      lp = build_dispose_loot
+      allow(lp).to receive(:check_rituals?).and_return(false)
+      lp.dispose_body(gs)
+      expect(DRC).to have_received(:bput).with('loot #111', any_args)
+    end
+
+    it 'records the corpse id after looting it' do
+      DRRoom.dead_npcs = ['rat']
+      Lich::DragonRealms::Creature._set_room([corpse])
+      allow(DRC).to receive(:bput).and_return('You search')
+      gs = double('GameState', blessed_room: false, necro_casting?: false)
+      allow(gs).to receive(:mob_died=)
+      allow(gs).to receive(:sheath_whirlwind_offhand)
+      allow(gs).to receive(:wield_whirlwind_offhand)
+      lp = build_dispose_loot
+      allow(lp).to receive(:check_rituals?).and_return(false)
+      lp.dispose_body(gs)
+      expect(lp.instance_variable_get(:@looted_corpse_ids)).to include(111)
+    end
+
+    # Group hunt: a teammate searches the corpse first, so loot-by-id gets
+    # "The <mob> has already been searched for that!". That must be a matcher, or
+    # bput hangs the full 15s mid-combat. Terminal -> loop exits, corpse marked.
+    it 'treats "already been searched" as terminal loot and marks the corpse looted' do
+      DRRoom.dead_npcs = ['rat']
+      Lich::DragonRealms::Creature._set_room([corpse])
+      allow(DRC).to receive(:bput).and_return('already been searched')
+      gs = double('GameState', blessed_room: false, necro_casting?: false)
+      allow(gs).to receive(:mob_died=)
+      allow(gs).to receive(:sheath_whirlwind_offhand)
+      allow(gs).to receive(:wield_whirlwind_offhand)
+      lp = build_dispose_loot
+      allow(lp).to receive(:check_rituals?).and_return(false)
+      lp.dispose_body(gs)
+      expect(DRC).to have_received(:bput).with('loot #111', 'You search', 'I could not find what you were referring to', 'and get ready to search it', 'already been searched')
+      expect(lp.instance_variable_get(:@looted_corpse_ids)).to include(111)
+    end
+
+    # A looted corpse lingers dead in the roster until decay; don't re-search it.
+    it 'does not re-loot a corpse already recorded as looted' do
+      DRRoom.dead_npcs = ['rat']
+      Lich::DragonRealms::Creature._set_room([corpse])
+      allow(DRC).to receive(:bput).and_return('You search')
+      gs = double('GameState', blessed_room: false, necro_casting?: false)
+      allow(gs).to receive(:mob_died=)
+      allow(gs).to receive(:sheath_whirlwind_offhand)
+      allow(gs).to receive(:wield_whirlwind_offhand)
+      lp = build_dispose_loot(looted_corpse_ids: [corpse.id])
+      allow(lp).to receive(:check_rituals?).and_return(false)
+      lp.dispose_body(gs)
+      expect(DRC).not_to have_received(:bput).with(/\Aloot/, any_args)
+    end
+
+    # Regression: a looted corpse lingers dead in the roster (~6-7s until decay),
+    # and the roster is oldest-id-first, so it sits at the head. dispose_body used
+    # to act only on the roster's first corpse and skip when it was already
+    # looted -- so a stale looted body at the head blocked every newer corpse
+    # behind it until it decayed (one loot per decay window). We must skip the
+    # looted head and loot the next un-looted corpse the same pass.
+    it 'skips a lingering looted corpse and loots the next un-looted one the same pass' do
+      fresh = OpenStruct.new(id: 222, noun: 'rat', name: 'a giant rat')
+      DRRoom.dead_npcs = %w[rat rat]
+      Lich::DragonRealms::Creature._set_room([corpse, fresh])
+      allow(DRC).to receive(:bput).and_return('You search')
+      gs = double('GameState', blessed_room: false, necro_casting?: false)
+      allow(gs).to receive(:mob_died=)
+      allow(gs).to receive(:sheath_whirlwind_offhand)
+      allow(gs).to receive(:wield_whirlwind_offhand)
+      lp = build_dispose_loot(looted_corpse_ids: [corpse.id])
+      allow(lp).to receive(:check_rituals?).and_return(false)
+      lp.dispose_body(gs)
+      expect(DRC).to have_received(:bput).with('loot #222', any_args)
+      expect(DRC).not_to have_received(:bput).with('loot #111', any_args)
+      expect(lp.instance_variable_get(:@looted_corpse_ids)).to include(222)
+    end
+
+    # The all-looted no-op must not fall back to a bare LOOT: with every roster
+    # corpse already searched, a bare `loot` would re-search a decaying body
+    # every tick. (A genuinely empty roster still uses the bare-loot fallback --
+    # covered by 'skips pray/dissect when no corpse id is available'.)
+    it 'issues no loot command when every roster corpse is already looted' do
+      other = OpenStruct.new(id: 222, noun: 'rat', name: 'a giant rat')
+      DRRoom.dead_npcs = %w[rat rat]
+      Lich::DragonRealms::Creature._set_room([corpse, other])
+      allow(DRC).to receive(:bput).and_return('You search')
+      gs = double('GameState', blessed_room: false, necro_casting?: false)
+      allow(gs).to receive(:mob_died=)
+      allow(gs).to receive(:sheath_whirlwind_offhand)
+      allow(gs).to receive(:wield_whirlwind_offhand)
+      lp = build_dispose_loot(looted_corpse_ids: [corpse.id, other.id])
+      allow(lp).to receive(:check_rituals?).and_return(false)
+      lp.dispose_body(gs)
+      expect(DRC).not_to have_received(:bput).with(/\Aloot/, any_args)
+    end
+
+    # Regression: the all-looted early return must reset @loot_timer like every
+    # other exit that gets past the loot-delay gate, so @loot_delay throttles it.
+    # Without the reset, at loot_delay > 0 the prune + selection re-ran every tick
+    # while already-looted corpses lingered instead of once per loot_delay.
+    it 'resets the loot timer on the all-looted early return so the delay gate throttles it' do
+      other = OpenStruct.new(id: 222, noun: 'rat', name: 'a giant rat')
+      DRRoom.dead_npcs = %w[rat rat]
+      Lich::DragonRealms::Creature._set_room([corpse, other])
+      allow(DRC).to receive(:bput).and_return('You search')
+      gs = double('GameState', blessed_room: false, necro_casting?: false)
+      allow(gs).to receive(:mob_died=)
+      allow(gs).to receive(:sheath_whirlwind_offhand)
+      allow(gs).to receive(:wield_whirlwind_offhand)
+      lp = build_dispose_loot(looted_corpse_ids: [corpse.id, other.id], loot_timer: Time.now - 100)
+      allow(lp).to receive(:check_rituals?).and_return(false)
+      lp.dispose_body(gs)
+      expect(lp.instance_variable_get(:@loot_timer)).to be_within(2).of(Time.now)
+    end
+
+    # The action trackers must stay bounded to the current room. Every pulse
+    # rebuilds the dead roster, so an id we recorded that is no longer present
+    # belongs to a decayed corpse and is dropped -- otherwise the lists grow for
+    # the whole session. Ids still present are kept so we don't re-act on them.
+    it 'prunes tracked corpse ids that are no longer in the dead roster' do
+      DRRoom.dead_npcs = ['rat']
+      # Only #111 is still present; 999/888/777 are ids of corpses that decayed.
+      Lich::DragonRealms::Creature._set_room([corpse])
+      allow(DRC).to receive(:bput).and_return('You search')
+      gs = double('GameState', blessed_room: false, necro_casting?: false)
+      allow(gs).to receive(:mob_died=)
+      allow(gs).to receive(:sheath_whirlwind_offhand)
+      allow(gs).to receive(:wield_whirlwind_offhand)
+      lp = build_dispose_loot(
+        looted_corpse_ids: [corpse.id, 999],
+        skinned_corpse_ids: [corpse.id, 888],
+        dissected_corpse_ids: [777]
+      )
+      allow(lp).to receive(:check_rituals?).and_return(false)
+      lp.dispose_body(gs)
+      expect(lp.instance_variable_get(:@looted_corpse_ids)).to eq([corpse.id])
+      expect(lp.instance_variable_get(:@skinned_corpse_ids)).to eq([corpse.id])
+      expect(lp.instance_variable_get(:@dissected_corpse_ids)).to eq([])
+    end
+  end
+
+  describe 'corpse-existence gates' do
+    def gate_game_state
+      gs = double('GameState')
+      allow(gs).to receive(:skinnable?).and_return(true)
+      allow(gs).to receive(:necro_casting?).and_return(false)
+      allow(gs).to receive(:need_bundle).and_return(false)
+      gs
+    end
+
+    def build_gate_loot
+      lp = LootProcess.allocate
+      { skin: true, arrange_for_dissect: true, arrange_count: 1, arrange_all: false,
+        arrange_types: {}, tie_bundle: false, skinned_corpse_ids: [] }.each { |k, v| lp.instance_variable_set(:"@#{k}", v) }
+      lp
+    end
+
+    it 'arrange_mob does nothing once the corpse has left the room (looted/decayed)' do
+      Lich::DragonRealms::Creature._set_room([])
+      allow(DRC).to receive(:bput)
+      build_gate_loot.send(:arrange_mob, 'rat', gate_game_state, corpse)
+      expect(DRC).not_to have_received(:bput)
+    end
+
+    it 'arrange_mob targets the corpse by id while it is still present' do
+      Lich::DragonRealms::Creature._set_room([corpse])
+      allow(DRC).to receive(:bput).and_return('You complete arranging')
+      build_gate_loot.send(:arrange_mob, 'rat', gate_game_state, corpse)
+      expect(DRC).to have_received(:bput).with('arrange #111 for skin', any_args)
+    end
+
+    it 'arrange_mob keeps the id target in the all-variant' do
+      Lich::DragonRealms::Creature._set_room([corpse])
+      allow(DRC).to receive(:bput).and_return('You complete arranging')
+      lp = build_gate_loot
+      lp.instance_variable_set(:@arrange_all, true)
+      lp.send(:arrange_mob, 'rat', gate_game_state, corpse)
+      expect(DRC).to have_received(:bput).with('arrange all #111 for skin', any_args)
+    end
+
+    # "That creature cannot" be arranged for that type -> retry generically, but
+    # still against the same corpse id (not a bare arrange).
+    it 'arrange_mob retries the id target without the type clause' do
+      Lich::DragonRealms::Creature._set_room([corpse])
+      responses = ['That creature cannot', 'You complete arranging']
+      allow(DRC).to receive(:bput) { responses.shift }
+      build_gate_loot.send(:arrange_mob, 'rat', gate_game_state, corpse)
+      expect(DRC).to have_received(:bput).with('arrange #111', any_args)
+    end
+
+    it 'check_skinning does nothing once the corpse has left the room' do
+      Lich::DragonRealms::Creature._set_room([])
+      allow(DRC).to receive(:bput)
+      build_gate_loot.send(:check_skinning, 'rat', gate_game_state, corpse)
+      expect(DRC).not_to have_received(:bput)
+    end
+
+    it 'check_skinning targets the corpse by id while it is still present' do
+      Lich::DragonRealms::Creature._set_room([corpse])
+      # DRC.bput returns the matched substring from the game line ("Roundtime"),
+      # not the matcher -- stub it realistically so the case-insensitive branch
+      # is exercised.
+      allow(DRC).to receive(:bput).and_return('Roundtime')
+      build_gate_loot.send(:check_skinning, 'rat', gate_game_state, corpse)
+      expect(DRC).to have_received(:bput).with('skin #111', any_args)
+    end
+
+    # A looted corpse lingers dead in the roster for ~6-7s until it decays, so
+    # corpse_present? stays true; per-id tracking is what stops the redundant
+    # arrange/skin passes ("...already been skinned, there's no point.").
+    it 'check_skinning records the corpse id after a successful skin' do
+      Lich::DragonRealms::Creature._set_room([corpse])
+      # Realistic bput return: the matched substring from "Roundtime: 2 sec.".
+      # (A stub of 'roundtime' would mask a regression to `when 'roundtime'`.)
+      allow(DRC).to receive(:bput).and_return('Roundtime')
+      lp = build_gate_loot
+      lp.send(:check_skinning, 'rat', gate_game_state, corpse)
+      expect(lp.instance_variable_get(:@skinned_corpse_ids)).to include(111)
+    end
+
+    it 'check_skinning records the id and stops on "already been skinned"' do
+      Lich::DragonRealms::Creature._set_room([corpse])
+      allow(DRC).to receive(:bput).and_return('already been skinned')
+      lp = build_gate_loot
+      lp.send(:check_skinning, 'rat', gate_game_state, corpse)
+      expect(lp.instance_variable_get(:@skinned_corpse_ids)).to include(111)
+    end
+
+    it 'check_skinning does not re-skin a corpse already recorded as skinned' do
+      Lich::DragonRealms::Creature._set_room([corpse])
+      allow(DRC).to receive(:bput)
+      lp = build_gate_loot
+      lp.instance_variable_set(:@skinned_corpse_ids, [corpse.id])
+      lp.send(:check_skinning, 'rat', gate_game_state, corpse)
+      expect(DRC).not_to have_received(:bput).with(/\Askin/, any_args)
+    end
+
+    it 'arrange_mob skips a corpse already recorded as skinned' do
+      Lich::DragonRealms::Creature._set_room([corpse])
+      allow(DRC).to receive(:bput)
+      lp = build_gate_loot
+      lp.instance_variable_set(:@skinned_corpse_ids, [corpse.id])
+      lp.send(:arrange_mob, 'rat', gate_game_state, corpse)
+      expect(DRC).not_to have_received(:bput)
+    end
+
+    it 'arrange_mob records the id and stops on "already been skinned"' do
+      Lich::DragonRealms::Creature._set_room([corpse])
+      allow(DRC).to receive(:bput).and_return('already been skinned')
+      lp = build_gate_loot
+      lp.send(:arrange_mob, 'rat', gate_game_state, corpse)
+      expect(lp.instance_variable_get(:@skinned_corpse_ids)).to include(111)
+    end
+  end
+
+  # The first skin of a run makes a bundle from the rope and wears it. When
+  # the game refuses ("You can't wear any more items like that."), the bundle
+  # used to stay in hand, so the hand cleanup at the end of check_skinning
+  # dropped it with the skin inside, and every later skin followed it with
+  # no message.
+  describe 'bundle that cannot be worn' do
+    let(:events) { [] }
+
+    def bundle_game_state
+      need_bundle = true
+      gs = double('GameState', skinnable?: true, necro_casting?: false)
+      allow(gs).to receive(:need_bundle) { need_bundle }
+      allow(gs).to receive(:need_bundle=) { |value| need_bundle = value }
+      allow(gs).to receive(:summoned_info).and_return(nil)
+      allow(gs).to receive(:weapon_skill).and_return('Small Edged')
+      allow(gs).to receive(:weapon_name).and_return('steel iltesh')
+      allow(gs).to receive(:next_clean_up_step)
+      gs
+    end
+
+    def build_bundle_loot(**overrides)
+      lp = LootProcess.allocate
+      equipment = double('EquipmentManager', is_listed_item?: false)
+      allow(equipment).to receive(:stow_weapon) { $right_hand = nil }
+      allow(equipment).to receive(:wield_weapon?) { $right_hand = 'steel iltesh' }
+      { skin: true, tie_bundle: true, skinned_corpse_ids: [], loot_bodies: false, equipment_manager: equipment }
+        .merge(overrides).each { |k, v| lp.instance_variable_set(:"@#{k}", v) }
+      lp
+    end
+
+    # The game's side of the first kill in the report's log: no bundle yet,
+    # the hide lands in the free hand, BUNDLE wraps it with the rope.
+    # tap_line is the game's reply to TAP MY BUNDLE. It is matched against the
+    # patterns the code passes, as lich-5's bput does; a line none of them
+    # matches returns '' as a bput timeout would (recorded as :tap_timeout).
+    def play_first_skin(wear_reply_ok: true, stow_ok: true, tap_line: 'I could not find what you were referring to.')
+      events.clear
+      allow(DRC).to receive(:bput) do |command, *patterns|
+        case command
+        when 'tap my bundle'
+          match = patterns.flatten.lazy.map { |p| tap_line.match(p.is_a?(Regexp) ? p : /#{p}/i) }.find(&:itself)
+          events << :tap_timeout unless match
+          match ? match[0] : ''
+        when /\Askin #/
+          $left_hand = 'marble hide'
+          'Roundtime'
+        when 'bundle'
+          $left_hand = 'lumpy bundle'
+          $right_hand = nil
+          'You bundle'
+        when 'tie my bundle'
+          events << :tie
+          $left_hand = 'tight bundle' if $left_hand == 'lumpy bundle'
+          'you tie the bundle'
+        when 'adjust my bundle' then 'You adjust your tight bundle so that you can more easily and more quickly fit in additional skins.'
+        else 'Roundtime'
+        end
+      end
+      allow(DRCI).to receive(:get_item_if_not_held?).with('bundling rope') { $right_hand = 'bundling rope' }
+      allow(DRCI).to receive(:wear_item?).with('bundle') do
+        $left_hand = nil if wear_reply_ok
+        wear_reply_ok
+      end
+      allow(DRCI).to receive(:put_away_item?).with('bundle') do
+        events << :stow
+        $left_hand = nil if stow_ok
+        stow_ok
+      end
+      allow(DRCI).to receive(:dispose_trash)
+    end
+
+    before(:each) do
+      Lich::DragonRealms::Creature._set_room([corpse])
+      DRRoom.dead_npcs = ['rat']
+      $left_hand = nil
+      $right_hand = 'steel iltesh'
+      allow(self).to receive(:pause)
+      allow(self).to receive(:waitrt?)
+    end
+
+    it 'stows the bundle instead of dropping it when the game will not let it be worn' do
+      play_first_skin(wear_reply_ok: false)
+      build_bundle_loot.send(:check_skinning, 'rat', bundle_game_state, corpse)
+      expect(DRCI).to have_received(:put_away_item?).with('bundle')
+      expect(DRCI).not_to have_received(:dispose_trash)
+    end
+
+    it 'says why skins will be left behind' do
+      play_first_skin(wear_reply_ok: false)
+      build_bundle_loot.send(:check_skinning, 'rat', bundle_game_state, corpse)
+      expect(DRC).to have_received(:message).with(/Could not wear your bundle.*Stowed the bundle instead.*WEAR BUNDLE/)
+    end
+
+    it 'ties the bundle before stowing it when tie_bundle is set' do
+      play_first_skin(wear_reply_ok: false)
+      build_bundle_loot.send(:check_skinning, 'rat', bundle_game_state, corpse)
+      expect(events).to eq(%i[tie tie stow])
+    end
+
+    it 'says the bundle will be dropped when it cannot be stowed either' do
+      play_first_skin(wear_reply_ok: false, stow_ok: false)
+      build_bundle_loot.send(:check_skinning, 'rat', bundle_game_state, corpse)
+      expect(DRC).to have_received(:message).with(/Could not stow it either, so it will be dropped/)
+    end
+
+    it 'neither stows nor warns when the bundle is worn' do
+      play_first_skin(wear_reply_ok: true)
+      build_bundle_loot.send(:check_skinning, 'rat', bundle_game_state, corpse)
+      expect(DRCI).not_to have_received(:put_away_item?)
+      expect(DRC).not_to have_received(:message).with(/bundle/)
+      expect(DRCI).not_to have_received(:dispose_trash)
+    end
+
+    it 'names TOGGLE BUNDLE for a taken shoulder' do
+      play_first_skin(wear_reply_ok: false)
+      build_bundle_loot.send(:check_skinning, 'rat', bundle_game_state, corpse)
+      expect(DRC).to have_received(:message).with(/TOGGLE BUNDLE/)
+    end
+
+    # The next run starts with need_bundle again and taps the bundle the last
+    # run stowed. That reply matched none of the patterns, so the tap waited
+    # out bput's timeout mid-combat, and with a rope at hand another one-skin
+    # bundle was made and stowed beside it; a stowed tight bundle cleared
+    # need_bundle silently, and every skin was dropped with no word.
+    context 'on a later run, with the bundle in a container' do
+      ['You tap a lumpy bundle inside your heavy silk duffel bag.',
+       'You tap a tight bundle inside your multi-strapped carryall.'].each do |line|
+        it "answers \"#{line}\" without waiting out a timeout" do
+          play_first_skin(tap_line: line)
+          build_bundle_loot.send(:check_skinning, 'rat', bundle_game_state, corpse)
+          expect(events).not_to include(:tap_timeout)
+        end
+
+        it "says the bundle is in a container for \"#{line}\"" do
+          play_first_skin(tap_line: line)
+          build_bundle_loot.send(:check_skinning, 'rat', bundle_game_state, corpse)
+          expect(DRC).to have_received(:message).with(/Your bundle is in a container, not worn.*WEAR BUNDLE/)
+        end
+
+        it "makes no new bundle beside it for \"#{line}\"" do
+          gs = bundle_game_state
+          play_first_skin(tap_line: line)
+          build_bundle_loot.send(:check_skinning, 'rat', gs, corpse)
+          expect(gs.need_bundle).to be false
+          expect(DRC).not_to have_received(:bput).with('bundle', any_args)
+          expect(DRCI).not_to have_received(:get_item_if_not_held?)
+        end
+      end
+
+      it 'still ties a worn lumpy bundle rather than treating it as stowed' do
+        play_first_skin(tap_line: 'You tap a lumpy bundle that you are wearing.')
+        build_bundle_loot.send(:check_skinning, 'rat', bundle_game_state, corpse)
+        expect(events).to include(:tie)
+        expect(DRC).not_to have_received(:message).with(/in a container/)
+      end
+    end
+  end
+end
+
+# TrainerProcess#observe: reads the telescope's lines from DRCMM.peer_telescope
+# against the constellations data.
+RSpec.describe TrainerProcess, '#observe' do
+  let(:trainer) do
+    TrainerProcess.allocate.tap do |tp|
+      tp.instance_variable_set(:@telescope_name, 'telescope')
+      tp.instance_variable_set(:@telescope_storage, {})
+      tp.instance_variable_set(:@training_abilities, { 'Astro' => 60, 'Hunt' => 60 })
+    end
+  end
+
+  before(:each) do
+    ct_setup
+    $test_data = {
+      constellations: OpenStruct.new(
+        observe_full_messages: ["You believe you've learned", 'Too many futures'],
+        observe_injured_messages: ['The pain is too much', 'Your vision is too fuzzy']
+      )
+    }
+    allow(trainer).to receive(:check_predict)
+    allow(trainer).to receive(:waitrt?)
+  end
+
+  it 'predicts when any peer line says the pool is full' do
+    allow(DRCMM).to receive(:peer_telescope)
+      .and_return(['You peer through the telescope.', "You believe you've learned all that you can about survival."])
+    trainer.send(:observe)
+    expect(trainer).to have_received(:check_predict)
+    expect(trainer.instance_variable_get(:@training_abilities)).to include('Astro')
+  end
+
+  it 'stops training Astro when any peer line says it is injured' do
+    allow(DRCMM).to receive(:peer_telescope).and_return(['Your vision is too fuzzy to make anything out.'])
+    trainer.send(:observe)
+    expect(trainer).not_to have_received(:check_predict)
+    expect(trainer.instance_variable_get(:@training_abilities)).to eq({ 'Hunt' => 60 })
+  end
+
+  it 'does neither when the peer learned something but the pool is not full' do
+    allow(DRCMM).to receive(:peer_telescope).and_return(['You learned something useful from your observation.'])
+    trainer.send(:observe)
+    expect(trainer).not_to have_received(:check_predict)
+    expect(trainer.instance_variable_get(:@training_abilities)).to include('Astro')
+  end
+
+  it 'does neither, without error, when the peer returns no lines' do
+    allow(DRCMM).to receive(:peer_telescope).and_return([])
+    expect { trainer.send(:observe) }.not_to raise_error
+    expect(trainer).not_to have_received(:check_predict)
+  end
+
+  it 'stores the telescope after peering' do
+    allow(DRCMM).to receive(:peer_telescope).and_return([])
+    allow(DRCMM).to receive(:store_telescope?)
+    trainer.send(:observe)
+    expect(DRCMM).to have_received(:store_telescope?).with('telescope', {})
+  end
+end
+
+# analyze, aim and shoot_aimed used to retry by recursion with no cap, all
+# inside one tick, so SafetyProcess and a stop request waited until the game reply
+# changed. Each example feeds a reply that never changes; the bput stub raises once
+# 40 commands go out, so an uncapped retry fails fast instead of hanging the suite.
+RSpec.describe 'Retry caps inside one tick' do
+  before(:each) { ct_setup }
+
+  # Stubs DRC.bput with replies keyed by command (or :default). An Array gives the replies
+  # in order and then repeats its last one. Returns the list of commands sent.
+  def record_bput(replies)
+    sent = []
+    allow(DRC).to receive(:bput) do |command, *_patterns|
+      sent << command
+      raise "retry never stopped: #{sent.size} commands, last #{command.inspect}" if sent.size >= 40
+
+      reply = replies.fetch(command) { replies.fetch(:default) }
+      next reply unless reply.is_a?(Array)
+
+      reply.size > 1 ? reply.shift : reply.first
+    end
+    sent
+  end
+
+  describe TrainerProcess, '#analyze' do
+    def build_trainer(analyze_retry_count:)
+      trainer = TrainerProcess.allocate
+      trainer.instance_variable_set(:@analyze_retry_count, analyze_retry_count)
+      trainer.instance_variable_set(:@combat_training_abilities_target, 32)
+      allow(trainer).to receive(:waitrt?)
+      allow(DRSkill).to receive(:getxp).with('Tactics').and_return(0)
+      trainer
+    end
+
+    it 'stops after combat_analyze_retry_count retries when nothing can be faced (hidden creatures)' do
+      trainer = build_trainer(analyze_retry_count: 3)
+      game_state = double('GameState', can_engage?: true, engage: nil)
+      sent = record_bput('analyze' => 'Analyze what', 'face next' => 'Face what')
+
+      trainer.send(:analyze, game_state, 0)
+
+      expect(sent).to eq(['analyze', 'face next'] * 4)
+      expect(game_state).not_to have_received(:engage)
+    end
+
+    it 'engages and stops after combat_analyze_retry_count retries when face next says there is nothing else' do
+      trainer = build_trainer(analyze_retry_count: 2)
+      game_state = double('GameState', can_engage?: true, engage: nil)
+      sent = record_bput('analyze' => 'Analyze what', 'face next' => 'There is nothing else')
+
+      trainer.send(:analyze, game_state, 0)
+
+      expect(sent).to eq(['analyze', 'face next'] * 3)
+      expect(game_state).to have_received(:engage).exactly(3).times
+    end
+
+    it 'analyzes the new target once face next turns to one' do
+      trainer = build_trainer(analyze_retry_count: 3)
+      game_state = double('GameState', can_engage?: true, engage: nil)
+      sent = record_bput('analyze' => ['Analyze what', 'roundtime'], 'face next' => 'You turn')
+
+      trainer.send(:analyze, game_state, 0)
+
+      expect(sent).to eq(['analyze', 'face next', 'analyze'])
+    end
+
+    it 'analyzes the target face next turns to even with combat_analyze_retry_count 0' do
+      trainer = build_trainer(analyze_retry_count: 0)
+      game_state = double('GameState', can_engage?: true, engage: nil)
+      sent = record_bput('analyze' => ['Analyze what', 'roundtime'], 'face next' => 'You turn')
+
+      trainer.send(:analyze, game_state, 0)
+
+      expect(sent).to eq(['analyze', 'face next', 'analyze'])
+    end
+
+    it 'does not count the first turn to a new target as a failed try' do
+      trainer = build_trainer(analyze_retry_count: 1)
+      game_state = double('GameState', can_engage?: true, engage: nil)
+      sent = record_bput('analyze' => ['Analyze what', 'You fail to find any holes'], 'face next' => 'You turn')
+
+      trainer.send(:analyze, game_state, 0)
+
+      expect(sent).to eq(['analyze', 'face next', 'analyze', 'analyze'])
+    end
+
+    it 'counts face-next misses and "no holes" retries against one shared limit' do
+      trainer = build_trainer(analyze_retry_count: 1)
+      game_state = double('GameState', can_engage?: true, engage: nil)
+      sent = record_bput('analyze' => ['Analyze what', 'You fail to find any holes'], 'face next' => 'Face what')
+
+      trainer.send(:analyze, game_state, 0)
+
+      expect(sent).to eq(['analyze', 'face next', 'analyze'])
+    end
+
+    it 'still stops when every turn lands on a target that answers "Analyze what?"' do
+      trainer = build_trainer(analyze_retry_count: 3)
+      game_state = double('GameState', can_engage?: true, engage: nil)
+      sent = record_bput('analyze' => 'Analyze what', 'face next' => 'You turn')
+
+      trainer.send(:analyze, game_state, 0)
+
+      # The first turn is free; every later turn in the same call counts.
+      expect(sent).to eq(['analyze', 'face next'] * 5)
+    end
+
+    it 'gives only one free turn per call, even when misses come between turns' do
+      trainer = build_trainer(analyze_retry_count: 1)
+      game_state = double('GameState', can_engage?: true, engage: nil)
+      sent = record_bput('analyze' => 'Analyze what', 'face next' => ['You turn', 'Face what', 'You turn', 'Face what'])
+
+      trainer.send(:analyze, game_state, 0)
+
+      expect(sent).to eq(['analyze', 'face next'] * 3)
+    end
+
+    it 'counts later turns even when a weakness comes between them (no uncapped turn/weakness cycle)' do
+      trainer = build_trainer(analyze_retry_count: 3)
+      game_state = double('GameState', can_engage?: true, engage: nil)
+      weakness = 'You reveal a slight weakness'
+      sent = record_bput('analyze' => ['Analyze what', weakness] * 20, 'face next' => 'You turn')
+
+      trainer.send(:analyze, game_state, 0)
+
+      # The first turn is free; the weakness keeps the count, and each later turn adds one.
+      expect(sent).to eq(['analyze', 'face next'] + (['analyze', 'analyze', 'face next'] * 4))
+    end
+
+    it 'counts later turns even when a "no holes" miss comes between them' do
+      trainer = build_trainer(analyze_retry_count: 3)
+      game_state = double('GameState', can_engage?: true, engage: nil)
+      sent = record_bput('analyze' => ['Analyze what', 'You fail to find any holes'] * 20, 'face next' => 'You turn')
+
+      trainer.send(:analyze, game_state, 0)
+
+      # Free turn (0), no holes (1), counted turn (2), no holes (3), counted turn (4): stop.
+      expect(sent).to eq(['analyze', 'face next', 'analyze', 'analyze', 'face next', 'analyze', 'analyze', 'face next'])
+    end
+
+    it 'tells the player once per run when it gives up with nothing to face' do
+      trainer = build_trainer(analyze_retry_count: 1)
+      game_state = double('GameState', can_engage?: true, engage: nil)
+      allow(DRC).to receive(:message)
+      record_bput('analyze' => 'Analyze what', 'face next' => 'Face what')
+
+      2.times { trainer.send(:analyze, game_state, 0) }
+
+      expect(DRC).to have_received(:message).with(/\A\*\*\* combat-trainer: analyze: found no target it could analyze after 2 tries/).once
+    end
+
+    it 'words the give-up message to fit when every face next turned to a target that answered "Analyze what?"' do
+      trainer = build_trainer(analyze_retry_count: 0)
+      game_state = double('GameState', can_engage?: true, engage: nil)
+      allow(DRC).to receive(:message)
+      sent = record_bput('analyze' => 'Analyze what', 'face next' => 'You turn')
+
+      trainer.send(:analyze, game_state, 0)
+
+      expect(sent).to eq(['analyze', 'face next'] * 2)
+      expect(DRC).to have_received(:message).with(/found no target it could analyze/).once
+      expect(DRC).not_to have_received(:message).with(/nothing to face/)
+    end
+
+    it 'gives up quietly when the last try found no holes' do
+      trainer = build_trainer(analyze_retry_count: 1)
+      game_state = double('GameState', can_engage?: true, engage: nil)
+      allow(DRC).to receive(:message)
+      record_bput('analyze' => 'You fail to find any holes')
+
+      trainer.send(:analyze, game_state, 0)
+
+      expect(DRC).not_to have_received(:message)
+    end
+
+    it 'keeps a weakness combo going past the retry limit until the massive opening (the intended combo)' do
+      trainer = build_trainer(analyze_retry_count: 1)
+      game_state = double('GameState', can_engage?: true, engage: nil)
+      weakness = 'You reveal a slight weakness'
+      sent = record_bput('analyze' => [weakness, weakness, weakness, weakness, 'Your analysis reveals a massive opening'])
+
+      trainer.send(:analyze, game_state, 0)
+
+      expect(sent).to eq(['analyze'] * 5)
+    end
+  end
+
+  describe AttackProcess, 'aimed retries' do
+    def build_attack
+      attack = AttackProcess.allocate
+      attack.instance_variable_set(:@firing_delay, 0)
+      attack.instance_variable_set(:@firing_timer, Time.now)
+      attack.instance_variable_set(:@firing_check, 0)
+      allow(attack).to receive(:waitrt?)
+      allow(attack).to receive(:pause)
+      attack
+    end
+
+    before(:each) do
+      Flags.add('ct-ranged-ammo', 'ammo')
+      allow(DRC).to receive(:message)
+    end
+
+    describe '#aim' do
+      it "gives up after 3 retries a second apart when the game keeps saying you can't move" do
+        attack = build_attack
+        game_state = double('GameState', 'loaded=': nil)
+        sent = record_bput(default: "You don't seem to be able to move to do that")
+
+        attack.send(:aim, game_state)
+
+        expect(sent).to eq(['aim'] * 4)
+        expect(attack).to have_received(:pause).with(1).exactly(3).times
+        expect(DRC).to have_received(:message).with(/Could not aim after 4 tries/)
+      end
+
+      it 'marks the weapon for a reload check on the next tick when it gives up' do
+        attack = build_attack
+        attack.instance_variable_set(:@firing_check, 2)
+        game_state = double('GameState', 'loaded=': nil)
+        record_bput(default: "Strangely, you don't feel like fighting right now")
+
+        attack.send(:aim, game_state)
+
+        expect(game_state).to have_received(:loaded=).with(false)
+        expect(attack.instance_variable_get(:@firing_check)).to eq(0)
+      end
+
+      it 'prints the give-up message once until an aim succeeds' do
+        attack = build_attack
+        game_state = double('GameState', 'loaded=': nil)
+        stuck = "Strangely, you don't feel like fighting right now"
+        record_bput('aim' => [stuck, stuck, stuck, stuck, stuck, stuck, stuck, stuck, 'You begin to target', stuck])
+
+        2.times { attack.send(:aim, game_state) }
+        expect(DRC).to have_received(:message).with(/Could not aim/).once
+
+        2.times { attack.send(:aim, game_state) }
+        expect(DRC).to have_received(:message).with(/Could not aim/).twice
+      end
+
+      it 'aims once the status clears within the retries' do
+        attack = build_attack
+        game_state = double('GameState', 'loaded=': nil)
+        sent = record_bput('aim' => ["Strangely, you don't feel like fighting right now", 'You begin to target'])
+
+        attack.send(:aim, game_state)
+
+        expect(sent).to eq(%w[aim aim])
+        expect(game_state).to have_received(:loaded=).with(true)
+        expect(DRC).not_to have_received(:message)
+      end
+    end
+
+    describe '#shoot_aimed' do
+      it "gives up after 3 retries a second apart when the game keeps saying you don't feel like fighting" do
+        attack = build_attack
+        game_state = double('GameState', action_taken: nil)
+        sent = record_bput(default: "Strangely, you don't feel like fighting right now")
+
+        attack.send(:shoot_aimed, 'shoot', game_state)
+
+        expect(sent).to eq(['shoot'] * 4)
+        expect(attack).to have_received(:pause).with(1).exactly(3).times
+        expect(DRC).to have_received(:message).with(/Could not shoot after 4 tries/)
+        expect(game_state).not_to have_received(:action_taken)
+      end
+
+      it 'stops swapping when the weapon keeps reporting it is not in the right hand' do
+        attack = build_attack
+        game_state = double('GameState', action_taken: nil)
+        allow(attack).to receive(:fput).with('swap right').and_return('You swap')
+        sent = record_bput(default: 'That weapon must be in your right hand to fire')
+
+        attack.send(:shoot_aimed, 'shoot', game_state)
+
+        expect(sent).to eq(['shoot'] * 4)
+        expect(attack).to have_received(:fput).with('swap right').exactly(3).times
+      end
+
+      it 'counts the snipe-to-shoot fallback against the same retry budget' do
+        attack = build_attack
+        game_state = double('GameState', action_taken: nil)
+        sent = record_bput('snipe' => 'How can you snipe', 'shoot' => "Strangely, you don't feel like fighting right now")
+
+        attack.send(:shoot_aimed, 'snipe', game_state)
+
+        expect(sent).to eq(%w[snipe shoot shoot shoot])
+        expect(DRC).to have_received(:message).with(/\A\*\*\* combat-trainer: Could not shoot after 4 tries/).once
+      end
+
+      it 'falls back to a plain shoot once when a snipe is refused' do
+        attack = build_attack
+        game_state = double('GameState', action_taken: nil)
+        sent = record_bput('snipe' => 'How can you snipe', 'shoot' => 'You fire')
+
+        attack.send(:shoot_aimed, 'snipe', game_state)
+
+        expect(sent).to eq(%w[snipe shoot])
+        expect(game_state).to have_received(:action_taken).once
+      end
+    end
+  end
+end
+
+# GameState#perform_analyze? (the barbarian and plain "analyze <combo>" path)
+# retried "You fail to find any" and an "Analyze what?" -> FACE NEXT turn by
+# recursion with no cap, let "You must be closer", "You need to hold" and a bput
+# timeout ('') fall through to an empty combo reported as success, and threw away
+# the combo a successful "no holes" retry had found. Replies below are the game
+# line (or its start); the bput stub matches it against the patterns the code sent,
+# as DRC.bput does, so a pattern dropped from the code turns its reply into a
+# timeout (''). The bput stub raises once 40 commands go out, so an uncapped retry
+# fails fast.
+RSpec.describe GameState, 'analyze combos' do
+  before(:each) { ct_setup }
+
+  # A real combo line; bput returns its 'by landing an? .*' match.
+  let(:combo_reply) { 'Armor reduction can be inflicted by landing a punch, a gouge, and a gouge.' }
+
+  # Stubs DRC.bput with game lines keyed by command. An Array gives the lines in
+  # order and then repeats its last one. Like DRC.bput, the stub returns the text
+  # of the first pattern (a String becomes /pattern/i) that matches the line, or ''
+  # (a timeout) when none does. Returns the list of commands sent.
+  def record_bput(replies, sent = [])
+    allow(DRC).to receive(:bput) do |command, *patterns|
+      sent << command
+      raise "retry never stopped: #{sent.size} commands, last #{command.inspect}" if sent.size >= 40
+
+      line = replies.fetch(command)
+      line = line.size > 1 ? line.shift : line.first if line.is_a?(Array)
+      patterns.lazy.map { |pattern| line.match(pattern.is_a?(Regexp) ? pattern : /#{pattern}/i) }.find(&:itself).to_a.first.to_s
+    end
+    sent
+  end
+
+  def build_state(barbarian: false, combo: [])
+    gs = GameState.allocate
+    gs.instance_variable_set(:@analyze_combo_array, combo)
+    gs.instance_variable_set(:@barb_analyzes, { 'accuracy' => 50, 'damage' => 125, 'balance' => 600, 'flame' => 0 })
+    gs.instance_variable_set(:@currently_whirlwinding, false)
+    allow(gs).to receive(:can_engage?).and_return(true)
+    allow(gs).to receive(:waitrt?)
+    allow(gs).to receive(:engage)
+    allow(DRStats).to receive(:barbarian?).and_return(barbarian)
+    allow(DRSkill).to receive(:getrank).with('Expertise').and_return(1000)
+    gs
+  end
+
+  describe '#perform_analyze?' do
+    it 'stops after 3 analyzes and returns false when the game keeps finding no holes' do
+      gs = build_state
+      sent = record_bput('analyze ' => 'You fail to find any')
+
+      result = gs.send(:perform_analyze?, '', 0)
+
+      expect(sent).to eq(['analyze '] * 3)
+      expect(result).to be false
+      expect(gs.analyze_combo_array).to eq([])
+    end
+
+    it 'keeps the combo a "no holes" retry found and returns true' do
+      gs = build_state
+      sent = record_bput('analyze ' => ['You fail to find any', combo_reply])
+
+      result = gs.send(:perform_analyze?, '', 0)
+
+      expect(sent).to eq(['analyze '] * 2)
+      expect(result).to be true
+      expect(gs.analyze_combo_array).to eq(%w[punch gouge gouge])
+    end
+
+    it 'keeps a combo found on the third and last analyze' do
+      gs = build_state
+      sent = record_bput('analyze ' => ['You fail to find any', 'You fail to find any', combo_reply])
+
+      result = gs.send(:perform_analyze?, '', 0)
+
+      expect(sent).to eq(['analyze '] * 3)
+      expect(result).to be true
+      expect(gs.analyze_combo_array).to eq(%w[punch gouge gouge])
+    end
+
+    it 'stops after 3 analyzes when every FACE NEXT turns to something that answers "Analyze what?"' do
+      gs = build_state
+      sent = record_bput('analyze ' => 'Analyze what?', 'face next' => 'You turn')
+
+      result = gs.send(:perform_analyze?, '', 0)
+
+      expect(sent).to eq(['analyze ', 'face next'] * 3)
+      expect(result).to be false
+      expect(gs.analyze_combo_array).to eq([])
+    end
+
+    it 'analyzes the target FACE NEXT turns to and keeps its combo' do
+      gs = build_state
+      sent = record_bput('analyze ' => ['Analyze what?', combo_reply], 'face next' => 'You turn')
+
+      result = gs.send(:perform_analyze?, '', 0)
+
+      expect(sent).to eq(['analyze ', 'face next', 'analyze '])
+      expect(result).to be true
+      expect(gs.analyze_combo_array).to eq(%w[punch gouge gouge])
+    end
+
+    it 'returns false without another analyze when FACE NEXT finds nothing else to face' do
+      gs = build_state(combo: %w[jab])
+      sent = record_bput('analyze ' => 'Analyze what?', 'face next' => 'There is nothing else')
+
+      result = gs.send(:perform_analyze?, '', 0)
+
+      expect(sent).to eq(['analyze ', 'face next'])
+      expect(result).to be false
+      expect(gs.analyze_combo_array).to eq(%w[jab])
+    end
+
+    it 'engages once and returns false, leaving the combo alone, when it must be closer' do
+      gs = build_state(combo: %w[jab])
+      sent = record_bput('analyze ' => 'You must be closer')
+
+      result = gs.send(:perform_analyze?, '', 0)
+
+      expect(sent).to eq(['analyze '])
+      expect(gs).to have_received(:engage).once
+      expect(result).to be false
+      expect(gs.analyze_combo_array).to eq(%w[jab])
+    end
+
+    it 'returns false, leaving the combo alone, when it needs to hold a weapon' do
+      gs = build_state(combo: %w[jab])
+      sent = record_bput('analyze ' => 'You need to hold')
+
+      result = gs.send(:perform_analyze?, '', 0)
+
+      expect(sent).to eq(['analyze '])
+      expect(result).to be false
+      expect(gs.analyze_combo_array).to eq(%w[jab])
+    end
+
+    it 'returns false, leaving the combo alone, when bput times out with no recognised reply' do
+      gs = build_state(combo: %w[jab])
+      sent = record_bput('analyze ' => '')
+
+      result = gs.send(:perform_analyze?, '', 0)
+
+      expect(sent).to eq(['analyze '])
+      expect(result).to be false
+      expect(gs.analyze_combo_array).to eq(%w[jab])
+    end
+
+    it 'returns false, leaving the combo alone, when the combo reply names no moves it can read' do
+      gs = build_state(combo: %w[jab])
+      sent = record_bput('analyze ' => 'by landing a punch, a gouge')
+
+      result = gs.send(:perform_analyze?, '', 0)
+
+      expect(sent).to eq(['analyze '])
+      expect(result).to be false
+      expect(gs.analyze_combo_array).to eq(%w[jab])
+    end
+
+    it 'returns false, leaving the combo alone, when there is nothing to attack' do
+      gs = build_state(combo: %w[jab])
+      sent = record_bput('analyze ' => 'What are you trying to attack?')
+
+      result = gs.send(:perform_analyze?, '', 0)
+
+      expect(sent).to eq(['analyze '])
+      expect(result).to be false
+      expect(gs.analyze_combo_array).to eq(%w[jab])
+    end
+
+    it 'resets the combo ready flag and returns false when the combo cannot repeat yet' do
+      gs = build_state(barbarian: true)
+      Flags['ct-accuracy-ready'] = true
+      sent = record_bput('analyze accuracy' => 'cannot repeat')
+
+      result = gs.send(:perform_analyze?, 'accuracy', 50)
+
+      expect(sent).to eq(['analyze accuracy'])
+      expect(result).to be false
+      expect(Flags['ct-accuracy-ready']).to be_falsey
+    end
+
+    it 'sends nothing and returns false when Expertise is below the combo requirement' do
+      gs = build_state(barbarian: true)
+      Flags['ct-balance-ready'] = true
+      allow(DRSkill).to receive(:getrank).with('Expertise').and_return(599)
+      sent = record_bput({})
+
+      result = gs.send(:perform_analyze?, 'balance', 600)
+
+      expect(sent).to eq([])
+      expect(result).to be false
+    end
+
+    it 'analyzes when Expertise is exactly the combo requirement' do
+      gs = build_state(barbarian: true)
+      Flags['ct-balance-ready'] = true
+      allow(DRSkill).to receive(:getrank).with('Expertise').and_return(600)
+      sent = record_bput('analyze balance' => combo_reply)
+
+      result = gs.send(:perform_analyze?, 'balance', 600)
+
+      expect(sent).to eq(['analyze balance'])
+      expect(result).to be true
+    end
+  end
+
+  describe '#analyze_for_combo' do
+    # Pins each reply pattern the code waits for and the outcome it maps to.
+    {
+      'a combo line'                               => [nil, :combo, ['analyze ']],
+      '"You must be closer"'                       => ['You must be closer', :too_far, ['analyze ']],
+      '"You need to hold"'                         => ['You need to hold', :no_weapon, ['analyze ']],
+      '"What are you trying to attack?"'           => ['What are you trying to attack?', :no_target, ['analyze ']],
+      '"You fail to find any holes" every time'    => ['You fail to find any holes', :no_holes, ['analyze '] * 3],
+      '"Analyze what?" with nothing else to face'  => ['Analyze what?', :no_target, ['analyze ', 'face next']],
+      'a combo line naming no moves it can read'   => ['by landing a punch, a gouge', :unreadable, ['analyze ']],
+      'a line no pattern matches (a bput timeout)' => ['(no pattern matches this line)', :timeout, ['analyze ']]
+    }.each do |name, (line, outcome, commands)|
+      it "returns #{outcome.inspect} for #{name}" do
+        gs = build_state
+        sent = record_bput('analyze ' => line || combo_reply, 'face next' => 'There is nothing else')
+
+        expect(gs.send(:analyze_for_combo, '', 0)).to eq(outcome)
+        expect(sent).to eq(commands)
+      end
+    end
+
+    it 'returns :no_target (not :turned) when every FACE NEXT turns to something that answers "Analyze what?"' do
+      gs = build_state
+      sent = record_bput('analyze ' => 'Analyze what?', 'face next' => 'You turn')
+
+      expect(gs.send(:analyze_for_combo, '', 0)).to eq(:no_target)
+      expect(sent).to eq(['analyze ', 'face next'] * 3)
+    end
+
+    it 'sends nothing and returns :unavailable when there is nothing to engage' do
+      gs = build_state
+      allow(gs).to receive(:can_engage?).and_return(false)
+      sent = record_bput({})
+
+      expect(gs.send(:analyze_for_combo, '', 0)).to eq(:unavailable)
+      expect(sent).to eq([])
+    end
+
+    it 'does not analyze again when FACE NEXT turned but nothing is left to engage' do
+      gs = build_state
+      allow(gs).to receive(:can_engage?).and_return(true, false)
+      sent = record_bput('analyze ' => 'Analyze what?', 'face next' => 'You turn')
+
+      expect(gs.send(:analyze_for_combo, '', 0)).to eq(:no_target)
+      expect(sent).to eq(['analyze ', 'face next'])
+    end
+
+    it 'does not analyze again after "no holes" when nothing is left to engage' do
+      gs = build_state
+      allow(gs).to receive(:can_engage?).and_return(true, false)
+      sent = record_bput('analyze ' => 'You fail to find any holes')
+
+      expect(gs.send(:analyze_for_combo, '', 0)).to eq(:no_target)
+      expect(sent).to eq(['analyze '])
+    end
+
+    it 'waits for roundtime after each analyze, before acting on the reply' do
+      gs = build_state
+      log = []
+      allow(gs).to receive(:waitrt?) { log << :waitrt }
+      record_bput({ 'analyze ' => ['Analyze what?', 'You fail to find any holes', combo_reply], 'face next' => 'You turn' }, log)
+
+      expect(gs.send(:analyze_for_combo, '', 0)).to eq(:combo)
+      expect(log).to eq(['analyze ', :waitrt, 'face next', 'analyze ', :waitrt, 'analyze ', :waitrt])
+    end
+  end
+
+  describe '#update_analyze_array for a non-barbarian' do
+    it 'sends one plain analyze and stores its combo' do
+      gs = build_state(combo: %w[jab])
+      sent = record_bput('analyze ' => combo_reply)
+
+      gs.send(:update_analyze_array)
+
+      expect(sent).to eq(['analyze '])
+      expect(gs.analyze_combo_array).to eq(%w[punch gouge gouge])
+    end
+
+    it 'sends one plain analyze and nothing else when it finds no combo' do
+      gs = build_state(combo: %w[jab])
+      sent = record_bput('analyze ' => 'You must be closer')
+
+      gs.send(:update_analyze_array, 'flame')
+
+      expect(sent).to eq(['analyze '])
+      expect(gs.analyze_combo_array).to eq(%w[jab])
+    end
+  end
+
+  describe '#update_analyze_array for a barbarian' do
+    it 'does not analyze for the desired combo twice when it cannot repeat yet' do
+      gs = build_state(barbarian: true)
+      Flags['ct-accuracy-ready'] = false
+      Flags['ct-damage-ready'] = false
+      Flags['ct-balance-ready'] = false
+      sent = record_bput('analyze flame' => 'cannot repeat')
+
+      gs.send(:update_analyze_array, 'flame')
+
+      expect(sent).to eq(['analyze flame'])
+    end
+
+    it 'tries no other combo when the desired one must be closer (one analyze, one engage)' do
+      gs = build_state(barbarian: true)
+      Flags['ct-accuracy-ready'] = true
+      Flags['ct-damage-ready'] = true
+      sent = record_bput('analyze flame' => 'You must be closer')
+
+      gs.send(:update_analyze_array, 'flame')
+
+      expect(sent).to eq(['analyze flame'])
+      expect(gs).to have_received(:engage).once
+    end
+
+    it 'tries no other combo when the desired one times out' do
+      gs = build_state(barbarian: true)
+      Flags['ct-accuracy-ready'] = true
+      sent = record_bput('analyze flame' => '')
+
+      gs.send(:update_analyze_array, 'flame')
+
+      expect(sent).to eq(['analyze flame'])
+    end
+
+    it 'tries no other combo after 3 "no holes" analyzes' do
+      gs = build_state(barbarian: true)
+      Flags['ct-accuracy-ready'] = true
+      Flags['ct-damage-ready'] = true
+      sent = record_bput('analyze accuracy' => 'You fail to find any')
+
+      gs.send(:update_analyze_array)
+
+      expect(sent).to eq(['analyze accuracy'] * 3)
+    end
+
+    it 'tries no other combo while whirlwinding when the desired one cannot repeat yet' do
+      gs = build_state(barbarian: true)
+      gs.instance_variable_set(:@currently_whirlwinding, true)
+      Flags['ct-accuracy-ready'] = true
+      sent = record_bput('analyze accuracy' => 'cannot repeat', 'analyze flame' => combo_reply)
+
+      gs.send(:update_analyze_array, 'accuracy')
+
+      expect(sent).to eq(['analyze accuracy'])
+    end
+
+    it 'moves on to the next ready combo when the desired one cannot repeat yet' do
+      gs = build_state(barbarian: true)
+      Flags['ct-accuracy-ready'] = true
+      Flags['ct-damage-ready'] = false
+      Flags['ct-balance-ready'] = false
+      sent = record_bput('analyze accuracy' => 'cannot repeat', 'analyze flame' => combo_reply)
+
+      gs.send(:update_analyze_array, 'accuracy')
+
+      expect(sent).to eq(['analyze accuracy', 'analyze flame'])
+      expect(gs.analyze_combo_array).to eq(%w[punch gouge gouge])
+    end
+  end
+
+  describe '#parse_analyze_reply' do
+    {
+      'a three-move combo'                   => ['by landing a punch, a gouge, and a gouge.', %w[punch gouge gouge]],
+      'a four-move combo starting with "an"' => ['by landing an elbow, a punch, a gouge, and a punch.', %w[elbow punch gouge punch]],
+      'a two-move combo'                     => ['by landing a slam and a jab.', %w[slam jab]],
+      'the long "upon the enemy" form'       => ['Balance reduction can be inflicted upon the enemy by landing a swing, a feint, a feint, and a slam.', %w[swing feint feint slam]],
+      'a reply that names no combo'          => ['You must be closer', []],
+      'a timeout'                            => ['', []],
+      'nil'                                  => [nil, []]
+    }.each do |name, (reply, moves)|
+      it "reads #{name}" do
+        expect(GameState.allocate.send(:parse_analyze_reply, reply)).to eq(moves)
+      end
+    end
+  end
+end

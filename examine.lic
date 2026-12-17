@@ -1,0 +1,32 @@
+=begin
+  Runs the full identification verb set against a single item.
+
+  Issues TAP, LOOK, RECALL, STUDY, ANALYZE, FOCUS and APPRAISE on the target so
+  that every available description is shown in one pass.
+=end
+
+class Examine
+  def initialize
+    arg_definitions = [
+      [
+        { name: 'target', regex: /^[A-z\s\-]+$/i, variable: true, description: 'Object to examine' }
+      ]
+    ]
+    args = parse_args(arg_definitions)
+    @target = args.target
+
+    examine_object
+  end
+
+  def examine_object
+    fput("tap #{@target}")
+    fput("look #{@target}")
+    fput("recall #{@target}")
+    fput("study #{@target}")
+    fput("analyze #{@target}")
+    DRC.bput("focus #{@target}", "You focus")
+    DRC.bput("appraise #{@target}", "You can't sell", "Roundtime:")
+  end
+end
+
+Examine.new

@@ -1,0 +1,77 @@
+---
+hunting_info:
+- :zone:
+  - cabalist
+  - fuligin_moths_velatohr
+  - fuligin_moths
+  - intercessor
+  args:
+  - d0
+  - main
+  :duration: 8
+  stop_on:
+  - Targeted Magic
+  - Debilitation
+
+#stance_override: 96 100 0
+
+loot_subtractions:
+- arrow
+- arrows
+- rock
+- rocks
+- coffer
+- strongbox
+- chest
+- caddy
+- trunk
+- casket
+- skippet
+- crate
+
+use_stealth_attacks: false
+use_weak_attacks: false
+cycle_armors:
+buff_nonspells:
+combat_spell_training:
+training_abilities:
+buff_spells:
+  Hydra Hex:
+    recast: 0
+    mana: 31
+    cast: cast male off
+    expire: The deadening murk around you subsides
+  Manifest Force:
+    prep_time: 5
+    mana: 25
+    cambrinth:
+    - 25
+  # Iron Constitution:
+  #   abbrev: my tattoo
+  #   prep: invoke
+  #   recast: 3
+  #   mana: 52 #this is automatic on invoke
+  #   cambrinth:
+  #   - 48
+
+last_rites: true #Living ONLY
+
+offensive_spells:
+# - name: Harm Horde
+#   harmless: true
+#   min_threshold: 2
+# - name: Harm Evil
+#   harmless: true
+#   max_threshold: 1
+#   mana: 5
+- name: Fire of Ushnish
+  mana: 31
+  cast_only_to_train: true
+  harmless: true
+  cast: cast creatures
+- name: Curse of Zachriedek
+  mana: 33
+  cast_only_to_train: true
+  harmelss: true
+
+skip_last_kill: true

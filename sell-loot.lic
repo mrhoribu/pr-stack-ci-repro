@@ -1,0 +1,1704 @@
+=begin
+  Documentation: https://elanthipedia.play.net/Lich_script_repository#sell-loot
+=end
+
+class SellLoot
+  RUNESTONE_MINERALS = %w[
+    asketine avaes axinite azurite calavarite celestite elbaite electrum
+    erythrite hafaltu iheaneu'a ilmenite imnera indakar lemicule malachite
+    quartz rhodonite scheelite selenite sraeth sunstone topaz xibaryl zengalmi
+  ].freeze
+
+  def initialize
+    arg_definitions = [
+      [
+        { name: 'town', regex: $HOMETOWN_REGEX, variable: true, description: 'Override the town to sell loot in.' }
+      ],
+      [
+        { name: 'amount', regex: /\d+/i, variable: true, description: 'Number of coins to keep' },
+        { name: 'type', regex: /\w+/i, variable: true, description: 'Type of coins to keep' }
+      ],
+      [
+        { name: 'town', regex: $HOMETOWN_REGEX, variable: true, description: 'Override the town to sell loot in.' },
+        { name: 'amount', regex: /\d+/i, variable: true, description: 'Number of coins to keep' },
+        { name: 'type', regex: /\w+/i, variable: true, description: 'Type of coins to keep' }
+      ],
+      []
+    ]
+    args = parse_args(arg_definitions)
+
+    EquipmentManager.new.empty_hands
+
+    Flags.add('sell-loot-returned-empty', GIVE_RETURNED_EMPTY)
+    Flags.add('sell-loot-returned-partial', GIVE_RETURNED_PARTIAL)
+
+    @settings = get_settings
+    town_data = get_data('town')
+    @character_hometown = DRC.get_town_name(args.town || @settings.sell_loot_town || @settings.hometown)
+    @hometown = town_data[@character_hometown]
+    unless @hometown
+      DRC.message("***ERROR: no town data found for '#{@character_hometown}'; exiting***")
+      return
+    end
+    @bankbot_name = @settings.bankbot_name
+    @bankbot_room_id = @settings.bankbot_room_id
+    @bankbot_deposit_threshold = @settings.bankbot_deposit_threshold
+    @bankbot_enabled = @settings.bankbot_enabled
+    @local_currency = @hometown['currency']
+    skip_bank = @settings.sell_loot_skip_bank
+    skip_exchange = @settings.sell_loot_skip_exchange
+    keep_money_by_currency = (@settings.sell_loot_money_on_hand || '').split(' ')
+    keep_amount = args.amount || keep_money_by_currency[0] || 3
+    keep_denomination = args.type || keep_money_by_currency[1] || 'silver'
+    keep_coppers_bank = DRCM.convert_to_copper(keep_amount, keep_denomination)
+    @sort_auto_head = @settings.sort_auto_head
+    @autoloot_container = @settings.autoloot_container
+    @autoloot_metals = @settings.autoloot_metals
+    # How many spare gem pouches to keep stocked (default 5).
+    @spare_gem_pouch_target = (@settings.spare_gem_pouch_target || 5).to_i
+    @sell_loot_trader = @settings.sell_loot_trader
+    @trader_rooms = trader_rooms_from(@settings.sell_loot_trader_room)
+    @trader_nouns = trader_nouns_from(@settings.sell_loot_trader_nouns)
+    # Owners set markup from -10% to +80%; the default 0 skips any below base price.
+    @minimum_markup = (@settings.sell_loot_minimum_markup || 0).to_i
+    @full_pouch_container = @settings.full_pouch_container
+
+    # Validate settings before checking for loot
+    unless validate_settings
+      DRC.message("***Exiting due to missing or invalid settings***")
+      return
+    end
+
+    # Sell physical loot only when there is some -- no reason to walk to every
+    # shop for nothing. Whether or not there was loot, we still fall through to
+    # banking below so coins already on hand get exchanged and deposited.
+    # (Regression: a bare "return" here when has_loot_to_sell? was false skipped
+    # banking entirely, stranding excess coins, and any single missing loot type
+    # -- e.g. no bundle -- could take the whole run down with it.)
+    if has_loot_to_sell?
+      sold_at_trader_room = sell_at_trader_room
+
+      if @settings.sell_loot_pouch && !sold_at_trader_room[:pouch]
+        sell_gems("#{@settings.gem_pouch_adjective} #{@settings.gem_pouch_noun}")
+      end
+
+      if @settings.sell_loot_metals_and_stones
+        containers = normalize_containers(@settings.sell_loot_metals_and_stones_container)
+        if containers.empty?
+          DRC.message("sell_loot_metals_and_stones_container is: #{@settings.sell_loot_metals_and_stones_container}")
+          DRC.message("This is invalid. Skipping selling stones and metals.")
+        else
+          containers.each { |container| sell_metals_and_stones(container) }
+        end
+        if @autoloot_container && @autoloot_metals
+          sell_metals_and_stones(@autoloot_container)
+        end
+      end
+
+      if @settings.sell_loot_runestones && !@skip_runestones
+        containers = safe_runestone_containers
+        if containers.empty?
+          DRC.message("sell_loot_runestones_container is: #{@settings.sell_loot_runestones_container}")
+          DRC.message("This is invalid. Skipping selling runestones.")
+        else
+          containers.each { |container| sell_runestones(container) }
+        end
+      end
+
+      sell_bundle if @settings.sell_loot_bundle && @found_bundle && !sold_at_trader_room[:bundle]
+
+      sell_traps(@settings.pick['component_container'] || @settings.component_container) if @settings.sell_loot_traps
+    else
+      DRC.message("No loot to sell")
+    end
+
+    # Restock spare gem pouches independently of whether there was loot to sell.
+    # Each thing sell-loot does has to be checked on its own -- pouch restocking
+    # must not be gated behind having gems/metals/etc. to sell, or the pouches
+    # silently run dry on any run that happens to have nothing to sell.
+    # check_spare_pouch short-circuits (no travel) when already at target and
+    # walks itself to the gem shop when it does need to restock, so calling it
+    # unconditionally here is safe. Require gem_pouch_adjective too: unlike the
+    # sell_loot_pouch path, validate_settings does not guarantee it is set when
+    # only spare_gem_pouch_container is configured, and a nil adjective would ask
+    # the clerk for " pouch" and count " gem pouch" -- malformed game commands.
+    if @settings.spare_gem_pouch_container && @settings.gem_pouch_adjective
+      check_spare_pouch(@settings.spare_gem_pouch_container, @settings.gem_pouch_adjective)
+    elsif @settings.spare_gem_pouch_container
+      # Not an error: appraisal uses a spares container without an adjective.
+      DRC.message('***STATUS*** Spare-pouch restocking is off: set gem_pouch_adjective to enable it.')
+    end
+
+    # Handle banking
+    return if skip_bank && !@bankbot_enabled
+    return if @bankbot_enabled && (@bankbot_name.nil? || @bankbot_room_id.nil?)
+
+    if skip_bank && @bankbot_enabled
+      $CURRENCIES.each do |currency|
+        give_money_to_bankbot(currency, currency =~ /#{@local_currency}/i ? @bankbot_deposit_threshold : 0)
+      end
+      return
+    end
+
+    # Only make the trip to the exchange/bank when we are actually carrying more
+    # than we keep on hand -- no loot and no excess coins means nothing to do.
+    return unless coins_to_bank?(keep_coppers_bank)
+
+    exchange_coins unless skip_exchange
+    if @bankbot_enabled
+      give_money_to_bankbot(@local_currency, @bankbot_deposit_threshold)
+    else
+      DRCM.deposit_coins(keep_coppers_bank, @settings, @character_hometown)
+    end
+  end
+
+  # Normalizes a container setting (String or Array) into an array of stripped,
+  # non-empty container names. Returns [] if nil, empty, or an unexpected type.
+  #
+  # @param setting [Object] container configuration value
+  # @return [Array<String>] list of container nouns
+  def normalize_containers(setting)
+    return [] unless setting.is_a?(String) || setting.is_a?(Array)
+
+    Array(setting).map(&:to_s).map(&:strip).reject(&:empty?)
+  end
+
+  # Checks whether a loot container collides with a storage container.
+  # A collision occurs if:
+  # 1. Nouns are prefix-compatible (e.g. 'pouch' matches 'pouch'), and
+  # 2. Either container has no adjectives (bare noun matches any adjective variation),
+  #    or all adjectives of the shorter phrase prefix-match one in the longer phrase
+  #    (e.g. 'zill pouch' matches 'zillinen pouch', 'small zillinen pouch' matches
+  #    'zillinen pouch').
+  # Distinct adjectives (e.g. 'leather pouch' vs 'silk pouch') do not collide.
+  #
+  # @param container [String] loot container
+  # @param storage [String] storage container
+  # @return [Boolean] true if containers collide, false otherwise
+  def container_collides?(container, storage)
+    c_words = container.to_s.strip.downcase.split
+    s_words = storage.to_s.strip.downcase.split
+    return false if c_words.empty? || s_words.empty?
+    return false unless c_words.last.start_with?(s_words.last) || s_words.last.start_with?(c_words.last)
+
+    c_adj = c_words[0...-1]
+    s_adj = s_words[0...-1]
+    return true if c_adj.empty? || s_adj.empty?
+
+    short, long = c_adj.size <= s_adj.size ? [c_adj, s_adj] : [s_adj, c_adj]
+    short.all? { |w| long.any? { |l| l.start_with?(w) || w.start_with?(l) } }
+  end
+
+  # Returns configured runestone containers that do not collide with runestone_storage.
+  #
+  # @return [Array<String>] safe runestone containers
+  def safe_runestone_containers
+    storage = @settings.runestone_storage
+    normalize_containers(@settings.sell_loot_runestones_container).reject do |container|
+      container_collides?(container, storage)
+    end
+  end
+
+  def validate_settings
+    valid = true
+
+    if @settings.sell_loot_pouch
+      unless @settings.gem_pouch_adjective && @settings.gem_pouch_noun
+        DRC.message("***ERROR: sell_loot_pouch is enabled but gem_pouch_adjective or gem_pouch_noun is missing***")
+        valid = false
+      end
+    end
+
+    if @settings.sell_loot_metals_and_stones
+      containers = normalize_containers(@settings.sell_loot_metals_and_stones_container)
+      if containers.empty?
+        DRC.message("***ERROR: sell_loot_metals_and_stones is enabled but sell_loot_metals_and_stones_container is missing or invalid***")
+        valid = false
+      end
+    end
+
+    if @settings.sell_loot_trader
+      if trader_rooms_from(@settings.sell_loot_trader_room).empty?
+        DRC.message("***ERROR: sell_loot_trader is enabled but sell_loot_trader_room is missing, or not a " \
+                    "room number or list of room numbers (got #{@settings.sell_loot_trader_room.inspect})***")
+        valid = false
+      end
+
+      # Only the kiosk pouch pass empties pouches, so bundles-only mode
+      # (sell_loot_trader_pouches: false) does not need the two apart.
+      full = @settings.full_pouch_container.to_s.strip
+      if @settings.sell_loot_trader_pouches != false && !full.empty? &&
+         full.casecmp?(@settings.spare_gem_pouch_container.to_s.strip)
+        DRC.message('***ERROR: sell_loot_trader needs full_pouch_container and spare_gem_pouch_container ' \
+                    'to be different containers -- emptied pouches would be mixed back in with the full ones ' \
+                    '(or set sell_loot_trader_pouches: false to sell only bundles at the kiosks)***')
+        valid = false
+      end
+    end
+
+    if @settings.sell_loot_traps
+      unless @settings.pick && (@settings.pick['component_container'] || @settings.component_container)
+        DRC.message("***ERROR: sell_loot_traps is enabled but component_container is missing***")
+        valid = false
+      end
+    end
+
+    if @settings.sell_loot_runestones
+      containers = normalize_containers(@settings.sell_loot_runestones_container)
+      if containers.empty?
+        DRC.message("***ERROR: sell_loot_runestones is enabled but sell_loot_runestones_container is missing or invalid***")
+        valid = false
+      else
+        colliding = containers.select { |c| container_collides?(c, @settings.runestone_storage) }
+        if colliding.size == containers.size
+          DRC.message("***WARNING: sell_loot_runestones_container matches runestone_storage ('#{@settings.runestone_storage}'); skipping runestone sales to protect casting runestones.***")
+          @skip_runestones = true
+        elsif colliding.any?
+          colliding.each do |c|
+            DRC.message("***WARNING: sell_loot_runestones_container '#{c}' matches runestone_storage ('#{@settings.runestone_storage}'); skipping this container to protect casting runestones.***")
+          end
+        end
+      end
+    end
+
+    valid
+  end
+
+  def has_loot_to_sell?
+    has_loot = false
+
+    if @settings.sell_loot_pouch
+      @found_gems = has_gems_to_sell?("#{@settings.gem_pouch_adjective} #{@settings.gem_pouch_noun}")
+      if @found_gems
+        DRC.message("Found gems to sell")
+        has_loot = true
+      end
+    end
+
+    # A TIED worn pouch is full and is what a kiosk buys; one that opened
+    # (@found_gems) is gemshop work.
+    if trader_pouches_enabled? && !@found_gems
+      @sell_worn_at_kiosk = worn_pouch_sellable?
+      if @sell_worn_at_kiosk
+        DRC.message('Found a tied worn gem pouch to sell')
+        has_loot = true
+      end
+    end
+
+    if @settings.sell_loot_metals_and_stones
+      containers_to_check = normalize_containers(@settings.sell_loot_metals_and_stones_container)
+      containers_to_check << @autoloot_container if @autoloot_container && @autoloot_metals
+
+      containers_to_check.each do |container|
+        if has_metals_to_sell?(container)
+          DRC.message("Found metals/stones to sell in #{container}")
+          has_loot = true
+        end
+      end
+    end
+
+    if @settings.sell_loot_bundle
+      @found_bundle = has_bundle_to_sell?
+      if @found_bundle
+        DRC.message("Found bundle to sell")
+        has_loot = true
+      end
+    end
+
+    if trader_pouches_enabled?
+      @found_stored_pouches = stored_pouch_count
+      if @found_stored_pouches.positive?
+        DRC.message("Found #{@found_stored_pouches} gem pouch(es) in #{@full_pouch_container}")
+        has_loot = true
+      end
+    end
+
+    if @settings.sell_loot_traps
+      container = @settings.pick['component_container'] || @settings.component_container
+      if has_traps_to_sell?(container)
+        DRC.message("Found traps to sell")
+        has_loot = true
+      end
+    end
+
+    if @settings.sell_loot_runestones && !@skip_runestones
+      safe_runestone_containers.each do |container|
+        if has_runestones_to_sell?(container)
+          DRC.message("Found runestones to sell in #{container}")
+          has_loot = true
+        end
+      end
+    end
+
+    has_loot
+  end
+
+  # Opens a gem pouch and reports whether its contents are reachable.
+  #
+  # @param container [String] the gem pouch noun to open
+  # @return [Boolean] true if the pouch is open (or already was), false if it is
+  #   tied off or cannot be found
+  def open_gem_pouch?(container)
+    gem_pouch_state(container) == :open
+  end
+
+  # Reply patterns that only match the game's own line, not other players'
+  # speech/ESP. \K keeps the text bput returns the same as before.
+  POUCH_TIED_OFF     = /^[^"]*?\Khas been tied off/i
+  CONTAINER_EMPTY    = /^There is nothing in there/i
+  CONTAINER_CONTENTS = /^In the .*? \Kyou see/i
+
+  # @param container [String] the pouch's name ("soft pouch") or "#<id>"
+  # @return [Symbol] :open, :tied, or :missing
+  def gem_pouch_state(container)
+    case DRC.bput("open #{container_ref(container)}", '^You open your', '^You open a', POUCH_TIED_OFF, '^What were you referring to', '^That is already open')
+    when 'has been tied off' then :tied
+    when 'What were you referring to' then :missing
+    else :open
+    end
+  end
+
+  # Remembers the pouch it checked, for sell_worn_pouch.
+  def worn_pouch_sellable?
+    @worn_pouch_ref = worn_pouch_ref
+    return false unless @worn_pouch_ref
+
+    gem_pouch_state(@worn_pouch_ref) == :tied
+  rescue StandardError => e
+    DRC.message("Error checking the worn gem pouch: #{e.message}")
+    false
+  end
+
+  def has_gems_to_sell?(container)
+    unless open_gem_pouch?(container)
+      DRC.message("Unable to open gem pouch: #{container}")
+      return false
+    end
+
+    gems = DRC.get_gems(container)
+    !gems.empty?
+  rescue StandardError => e
+    DRC.message("Error checking gems in #{container}: #{e.message}")
+    false
+  end
+
+  # Item descriptions in +container+ reduced to the "<material> <noun>" phrases
+  # the gemshop buys (e.g. "iron bar"), after removing anything on the configured
+  # ignore list. Safe to call on an unreadable or empty container.
+  #
+  # @param container [String] the container noun to inspect
+  # @return [Array<String>] sellable "<material> <noun>" phrases; empty if none
+  def sellable_metal_and_stone_items(container)
+    item_data = get_data('items')
+    material_types = (item_data['metal_types'] || []) + (item_data['stone_types'] || [])
+    return [] if material_types.empty?
+
+    ignore_types = @settings.sell_loot_ignored_metals_and_stones || []
+    # Escape config-driven values so a stray metacharacter cannot raise
+    # RegexpError or match unexpectedly.
+    materials_regex = /^(?<size>\w+) (?<material>#{material_types.map { |type| Regexp.escape(type) }.join('|')}) (?<noun>nugget|bar)$/i
+    ignored_regex = /\b(?:#{ignore_types.map { |type| Regexp.escape(type) }.join('|')})\b/i unless ignore_types.empty?
+
+    items = DRCI.get_item_list(container)
+    return [] if items.nil? || items.empty?
+
+    items
+      .select { |item| item =~ materials_regex }
+      .reject { |item| ignored_regex ? item =~ ignored_regex : false }
+      .map do |item|
+        # Reduce "small iron bar" to the "iron bar" phrase the shop sells.
+        item =~ materials_regex
+        "#{Regexp.last_match[:material]} #{Regexp.last_match[:noun]}"
+      end
+  end
+
+  def has_metals_to_sell?(container)
+    !sellable_metal_and_stone_items(container).empty?
+  rescue StandardError => e
+    DRC.message("Error checking metals/stones in #{container}: #{e.message}")
+    false
+  end
+
+  # Item descriptions in +container+ matching recognized mineral runestones
+  # the shop buys (e.g. "quartz runestone"), after removing anything on the
+  # configured ignore list or used by character casting settings. Safe to call
+  # on an unreadable or empty container.
+  #
+  # @param container [String] the container noun to inspect
+  # @return [Array<String>] sellable runestone phrases; empty if none
+  def sellable_runestone_items(container)
+    items = DRCI.get_item_list(container)
+    return [] if items.nil? || items.empty?
+
+    # If a marked runestone (e.g. "sunstone runestone marked with a symbol for Compost")
+    # shares the container, skip that material completely to prevent a plain
+    # "get my <material> runestone" from accidentally grabbing the marked stone in-game.
+    marked_materials = []
+    items.each do |item|
+      RUNESTONE_MINERALS.each do |mineral|
+        marked_materials << mineral if item =~ /\b#{Regexp.escape(mineral)}\s+runestone\s+marked\b/i
+      end
+    end
+
+    ignore_types = Array(@settings.sell_loot_ignored_runestones).map(&:to_s).reject(&:empty?)
+    ignore_types.concat(configured_cast_runestone_materials)
+    ignore_types.concat(marked_materials)
+    ignore_types.uniq!
+
+    ignored_regex = /\b(?:#{ignore_types.map { |type| Regexp.escape(type) }.join('|')})\b/i unless ignore_types.empty?
+    minerals_pattern = RUNESTONE_MINERALS.map { |m| Regexp.escape(m) }.join('|')
+    runestone_regex = /\b(?<material>#{minerals_pattern})\s+runestone$/i
+
+    keep_count = @settings.sell_loot_runestones_keep_count.to_i
+
+    counts = Hash.new(0)
+    matched_items = []
+
+    items.each do |item|
+      match = runestone_regex.match(item)
+      next unless match
+      next if ignored_regex&.match?(item)
+
+      material = match[:material].downcase
+      counts[material] += 1
+
+      next if keep_count.positive? && counts[material] <= keep_count
+
+      matched_items << "#{material} runestone"
+    end
+
+    matched_items
+  end
+
+  # Minerals of runestones demonstrably configured for character buffing,
+  # waggling, or restocking. Automatically added to the ignore list to protect
+  # casting tools from being sold.
+  #
+  # @return [Array<String>] mineral names to protect
+  def configured_cast_runestone_materials
+    materials = []
+    materials << @settings.runestone_name if @settings.respond_to?(:runestone_name) && @settings.runestone_name
+
+    spells_to_scan = []
+    if @settings.respond_to?(:waggle_sets) && @settings.waggle_sets.is_a?(Hash)
+      spells_to_scan.concat(@settings.waggle_sets.values.flat_map { |v| v.is_a?(Hash) ? v.values : [] })
+    end
+    if @settings.respond_to?(:buff_spells) && @settings.buff_spells.is_a?(Hash)
+      spells_to_scan.concat(@settings.buff_spells.values)
+    end
+    if @settings.respond_to?(:offensive_spells) && @settings.offensive_spells.is_a?(Array)
+      spells_to_scan.concat(@settings.offensive_spells)
+    end
+
+    if @settings.respond_to?(:restock) && @settings.restock.is_a?(Hash)
+      consumables_data = get_data('consumables') rescue nil
+      @settings.restock.each do |key, entry|
+        if entry.is_a?(Hash)
+          name = entry['runestone_name'] || entry['name']
+          if name
+            materials << name
+          elsif consumables_data.is_a?(Hash)
+            # Short-form restock keyed by spell name (e.g. Refresh: { quantity: 2 })
+            consumables_data.each_value do |town_data|
+              if town_data.is_a?(Hash) && town_data[key].is_a?(Hash) && town_data[key]['name']
+                materials << town_data[key]['name']
+              end
+            end
+          end
+        end
+      end
+    end
+
+    spells_to_scan.each do |entry|
+      next unless entry.is_a?(Hash)
+
+      name = entry['runestone_name'] || entry['name']
+      materials << name if name
+    end
+
+    minerals = []
+    materials.each do |phrase|
+      RUNESTONE_MINERALS.each do |mineral|
+        minerals << mineral if phrase.to_s =~ /\b#{Regexp.escape(mineral)}\b/i
+      end
+    end
+    minerals.uniq
+  end
+
+  def has_runestones_to_sell?(container)
+    !sellable_runestone_items(container).empty?
+  rescue StandardError => e
+    DRC.message("Error checking runestones in #{container}: #{e.message}")
+    false
+  end
+
+  # A kiosk hands an emptied bundle back to be worn again, so a worn bundle is
+  # often empty, and an empty one isn't worth the trip.
+  def has_bundle_to_sell?
+    DRCI.exists?('bundle') && bundle_skins.positive?
+  rescue StandardError => e
+    DRC.message("Error checking for bundle: #{e.message}")
+    false
+  end
+
+  def bundle_skins
+    DRC.bput('count my bundle', /^You flip through .* bundle and find \d+ skins? in it/, /^I could not find/).scan(/\d+/).first.to_i
+  end
+
+  def has_traps_to_sell?(container)
+    return false unless DRStats.thief?
+
+    result = DRC.bput("look in my #{container}", CONTAINER_EMPTY, CONTAINER_CONTENTS)
+    result == "you see"
+  rescue StandardError => e
+    DRC.message("Error checking traps in #{container}: #{e.message}")
+    false
+  end
+
+  # Whether we are carrying coins worth a trip to the exchange/bank: either
+  # local currency above the amount we keep on hand, or any foreign currency
+  # that could be exchanged into local. Used to avoid walking to the bank on a
+  # run that had no loot and no excess coins.
+  #
+  # @param keep_copper [Integer] copper to keep on hand in local currency
+  # @return [Boolean] true if there is anything to exchange or deposit
+  def coins_to_bank?(keep_copper)
+    wealth = DRCM.get_total_wealth
+    local = wealth[@local_currency.to_s.downcase].to_i
+    foreign = wealth.sum { |currency, copper| currency.to_s.casecmp?(@local_currency.to_s) ? 0 : copper }
+    local > keep_copper || foreign.positive?
+  end
+
+  # The changer refuses a transaction over its cap outright, and since
+  # 'deposit all' banks only the local currency, a refused purse rides around
+  # in hand. So read the cap out of the refusal and go over in chunks.
+  # The cap is on the coin handed over, not the coin received (verified in
+  # game), so a chunk of `cap` platinum is safe whichever way the rate runs.
+  EXCHANGE_MAX_PLAT   = 1000
+  EXCHANGE_MAX_PASSES = 12 # enough for the largest purse worth carrying
+  # Two wordings seen, at a jar bank and at a money-changer. The second
+  # spells the number out, so the capture is optional and EXCHANGE_MAX_PLAT
+  # is the fallback:
+  #   ... values no greater than 1000 platinum at a time.
+  #   ... rather not handle transactions larger than a thousand platinum.
+  EXCHANGE_CAPPED = /no greater than ([\d,]+) platinum at a time|rather not handle transactions larger than/i
+  # On holidays the changer waives the fee and says so instead:
+  #   ... He whispers, "Enjoy the holiday, friend!  There's no fee this time!" ...
+  EXCHANGE_DONE   = /After (?:figuring|collecting) a .*?fee|reach into the one filled with|There's no fee this time/i
+  # A purse under the changer's minimum (one bronze or ten coppers) is
+  # refused too; there is nothing more to do with it, so treat it as none.
+  EXCHANGE_NONE   = /don't have (?:that many|any)|transaction that small isn't worth my time/i
+
+  def exchange_coins
+    exchange_id = @hometown.dig('exchange', 'id')
+    return unless exchange_id
+
+    DRCT.walk_to(exchange_id)
+    DRC.release_invisibility
+    exchange_to = @hometown['currency']
+    $CURRENCIES
+      .reject { |currency| currency =~ /#{exchange_to}/i }
+      .each { |currency| exchange_all(currency, exchange_to) }
+  end
+
+  def exchange_all(currency, exchange_to)
+    EXCHANGE_MAX_PASSES.times do
+      result = DRC.bput("exchange all #{currency} for #{exchange_to}",
+                        EXCHANGE_DONE, EXCHANGE_CAPPED, EXCHANGE_NONE).to_s
+      return unless result =~ EXCHANGE_CAPPED
+
+      cap = Regexp.last_match(1).to_s.delete(',').to_i
+      cap = EXCHANGE_MAX_PLAT unless cap.positive?
+      return unless exchange_chunk(currency, exchange_to, cap)
+    end
+
+    DRC.message("***STATUS*** Still carrying #{currency} after #{EXCHANGE_MAX_PASSES} exchange passes " \
+                '-- stopping so this does not spin.')
+  end
+
+  # @return [Boolean] false if the changer would not take an explicit amount,
+  #   so the caller stops rather than looping on it
+  def exchange_chunk(currency, exchange_to, cap)
+    # "to", not "for": the bare "exchange all X for Y" takes "for", but the
+    # amount form was verified as "exchange 1000 platinum kronars to dokoras".
+    result = DRC.bput("exchange #{cap} platinum #{currency} to #{exchange_to}",
+                      EXCHANGE_DONE, EXCHANGE_CAPPED, EXCHANGE_NONE).to_s
+    return true if result =~ EXCHANGE_DONE
+
+    DRC.message("***STATUS*** The changer would not take #{cap} platinum #{currency} " \
+                "(#{result.inspect}). Your #{currency} is still in hand and 'deposit all' will " \
+                'not bank it -- exchange it by hand.')
+    false
+  end
+
+  def give_money_to_bankbot(currency, keep)
+    copper_on_hand = DRCM.check_wealth(currency)
+    deposit_amount = copper_on_hand - keep.to_i
+    return if deposit_amount <= 0
+
+    DRCT.walk_to(@bankbot_room_id)
+    return unless DRRoom.pcs.include?(@bankbot_name)
+
+    add_tip_flags(@bankbot_name)
+    case DRC.bput("tip #{@bankbot_name} #{deposit_amount} #{currency}", '^You offer', "^I don't know who",
+                  /^[^"]*?\Kyou really should keep every bronze you can get your hands on/i,
+                  '^You already have a tip offer outstanding', /^[^"]*?\Kalready has a tip offer pending/i,
+                  "^But you don't have that much!")
+    when "I don't know who"
+      echo '***Bankbot not found, skipping deposit***'
+      return
+    when 'You already have a tip offer outstanding'
+      echo '***You already have a tip offer outstanding, skipping deposit***'
+      return
+    when 'you really should keep every bronze you can get your hands on'
+      echo '***ERROR*** UNABLE TO TIP DUE TO LOW CIRCLE, EXITING'
+      return
+    when 'already has a tip offer pending'
+      echo '***Bankbot is busy, skipping deposit***'
+      return
+    when "But you don't have that much!"
+      echo '***Error calculating tip amount, please post a log on GitHub***'
+      return
+    end
+
+    pause 0.5 until Flags['tip-accepted'] || Flags['tip-expired'] || Flags['tip-declined']
+  end
+
+  # Registered per deposit for the bankbot being tipped, and only on the game's
+  # own line (not other players' speech/ESP).
+  def add_tip_flags(name)
+    name = Regexp.escape(name.to_s)
+    Flags.add('tip-accepted', /^(?:<[^>]+>)*#{name} accepts your tip and slips it away with a smile/i)
+    Flags.add('tip-declined', /^(?:<[^>]+>)*#{name} declines your tip offer/i)
+    Flags.add('tip-expired', /^(?:<[^>]+>)*Your tip offer to #{name} has expired/i)
+  end
+
+  # ===========================================================================
+  # TRADER ROOM -- opt-in (sell_loot_trader). A kiosk buys a TIED pouch or
+  # bundle outright: GIVE, then repeat the GIVE within ten seconds. Kiosks are
+  # tried richest markup first, above sell_loot_minimum_markup. The kiosk hands
+  # the pouch back, so a sale is read from the sale line, not from our hands.
+  # ===========================================================================
+
+  DEFAULT_TRADER_NOUNS = %w[kiosk plinth booth lectern pedestal stand].freeze
+  ORDINALS = $ORDINALS # Lich global: first..twentieth
+
+  # STUDY has three reply shapes and this phrase is in all of them; it is also
+  # literal enough to miss the help menu's "5% increments".
+  STUDY_MARKUP = /mark(?:up|down) is set to (-?\d+)%/i
+
+  TRADER_NO_TARGET = [/That's not something you can/i, /What were you referring to/i, /I could not find/i].freeze
+
+  # About the ITEM, so every kiosk answers the same: stop asking.
+  GIVE_ITEM_REFUSED = [
+    /assessed value of this asset is within range of empty-null/i,
+    /Increase its worth/i,
+    /remains divisible/i,
+    /irrevocably consolidate/i,
+    /tie it up/i,
+    /isn't tied/i,
+    /not interested/i
+  ].freeze
+
+  # About this KIOSK; the next may still buy. Not "influence-reserves": the
+  # partial-sale notice uses that too.
+  GIVE_KIOSK_REFUSED = [
+    /Acquisition cannot proceed/i,
+    /below the minimum held fiat-value/i,
+    /cannot afford|can't afford|does not have enough|doesn't have enough|insufficient|no funds|not enough funds/i,
+    /not (?:actively )?buying/i,
+    /What is it you're trying to give/i
+  ].freeze
+
+  GIVE_QUOTE          = /will purchase the .+? for (.+?) based on the markup of/i
+  GIVE_CONFIRM_PROMPT = /Repeat the command within \d+ seconds to proceed/i
+  GIVE_SOLD           = /a tidy pile of (.+?) rises from its surface/i
+
+  # "now lighter" is a PARTIAL sale: that kiosk is dry, but the pouch still
+  # holds gems.
+  # Only the game's own line: no quote before the phrase (outside tags), which
+  # other players' speech/ESP/whispers always have.
+  GIVE_RETURNED_EMPTY   = /^(?:<[^>]*>|[^"<])*?Retrieving your now empty/i
+  GIVE_RETURNED_PARTIAL = /^(?:<[^>]*>|[^"<])*?Retrieving your now lighter/i
+  HANDBACK_WAIT_STEPS   = 30 # of 0.1s
+
+  GIVE_BAD_SYNTAX = /What is it you're trying to give|What were you referring to|not something you can/i
+
+  # Trader rooms are tried in the order listed. A room with no kiosk at or above
+  # the minimum markup is skipped; one whose kiosks run dry with something still
+  # unsold hands over to the next. Whatever is left goes to the shops.
+  #
+  # @return [Hash] { pouch: Boolean, bundle: Boolean } -- true means sold at a kiosk
+  def sell_at_trader_room
+    sold = { pouch: false, bundle: false }
+    return sold unless trader_room_enabled?
+
+    stored_pouches = @found_stored_pouches.to_i
+    sell_worn = @sell_worn_at_kiosk
+    sell_bundle_here = @settings.sell_loot_bundle && @found_bundle
+
+    return sold unless stored_pouches.positive? || sell_worn || sell_bundle_here
+
+    found_kiosk = false
+    @trader_rooms.each_with_index do |room, index|
+      targets = trader_targets_at(room)
+      next if targets.empty?
+
+      found_kiosk = true
+      sell_stored_pouches(targets, stored_pouches) if stored_pouches.positive?
+      sold[:pouch] = sell_worn_pouch(targets) if sell_worn && !sold[:pouch] && targets.any?
+      sold[:bundle] = sell_bundle_to_trader(targets) if sell_bundle_here && !sold[:bundle] && targets.any?
+
+      # Kiosks still standing refused what is left for itself; another room
+      # would say the same.
+      break if targets.any?
+
+      # Something still in hand means a pass stopped because it could not put
+      # it away; another room would fetch more on top of it.
+      if [gem_pouch_noun, 'bundle'].any? { |item| holding?(item) }
+        DRC.message('***STATUS*** Still holding what could not be put away -- not trying another trader room.')
+        break
+      end
+
+      stored_pouches = stored_pouches.positive? ? stored_pouch_count : 0
+      break unless stored_pouches.positive? || (sell_worn && !sold[:pouch]) || (sell_bundle_here && !sold[:bundle])
+
+      following = @trader_rooms[index + 1]
+      DRC.message("***STATUS*** The kiosks in room #{room} are out of reserves -- " \
+                  "#{following ? "trying room #{following}" : 'falling back to the shops'}.")
+    end
+
+    DRC.message('***STATUS*** No kiosk to sell to in any trader room -- falling back to the shops.') unless found_kiosk
+    sold
+  end
+
+  # Walks to +room+ and ranks its kiosks.
+  #
+  # @return [Array<String>] the kiosks there worth selling to, richest first
+  def trader_targets_at(room)
+    unless DRCT.walk_to(room)
+      DRC.message("***STATUS*** Could not reach trader room #{room}.")
+      return []
+    end
+
+    DRC.release_invisibility
+    targets = ranked_trader_objects
+    if targets.empty?
+      DRC.message("***STATUS*** No kiosk to sell to in trader room #{room}.")
+    else
+      DRC.message("***STATUS*** #{targets.size} kiosk(s) here; trying #{targets.join(', then ')}.")
+    end
+    targets
+  end
+
+  # Commands take "red pouch" ("gem" breaks the parser), but counting matches
+  # the printed "red gem pouch" -- see gem_pouch_display_name. The trader room
+  # only falls back to this for a worn pouch it cannot find by id.
+  def gem_pouch_command_name
+    return nil unless @settings.gem_pouch_adjective && @settings.gem_pouch_noun
+
+    "#{@settings.gem_pouch_adjective} #{@settings.gem_pouch_noun}"
+  end
+
+  def gem_pouch_display_name
+    adj = @settings.gem_pouch_adjective
+    return 'gem pouch' unless adj
+
+    adj == 'gem' ? "#{adj} pouch" : "#{adj} gem pouch"
+  end
+
+  def trader_nouns
+    @trader_nouns ||= DEFAULT_TRADER_NOUNS
+  end
+
+  def trader_nouns_from(setting)
+    nouns = Array(setting).flat_map { |noun| noun.to_s.split(/[,\s]+/) }
+                          .map { |noun| noun.strip.downcase }
+                          .reject(&:empty?)
+    nouns.empty? ? DEFAULT_TRADER_NOUNS : nouns.uniq
+  end
+
+  # One room id or a list of them (a YAML list, or "1234, 5678"), in the order
+  # to try. Any entry that is not a room id makes the whole setting invalid.
+  #
+  # @return [Array<Integer>] room ids, or [] when unset or invalid
+  def trader_rooms_from(setting)
+    entries = Array(setting).flat_map { |room| room.to_s.split(/[,\s]+/) }.reject(&:empty?)
+    return [] if entries.empty? || entries.any? { |room| room !~ /\A\d+\z/ || room.to_i.zero? }
+
+    entries.map(&:to_i).uniq
+  end
+
+  def meets_minimum_markup?(markup)
+    return false if markup.nil?
+
+    markup >= @minimum_markup
+  end
+
+  def trader_room_enabled?
+    @sell_loot_trader && @trader_rooms.any?
+  end
+
+  # Kiosks buy pouches unless sell_loot_trader_pouches is false (unset means
+  # on). Off, only bundles go to the kiosks: neither the worn pouch nor the
+  # tied ones in full_pouch_container -- which may be appraisal stock -- are
+  # offered. sell_loot_pouch has no say here; it is the gemshop setting.
+  def trader_pouches_enabled?
+    trader_room_enabled? && @settings.sell_loot_trader_pouches != false
+  end
+
+  # Not gated on sell_loot_pouch: tie-users set that false, yet they are the
+  # ones with tied pouches to sell.
+  def stored_pouch_count
+    return 0 unless @full_pouch_container
+    return 0 unless @settings.tie_gem_pouches
+
+    # Every gem pouch, whatever its adjectives; the "gem" keeps coin and
+    # component pouches out of the count.
+    DRCI.count_items_in_container("gem #{gem_pouch_noun}", @full_pouch_container).to_i
+  rescue StandardError => e
+    DRC.message("Error counting pouches in #{@full_pouch_container}: #{e.message}")
+    0
+  end
+
+  # Richest first. A kiosk that will not state its markup is skipped: it could
+  # be the -10% the floor exists to avoid.
+  def ranked_trader_objects
+    targets = trader_targets
+    return [] if targets.empty?
+
+    scored = targets.each_with_index.map do |target, index|
+      markup = study_markup(target)
+      DRC.message("***STATUS*** #{target}: #{markup.nil? ? 'markup unknown' : "#{markup}% markup"}.")
+      { target: target, markup: markup, index: index }
+    end
+
+    qualifying = scored.select { |obj| meets_minimum_markup?(obj[:markup]) }
+    report_skipped_kiosks(scored - qualifying)
+
+    qualifying
+      .sort_by { |obj| [-obj[:markup], obj[:index]] }
+      .map { |obj| obj[:target] }
+  end
+
+  def report_skipped_kiosks(skipped)
+    return if skipped.empty?
+
+    unreadable, below = skipped.partition { |obj| obj[:markup].nil? }
+
+    if below.any?
+      DRC.message("***STATUS*** #{below.size} here are under the #{@minimum_markup}% minimum " \
+                  'markup -- skipping those.')
+    end
+    return if unreadable.empty?
+
+    DRC.message("***STATUS*** #{unreadable.size} here would not state a markup, so it cannot be " \
+                "checked against the #{@minimum_markup}% minimum -- skipping those.")
+  end
+
+  # Several of one noun need ordinals; "my kiosk" is not valid syntax.
+  def trader_targets
+    fput('look')
+    pause 0.5
+
+    trader_nouns.flat_map do |noun|
+      count = DRRoom.room_objs.count { |obj| obj =~ /\b#{noun}s?\b/i }
+      next [] if count.zero?
+      next [noun] if count == 1
+
+      (1..[count, ORDINALS.size].min).map { |i| "#{ORDINALS[i - 1]} #{noun}" }
+    end
+  end
+
+  def study_markup(target)
+    result = DRC.bput("study #{target}", STUDY_MARKUP, *TRADER_NO_TARGET).to_s
+    waitrt?
+
+    match = result.match(STUDY_MARKUP)
+    match && match[1].to_i
+  end
+
+  # Kiosks out of reserves are removed from +targets+ so later items skip them.
+  #
+  # @return [Symbol, false] :sold, :sold_partial, :item_refused, or false
+  # +item+ is what to hand over ("#<id>" or a noun), +label+ how to name it.
+  def sell_held_item(targets, item, label = item)
+    targets.dup.each do |target|
+      case give_to_trader_object(target, item, label)
+      when :sold then return :sold
+      when :sold_partial
+        targets.delete(target) # paid out what it had left
+        return :sold_partial
+      when :kiosk_refused
+        targets.delete(target)
+      when :item_refused then return :item_refused
+      end
+    end
+
+    false
+  end
+
+  # @return [Array(Boolean, Integer, Symbol)] whether the item ended up empty,
+  #   how many partial sales it took, and why it stopped
+  # +rebind+, when given, gives the item's reference again after a partial
+  # sale, should the kiosk have handed it back as a new object.
+  def offer_around(targets, item, label = item, rebind: nil)
+    partials = 0
+
+    while targets.any?
+      case sell_held_item(targets, item, label)
+      when :sold then return [true, partials, :sold]
+      when :sold_partial
+        partials += 1
+        item = rebind&.call || item
+      when :item_refused then return [false, partials, :item_refused]
+      else return [false, partials, :kiosks_dry]
+      end
+    end
+
+    [false, partials, :kiosks_dry]
+  end
+
+  # @return [Symbol] :sold, :sold_partial, :item_refused (stop), :kiosk_refused
+  def give_to_trader_object(target, item, label = item)
+    return :item_refused unless holding?(item)
+
+    outcome, command = offer_item(target, item, label)
+    return outcome unless outcome == :quoted
+
+    confirm_sale(target, item, command, label)
+  end
+
+  # +command+ is the GIVE that got the quote; the kiosk wants it repeated.
+  def confirm_sale(target, item, command, label = item)
+    Flags.reset('sell-loot-returned-empty')
+    Flags.reset('sell-loot-returned-partial')
+    result = DRC.bput(command, GIVE_SOLD, *GIVE_ITEM_REFUSED,
+                      *GIVE_KIOSK_REFUSED, GIVE_QUOTE).to_s
+    waitrt?
+
+    if (sale = result.match(GIVE_SOLD))
+      case wait_for_handback
+      when :empty
+        DRC.message("***STATUS*** Sold the #{label} to the #{target} for #{sale[1]}.")
+        :sold
+      when :partial
+        DRC.message("***STATUS*** The #{target} could only partly buy the #{label} (paid #{sale[1]}) -- it is " \
+                    'out of reserves, and the pouch still holds gems.')
+        :sold_partial
+      else
+        DRC.message("***STATUS*** Sold the #{label} to the #{target} for #{sale[1]}, but could not tell " \
+                    'whether it was emptied -- keeping it rather than discarding it.')
+        :sold_partial
+      end
+    elsif GIVE_ITEM_REFUSED.any? { |pattern| result =~ pattern }
+      :item_refused
+    elsif GIVE_KIOSK_REFUSED.any? { |pattern| result =~ pattern }
+      :kiosk_refused
+    elsif !holding?(item)
+      DRC.message("***STATUS*** The #{target} kept the #{label}; treating it as sold.")
+      :sold
+    else
+      # Still held and nothing matched: the ten-second fuse probably lapsed.
+      DRC.message("***STATUS*** The #{target} did not complete the sale of the #{label}.")
+      :kiosk_refused
+    end
+  end
+
+  # bput returns only the sale line, so read the handback from flags reset
+  # before the GIVE -- scrollback still holds the last pouch's "now empty".
+  #
+  # @return [Symbol, nil] :partial (checked first), :empty, or nil
+  def wait_for_handback
+    HANDBACK_WAIT_STEPS.times do
+      break if Flags['sell-loot-returned-partial'] || Flags['sell-loot-returned-empty']
+
+      pause 0.1
+    end
+    return :partial if Flags['sell-loot-returned-partial']
+
+    Flags['sell-loot-returned-empty'] ? :empty : nil
+  end
+
+  # An unrecognised reply counts as :quoted: a reword costs a timeout, not a sale.
+  #
+  # @return [Array(Symbol, String)] the outcome, and the GIVE to repeat
+  def offer_item(target, item, label = item)
+    command = "give #{target}"
+    result = DRC.bput(command, *GIVE_ITEM_REFUSED, *GIVE_KIOSK_REFUSED,
+                      GIVE_QUOTE, GIVE_CONFIRM_PROMPT).to_s
+    waitrt?
+
+    if result =~ GIVE_BAD_SYNTAX
+      # Some objects want the item named.
+      command = item.to_s.match?(ITEM_ID_REF) ? "give #{item} to #{target}" : "give my #{item} to #{target}"
+      result = DRC.bput(command, *GIVE_ITEM_REFUSED,
+                        *GIVE_KIOSK_REFUSED, GIVE_QUOTE, GIVE_CONFIRM_PROMPT).to_s
+      waitrt?
+    end
+
+    if GIVE_ITEM_REFUSED.any? { |pattern| result =~ pattern }
+      DRC.message("***STATUS*** No kiosk will take the #{label}: #{result}")
+      [:item_refused, command]
+    elsif GIVE_KIOSK_REFUSED.any? { |pattern| result =~ pattern }
+      DRC.message("***STATUS*** The #{target} would not buy the #{label}: #{result}")
+      [:kiosk_refused, command]
+    else
+      [:quoted, command]
+    end
+  end
+
+  ITEM_ID_REF = /\A#(\d+)\z/
+
+  # Whether +item+ is in hand: a "#<id>" by that id; anything else by the
+  # GameObj noun of what is held, compared with the last word of +item+.
+  def holding?(item)
+    item = item.to_s.strip
+    if (id = item[ITEM_ID_REF, 1])
+      return held_ids.include?(id)
+    end
+
+    noun = item.split.last
+    return false if noun.nil?
+
+    held_objects.any? { |obj| obj.noun.to_s.casecmp?(noun) }
+  end
+
+  # @return [Array<Object>] the GameObj hands that hold something, right first
+  def held_objects
+    [GameObj.right_hand, GameObj.left_hand].compact.reject { |obj| obj.name.to_s.empty? || obj.name == 'Empty' }
+  end
+
+  # @return [Array<String>] the ids of what the hands hold, right first
+  def held_ids
+    held_objects.filter_map { |obj| obj.id.to_s unless obj.id.to_s.empty? }.uniq
+  end
+
+  # The one id in hand that +before+ did not have. DR sends the hand tag ahead
+  # of the reply, so it is normally there at the first look.
+  #
+  # @return [String, nil]
+  def new_held_id(before)
+    10.times do |look|
+      fresh = held_ids - before
+      return fresh.first if fresh.size == 1
+      return nil if fresh.size > 1
+
+      pause 0.1 if look < 9
+    end
+    nil
+  end
+
+  def gem_pouch_noun
+    noun = @settings.gem_pouch_noun.to_s.strip
+    noun.empty? ? 'pouch' : noun
+  end
+
+  # The game calls every gem pouch "<adjectives> gem <noun>", whatever its
+  # adjectives are.
+  def gem_pouch_name?(name)
+    name.to_s.match?(/\bgem #{Regexp.escape(gem_pouch_noun)}\b/i)
+  end
+
+  # Whether a gem pouch can be a spare or the worn pouch: the other scripts
+  # (combat-trainer, check_spare_pouch, the pouch swap) find those by
+  # gem_pouch_adjective, so its name must have that word. Any gem pouch fits
+  # when no adjective is set.
+  def fits_spare?(name)
+    return false unless gem_pouch_name?(name)
+
+    adjective = @settings.gem_pouch_adjective.to_s.strip
+    adjective.empty? || name.to_s.downcase.split.include?(adjective.downcase)
+  end
+
+  def container_ref(container)
+    container.to_s =~ /\A(my |#)/i ? container : "my #{container}"
+  end
+
+  # "You get a soft gem pouch from inside your flutterlace purse."
+  POUCH_FETCHED = /^You get (?:an? |some )?(.+?) from /i
+  POUCH_NOT_FETCHED = [
+    /^What were you referring to/i,
+    /^I could not find/i,
+    /^Get what/i,
+    /^You need a free hand/i,
+    /^You(?:'ll)? need both hands free/i,
+    /^You just can't/i,
+    /^You can't do that/i
+  ].freeze
+
+  # Takes the +ordinal+ pouch out of +container+ by its noun -- the game shows
+  # no ids for what is inside a container -- then goes by the id it has in
+  # hand. The game's own reply says whether it is a gem pouch, so the pouch's
+  # adjectives never matter.
+  #
+  # @return [Hash, nil] { id:, name:, gem:, others: } for the pouch now in
+  #   hand (+others+: the ids held before it came); nil when nothing came out
+  def fetch_pouch(ordinal, container)
+    before = held_ids
+    reply = DRC.bput("get my #{ordinal} #{gem_pouch_noun} from #{container_ref(container)}",
+                     POUCH_FETCHED, *POUCH_NOT_FETCHED).to_s
+    got = reply.match(POUCH_FETCHED)
+    return nil unless got
+
+    id = new_held_id(before)
+    unless id
+      DRC.message("***STATUS*** Took the #{got[1]} out of #{container} but cannot see it in hand -- stopping.")
+      return nil
+    end
+
+    { id: id, name: got[1], gem: gem_pouch_name?(got[1]), others: before }
+  end
+
+  # The id the pouch has in hand now: its own while held, else the one held
+  # pouch-noun item that was not in hand when it was fetched or removed (should
+  # a kiosk hand it back as a new object). Records the id it finds.
+  #
+  # @return [String, nil] nil when the pouch is not in hand
+  def held_pouch_id(pouch)
+    return pouch[:id] if held_ids.include?(pouch[:id])
+
+    ids = held_objects.select { |obj| obj.noun.to_s.casecmp?(gem_pouch_noun) }
+                      .filter_map { |obj| obj.id.to_s unless obj.id.to_s.empty? }
+                      .uniq - pouch[:others].to_a
+    return nil unless ids.size == 1
+
+    pouch[:id] = ids.first
+  end
+
+  # @return [Proc] the pouch's "#<id>" as it is held now, nil when not in hand
+  def pouch_rebind(pouch)
+    -> { (id = held_pouch_id(pouch)) && "##{id}" }
+  end
+
+  # A pouch put back goes to the FRONT of the container, so each one moves the
+  # next fetch an ordinal further in. +limit+ counts gem pouches; any other
+  # pouch fetched on the way goes straight back.
+  def sell_stored_pouches(targets, limit)
+    left = Hash.new(0)
+    sold = 0
+    empties = 0
+    partial = 0
+    kept = 0
+    gem_pouches = 0
+    @spare_pouches_held = if @settings.spare_gem_pouch_container
+                            DRCI.count_items_in_container(gem_pouch_display_name,
+                                                          @settings.spare_gem_pouch_container).to_i
+                          else
+                            0
+                          end
+
+    while gem_pouches < limit
+      break if targets.empty? || kept >= ORDINALS.size
+
+      pouch = fetch_pouch(ORDINALS[kept], @full_pouch_container)
+      break unless pouch
+
+      unless pouch[:gem]
+        left[:other] += 1
+        break unless keep_stored_pouch?(pouch, 'not a gem pouch')
+
+        kept += 1
+        next
+      end
+
+      gem_pouches += 1
+      case stored_pouch_state(pouch[:id])
+      when :missing then break
+      when :empty
+        empties += 1
+        break unless stow_emptied_pouch?(pouch)
+
+        next
+      when :untied
+        # Never tie it: UNTIE is Trader-only.
+        left[:untied] += 1
+        break unless keep_stored_pouch?(pouch, 'untied')
+
+        kept += 1
+        next
+      when :unrecognised
+        left[:unrecognised] += 1
+        break unless keep_stored_pouch?(pouch, 'could not be read')
+
+        kept += 1
+        next
+      end
+
+      emptied, partials_here, reason = offer_around(targets, "##{pouch[:id]}", pouch[:name], rebind: pouch_rebind(pouch))
+      partial += partials_here
+      sold += 1 if emptied || partials_here.positive?
+
+      if emptied
+        break unless stow_emptied_pouch?(pouch)
+
+        next
+      end
+
+      break unless keep_stored_pouch?(pouch, partials_here.positive? ? 'part-full' : 'unsold')
+
+      kept += 1
+      # Too cheap is about THIS pouch; anything else means the kiosks are dry.
+      break unless reason == :item_refused
+    end
+
+    DRC.message("***STATUS*** Sold #{sold} stored pouch(es) at the trader room.") if sold.positive?
+    if empties.positive?
+      DRC.message("***STATUS*** Cleared #{empties} empty pouch(es) out of #{@full_pouch_container} along the way.")
+    end
+    if left[:untied].positive?
+      DRC.message("***STATUS*** Left #{left[:untied]} untied pouch(es) in #{@full_pouch_container} -- a kiosk only " \
+                  'buys tied ones.')
+    end
+    if left[:unrecognised].positive?
+      DRC.message("***STATUS*** Left #{left[:unrecognised]} pouch(es) in #{@full_pouch_container} that could not be " \
+                  'read as a gem pouch -- not offered.')
+    end
+    if left[:other].positive?
+      DRC.message("***STATUS*** Left #{left[:other]} pouch(es) in #{@full_pouch_container} that are not gem " \
+                  'pouches -- not offered.')
+    end
+    if partial.positive?
+      DRC.message("***STATUS*** #{partial} partial sale(s) -- those kiosks are out of reserves and need " \
+                  'refunding before the rest will sell.')
+    end
+    sold
+  end
+
+  # @param id [String] the held pouch's id
+  # @return [Symbol] :tied, :untied, :empty, :unrecognised, or :missing
+  def stored_pouch_state(id)
+    case DRC.bput("open ##{id}", '^You open', POUCH_TIED_OFF, '^What were you referring to', '^That is already open')
+    when 'has been tied off' then :tied
+    when 'What were you referring to' then :missing
+    when 'You open', 'That is already open'
+      DRC.bput("rummage ##{id}", /^You rummage .*there is nothing in there/i, /^You rummage/i) =~ /nothing in there/i ? :empty : :untied
+    else :unrecognised
+    end
+  rescue StandardError => e
+    DRC.message("Error reading the stored #{gem_pouch_noun} ##{id}: #{e.message}")
+    :unrecognised
+  end
+
+  # @return [Boolean] false if it would not go back -- caller stops
+  def keep_stored_pouch?(pouch, why)
+    DRC.message("***STATUS*** Returning the #{pouch[:name]} to #{@full_pouch_container} (#{why}).")
+    id = held_pouch_id(pouch)
+    return true if id && DRCI.put_away_item?("##{id}", @full_pouch_container)
+
+    DRC.message("***STATUS*** Could not put the #{pouch[:name]} back in #{@full_pouch_container} -- stopping here.")
+    false
+  end
+
+  # Never back into the full-pouch container, or the next fetch finds it.
+  # Spares are topped up to target and the rest discarded.
+  #
+  # @return [Boolean] false if it could not be put anywhere -- caller stops
+  def stow_emptied_pouch?(pouch)
+    id = held_pouch_id(pouch)
+    return true unless id
+
+    # Only one the other scripts can find goes in with the spares.
+    spare = @settings.spare_gem_pouch_container
+    if spare && fits_spare?(pouch[:name]) && @spare_pouches_held < @spare_gem_pouch_target
+      DRC.message("***STATUS*** Keeping the empty #{pouch[:name]} as a spare " \
+                  "(#{@spare_pouches_held + 1}/#{@spare_gem_pouch_target}).")
+      if DRCI.put_away_item?("##{id}", spare)
+        @spare_pouches_held += 1
+        return true
+      end
+
+      DRC.message("***STATUS*** Could not put the emptied #{pouch[:name]} in #{spare} -- discarding it instead.")
+    end
+
+    discard_emptied_pouch?(pouch, id)
+  end
+
+  def discard_emptied_pouch?(pouch, id)
+    return true if DRCI.dispose_trash("##{id}", @settings.worn_trashcan, @settings.worn_trashcan_verb)
+
+    DRC.message("***STATUS*** Could not dispose of the emptied #{pouch[:name]}, so stopping with it in " \
+                "#{@full_pouch_container}. Empty pouches mixed in with the full ones stall the next run " \
+                '-- clear it out, set worn_trashcan, or raise spare_gem_pouch_target.')
+    DRCI.put_away_item?("##{id}", @full_pouch_container)
+    false
+  end
+
+  # "#<id>" of the one gem pouch in the worn list, so its adjectives never
+  # matter; else the configured adjective and noun ("soft pouch") while there
+  # is no worn list yet or it shows no single gem pouch; nil without either.
+  def worn_pouch_ref
+    ids = Array(GameObj.inv).select { |obj| gem_pouch_name?(obj.name) }
+                            .filter_map { |obj| obj.id.to_s unless obj.id.to_s.empty? }
+                            .uniq
+    return "##{ids.first}" if ids.size == 1
+
+    gem_pouch_command_name
+  end
+
+  # Offered exactly as worn, never tied: UNTIE is Trader-only, so a refused
+  # pouch would be locked shut.
+  def sell_worn_pouch(targets)
+    ref = @worn_pouch_ref || worn_pouch_ref
+    return false unless ref
+
+    before = held_ids
+    unless DRCI.remove_item?(ref)
+      DRC.message('***STATUS*** Could not remove the working gem pouch -- leaving it for the gemshop.')
+      return false
+    end
+
+    id = new_held_id(before)
+    unless id
+      DRC.message('***STATUS*** Removed the working gem pouch but cannot see it in hand -- putting it back on.')
+      DRCI.wear_item?(ref)
+      return false
+    end
+
+    name = held_objects.find { |obj| obj.id.to_s == id }&.name || "gem #{gem_pouch_noun}"
+    pouch = { id: id, name: name, gem: true, others: before }
+    emptied, partials = offer_around(targets, "##{id}", name, rebind: pouch_rebind(pouch))
+    if emptied
+      wear_emptied_pouch(pouch)
+      return true
+    end
+
+    if partials.positive?
+      DRC.message('***STATUS*** Only part of the working pouch sold -- putting it back on.')
+    else
+      DRC.message('***STATUS*** Nothing here would buy the working pouch -- putting it back on.')
+    end
+    wear_pouch(pouch)
+    false
+  end
+
+  # Every caller puts this pouch on as the worn one, so the ref the next
+  # trader room removes by follows it: its id once worn (a kiosk may have
+  # handed it back under a new one), else nil so the worn list is read again.
+  def wear_pouch(pouch)
+    id = held_pouch_id(pouch)
+    return false unless id
+
+    if DRCI.wear_item?("##{id}")
+      @worn_pouch_ref = "##{id}"
+      return true
+    end
+
+    @worn_pouch_ref = nil
+    DRCI.put_away_item?("##{id}")
+  end
+
+  def wear_emptied_pouch(pouch)
+    return replace_worn_pouch unless held_pouch_id(pouch)
+
+    wear_pouch(pouch)
+  end
+
+  # Puts on the first pouch in the spares container that fits as the worn
+  # pouch (fits_spare?); check_spare_pouch refills the spares later in this
+  # run.
+  def replace_worn_pouch
+    container = @settings.spare_gem_pouch_container
+    unless container
+      DRC.message('***STATUS*** WARNING: sold the working gem pouch but spare_gem_pouch_container is not set ' \
+                  '-- you are now carrying no gem pouch.')
+      return
+    end
+
+    ORDINALS.each do |ordinal|
+      pouch = fetch_pouch(ordinal, container)
+      break unless pouch
+      return wear_pouch(pouch) if fits_spare?(pouch[:name])
+      # Back to the front, so the next ordinal is a new one.
+      next if DRCI.put_away_item?("##{pouch[:id]}", container)
+
+      DRC.message("***STATUS*** WARNING: could not put the #{pouch[:name]} back in #{container} -- stopping with " \
+                  'it in hand, and you are now carrying no gem pouch.')
+      return nil
+    end
+
+    DRC.message("***STATUS*** WARNING: no spare #{gem_pouch_display_name} in #{container} -- you are now carrying " \
+                'no gem pouch.')
+  end
+
+  # Worn, never stowed: has_bundle_to_sell? still finds a stowed bundle, but
+  # sell_bundle cannot remove it, so it would be re-offered forever.
+  def wear_emptied_bundle(bundle)
+    ref = bundle_ref(bundle)
+    return unless ref # the kiosk kept it
+    return if DRCI.wear_item?(ref)
+
+    DRC.message('***STATUS*** Could not wear the emptied bundle -- discarding it.')
+    DRCI.dispose_trash(ref, @settings.worn_trashcan, @settings.worn_trashcan_verb)
+  end
+
+  # "#<id>" while the bundle that came off is in hand; nil once it is gone,
+  # so another bundle is never worn or trashed in its place. The noun only
+  # when its id was never seen.
+  def bundle_ref(bundle)
+    return 'bundle' unless bundle[:id]
+
+    held_ids.include?(bundle[:id]) ? "##{bundle[:id]}" : nil
+  end
+
+  def sell_bundle_to_trader(targets)
+    return false unless bundle_skins.positive?
+
+    before = held_ids
+    return false if DRC.bput('remove my bundle', '^You remove', '^You sling', '^Remove what', '^You take') == 'Remove what'
+
+    bundle = { id: new_held_id(before) }
+    tie = bundle[:id] ? "tie ##{bundle[:id]}" : 'tie my bundle'
+    if DRC.bput(tie, 'you tie the bundle', 'TIE the bundle again', 'has already been tied').to_s =~ /TIE the bundle again/i
+      DRC.bput(tie, 'you tie the bundle', 'has already been tied')
+    end
+
+    emptied, = offer_around(targets, bundle_ref(bundle), 'bundle')
+    if emptied
+      wear_emptied_bundle(bundle)
+      return true
+    end
+
+    DRC.message('***STATUS*** Nothing here would buy the bundle.')
+    ref = bundle_ref(bundle)
+    DRCI.put_away_item?(ref) unless ref.nil? || DRCI.wear_item?(ref)
+    false
+  end
+
+  def sell_bundle
+    # Only proceed if the bundle actually holds skins.
+    return unless bundle_skins.positive?
+
+    tannery_id = @hometown.dig('tannery', 'id')
+    return unless tannery_id
+    return unless DRCT.walk_to(tannery_id)
+
+    return if DRC.bput('remove my bundle', '^You remove', '^You sling', '^Remove what', '^You take') == 'Remove what'
+
+    DRC.release_invisibility
+    DRC.bput('sell my bundle',
+             'ponders over the bundle',
+             'sorts through it',
+             'gives it a close inspection',
+             'takes the bundle',
+             "I don't think I can give you anything for that worthless thing")
+
+    # Post-sell hand cleanup: stow the leftover rope, or put away / wear the
+    # bundle if it was handed back (e.g. worthless / unsold).
+    case DRC.left_hand.to_s + ' ' + DRC.right_hand.to_s
+    when /rope/
+      DRCI.put_away_item?('rope')
+    when /bundle/
+      DRCI.put_away_item?('bundle') unless DRCI.wear_item?('bundle')
+    end
+  end
+
+  def check_spare_pouch(container, adj)
+    fput("open my #{container}")
+    # The clerk hands back "a <adjective> gem pouch" (e.g. "soft gem pouch"), so
+    # count by "<adjective> gem pouch". Asking for / stowing "<adjective> pouch"
+    # below is just the accepted shorthand for the same item -- do not "simplify"
+    # this count to "<adjective> pouch" or it will match differently.
+    adj == "gem" ? pouch_type = "#{adj} pouch" : pouch_type = "#{adj} gem pouch"
+    current_count = DRCI.count_items_in_container(pouch_type, container).to_i
+    return if current_count >= @spare_gem_pouch_target
+
+    gemshop_id = @hometown.dig('gemshop', 'id')
+    unless gemshop_id
+      DRC.message("***STATUS*** Need #{@spare_gem_pouch_target - current_count} more #{pouch_type}(s), " \
+                  "but no gemshop is mapped for #{@character_hometown} -- cannot restock here.")
+      return
+    end
+
+    DRCT.walk_to(gemshop_id)
+    clerk = wait_for_clerk(@hometown.dig('gemshop', 'name'))
+    return unless clerk
+
+    DRC.release_invisibility
+    (@spare_gem_pouch_target - current_count).times do
+      fput("ask #{clerk} for #{adj} pouch")
+      fput("put my pouch in my #{container}")
+    end
+  end
+
+  def which_clerk(clerks)
+    clerks.is_a?(String) ? clerks : clerks.find { |clerk| DRRoom.npcs.include?(clerk) }
+  end
+
+  # Number of times to look for a gem-shop clerk before giving up, and how long
+  # to wait between attempts. Some shops are staffed by more than one possible
+  # NPC (configured as a list under gemshop.name), and there can be a gap where
+  # none of them is in the room.
+  CLERK_MAX_ATTEMPTS = 5
+  CLERK_RETRY_PAUSE = 60
+
+  # Resolves a gem-shop clerk that is currently in the room, tolerating the gap
+  # when a shop rotates between multiple possible NPCs.
+  #
+  # A single named clerk (String) is returned immediately -- there is nobody to
+  # fail over to. For a list of candidates, every name is checked against the
+  # room each attempt; if none is present, we pause CLERK_RETRY_PAUSE seconds and
+  # try again, up to CLERK_MAX_ATTEMPTS times. On give-up a verbose message
+  # reports where we are, who we tried, how long we waited, and how many attempts
+  # were made, and nil is returned so the caller can skip gem-shop sales.
+  #
+  # @param clerks [String, Array<String>] the configured clerk name(s)
+  # @return [String, nil] a clerk present in the room, or nil after giving up
+  def wait_for_clerk(clerks)
+    return clerks if clerks.is_a?(String)
+
+    candidates = Array(clerks)
+    # No configured clerk (nil or empty list) will never resolve -- bail
+    # immediately rather than burning CLERK_MAX_ATTEMPTS pauses on it.
+    return nil if candidates.empty?
+
+    attempt = 0
+    loop do
+      attempt += 1
+      clerk = which_clerk(candidates)
+      return clerk if clerk
+
+      if attempt >= CLERK_MAX_ATTEMPTS
+        waited = (attempt - 1) * CLERK_RETRY_PAUSE
+        DRC.message("***ERROR: gave up looking for a gem-shop clerk in #{DRRoom.title} " \
+                    "(room #{Room.current&.id}) after #{attempt} attempts over #{waited} seconds. " \
+                    "Tried #{candidates.join(' and ')}; none were present. Skipping gem-shop sales.***")
+        return nil
+      end
+
+      DRC.message("No gem-shop clerk (#{candidates.join(' or ')}) in #{DRRoom.title}; " \
+                  "attempt #{attempt}/#{CLERK_MAX_ATTEMPTS}, waiting #{CLERK_RETRY_PAUSE}s before retrying.")
+      pause CLERK_RETRY_PAUSE
+    end
+  end
+
+  # Walks to the town gemshop.
+  #
+  # @return [Boolean] true if the town has a gemshop and the walk succeeded
+  def walk_to_gemshop
+    gemshop_id = @hometown.dig('gemshop', 'id')
+    return false unless gemshop_id
+
+    DRCT.walk_to(gemshop_id)
+  end
+
+  def sell_gems(container)
+    DRC.release_invisibility
+    return unless open_gem_pouch?(container)
+
+    gems = DRC.get_gems(container)
+    unless gems.empty?
+      return unless walk_to_gemshop
+
+      clerk = wait_for_clerk(@hometown.dig('gemshop', 'name'))
+      if clerk
+        gems.each do |gem|
+          fput("get my #{gem} from my #{container}")
+          fput("sell my #{gem} to #{clerk}")
+        end
+      end
+    end
+
+    fput("close my #{container}") unless @settings.sell_loot_skip_pouch_close
+  end
+
+  def sell_metals_and_stones(container)
+    DRC.release_invisibility
+
+    items = sellable_metal_and_stone_items(container)
+    return if items.empty?
+    return unless walk_to_gemshop
+
+    clerk = wait_for_clerk(@hometown.dig('gemshop', 'name'))
+    return unless clerk
+
+    items.each do |item|
+      fput("get my #{item} from my #{container}")
+      fput("sell my #{item} to #{clerk}")
+    end
+  end
+
+  def sell_runestones(container)
+    return if @skip_runestones || container_collides?(container, @settings.runestone_storage)
+
+    DRC.release_invisibility
+
+    items = sellable_runestone_items(container)
+    return if items.empty?
+
+    pawnshop_id = @hometown.dig('pawnshop', 'id')
+    unless pawnshop_id
+      DRC.message("No pawnshop configured for #{@character_hometown}; skipping runestone sales.")
+      return
+    end
+    return unless DRCT.walk_to(pawnshop_id)
+
+    clerk = wait_for_clerk(@hometown.dig('pawnshop', 'name'))
+    return unless clerk
+
+    items.each do |item|
+      fput("get my #{item} from my #{container}")
+      fput("sell my #{item} to #{clerk}")
+    end
+  end
+
+  # Thief only.
+  # Sells traps harvested from disarmed boxes to the locksmith.
+  # Not going to try to sell to a pawnshop because too great of risk of
+  # selling something valuable that found its way into this container.
+  # Bulk selling a component pouch is safest option because it works like
+  # bulk selling a bundle of skins or a trader bulk selling a gem pouch.
+  def sell_traps(container)
+    return unless DRStats.thief?
+    return unless DRC.bput("look in my #{container}", CONTAINER_EMPTY, CONTAINER_CONTENTS) == "you see"
+
+    DRC.release_invisibility
+    case DRC.bput("remove my #{container}", "^You remove", "^What were you referring to", "^You aren't wearing that", "^Remove what")
+    when "What were you referring to", "You aren't wearing that", "Remove what"
+      return
+    end
+
+    locksmith_id = @hometown.dig('locksmithing', 'id')
+    if locksmith_id && DRCT.walk_to(locksmith_id)
+      clerk = which_clerk(@hometown.dig('locksmithing', 'name'))
+      # The locksmith won't accept your component container
+      # as long as other players are in the same room.
+      # Once the room is empty then try to give it to them.
+      wait_counter = 0
+      while !DRRoom.pcs.empty? do
+        break if wait_counter >= 5
+
+        wait_counter = wait_counter + 1
+        echo "Waiting for other players to leave the room..."
+        pause 5
+      end
+      case DRC.bput("give my #{container} to #{clerk}",
+                    "hands it back to you along with some coins",     # success!
+                    "There's nothing in there",                       # empty container
+                    "What is it you're trying to give",               # no container or no npc
+                    "not interested in",                              # non-traps in container
+                    "doesn't appear to be interested in your offer",  # not a thief
+                    "I don't have that in stock right now") # players in room, try again later
+      when "not interested in"
+        DRC.message("Remove non-trap components from #{container} then try again.")
+      when "doesn't appear to be interested in your offer"
+        DRC.message("Only thieves can sell trap components in bulk to locksmiths. Try selling them individually at the pawnshop.")
+      when "I don't have that in stock right now"
+        DRC.message("Unable to sell #{container} at this time. Try again later when no one else is in the shop with you.")
+      end
+    end
+
+    DRC.bput("wear my #{container}", "You attach", "Wear what", "You are already wearing")
+    fput("sort auto head") if @sort_auto_head
+  end
+end
+
+before_dying do
+  Flags.delete('tip-accepted')
+  Flags.delete('tip-declined')
+  Flags.delete('tip-expired')
+  Flags.delete('sell-loot-returned-empty')
+  Flags.delete('sell-loot-returned-partial')
+end
+
+SellLoot.new

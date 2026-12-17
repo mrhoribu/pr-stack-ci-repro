@@ -1,0 +1,193 @@
+---
+training_manager_hunting_priority: true
+training_manager_priority_skills:
+- Evasion
+
+hunting_info:
+- :zone: river_sprites
+  args:
+  - d8
+  :duration: 30
+gear:
+- :name: leathers
+  :adjective: coarse
+  :is_worn: true
+  :hinders_lockpicking: false
+- :name: shield
+  :adjective: target
+  :is_worn: true
+  :hinders_lockpicking: true
+- :name: gloves
+  :adjective: coarse
+  :is_worn: true
+  :hinders_lockpicking: true
+- :name: cowl
+  :adjective: coarse
+  :is_worn: true
+  :hinders_lockpicking: true
+- :name: club
+  :is_worn: false
+gear_sets:
+  standard:
+  - a metal target shield
+  - a coarse gargoyle-hide cowl with fitted seams
+  - some coarse gargoyle-hide leathers with fitted seams
+  - some coarse gargoyle-hide gloves with fitted seams
+weapon_training:
+  Brawling: ''
+  Small Blunt: club
+
+skinning:
+  skin: true
+  arrange_all: false
+  arrange_count: 0
+dance_skill: Brawling
+dance_actions:
+- bob
+- analyze
+dance_actions_stealth:
+- hide
+- stalk
+- bob
+stances:
+  Bow:
+  - Evasion
+  - Shield Usage
+  - Parry Ability
+  Crossbow:
+  - Evasion
+  - Shield Usage
+  - Parry Ability
+  Slings:
+  - Evasion
+  - Shield Usage
+  - Parry Ability
+  Brawling:
+  - Evasion
+  - Shield Usage
+  - Parry Ability
+offensive_spells:
+# - skill: Targeted Magic
+#   name: Guardian Spirit
+#   abbrev: gs
+#   cyclic: true
+#   mana: 8
+#   harmless: true
+#   command: WARRIOR TO BEHAVIOR AGGRESSIVE
+- skill: Targeted Magic
+  name: Paralysis
+  abbrev: paralysis
+  mana: 8
+  harmless: true
+- skill: Debilitation
+  name: Lethargy
+  abbrev: lethargy
+  mana: 8
+  harmless: true
+training_abilities:
+  Hunt: 80
+  App Quick: 60
+  Perc: 120
+  Perc Health: 120
+#manipulate_threshold: 2
+training_spells:
+  Warding:
+    abbrev: IC
+    symbiosis: true
+  Augmentation:
+    abbrev: GOL
+    symbiosis: true
+  Utility:
+    abbrev: HW
+    symbiosis: true
+    cast: cast chest
+hand_armor: gloves
+listen: true
+crossing_training:
+# - First Aid
+# - Athletics
+- Augmentation
+- Utility
+- Warding
+# - Empathy
+# - Attunement
+# - Mechanical Lore
+# - Outdoorsmanship
+# - Scholarship
+safe_room: 6217
+braid_item: grass
+# use_research: true
+# research_skills:
+# - Life Magic
+# - Arcana
+# - Utility
+# - Augmentation
+# - Warding
+empath_healing:
+  VH:
+  - 5
+  - 5
+  HW:
+  - 12
+  - 12
+  HS:
+  - 12
+  - 12
+  HEAL:
+  - 15
+  - 5
+  - 5
+
+buff_spells:
+  Manifest Force:
+    abbrev: maf
+    recast: 1
+    mana: 15
+    cambrinth:
+    - 10
+    - 10
+  # Absolution:
+  #   abbrev: absolution
+  #   recast: 5
+  #   mana: 450
+  #   ritual: true
+  #   focus: leather bag
+  Iron Constitution:
+    abbrev: ic
+    recast: 1
+    mana: 15
+    cambrinth:
+    - 10
+    - 10
+
+dedicated_camb_use: spell
+
+waggle_sets:
+  default:
+    Cure Disease:
+      abbrev: cd
+      recast: 1
+      mana: 15
+      cambrinth:
+      - 12
+      - 12
+    Blood Staunching:
+      abbrev: bs
+      recast: 0
+      mana: 10
+      cambrinth:
+      - 12
+      - 12
+  # town-training:
+  #   Regenerate:
+  #     abbrev: regen
+  #     cyclic: true
+  #     mana: 12
+
+ignored_npcs:
+- warrior
+
+health_threshold: 20
+
+quit_on_status_warning: true
+status_monitor_no_window: true

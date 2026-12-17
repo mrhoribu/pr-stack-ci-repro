@@ -1,0 +1,1911 @@
+=begin
+  Documentation: https://elanthipedia.play.net/Lich_script_repository#inventory-manager
+=end
+
+class InventoryManager
+  # Entities the game emits inside item names. Decoded rather than deleted so
+  # "a black &amp; white cloak" stays "a black & white cloak".
+  XML_ENTITIES = {
+    'amp'  => '&',
+    'lt'   => '<',
+    'gt'   => '>',
+    'quot' => '"',
+    'apos' => "'",
+    '#39'  => "'"
+  }.freeze
+
+  # Ceiling, in seconds, on one /regex/ search match. A row is a short line, so
+  # a sane pattern finishes in microseconds; this only stops a runaway one such
+  # as /(a+)+\1$/, which Ruby cannot memoize because of the backreference.
+  SEARCH_REGEX_TIMEOUT = 0.5
+
+  def initialize
+    @active_character = Char.name.to_sym
+    @item_db_path = "data/inventory.yaml"
+
+    arg_definitions = [
+      [
+        { name: 'count', regex: /(check|count)/i, description: "Counts inventory items. Doesn't check inside closed containers." },
+        { name: 'desc', regex: /\w+/i, optional: true, description: "Optional specific count by description. Use quotes for multiple word strings, i.e., \"purple pouch\"." }
+      ],
+      [
+        { name: 'save', regex: /save/i, description: "Save new or update current character's items to the database." },
+        { name: 'vault_book', regex: /vault_book/i, optional: true, description: "Uses vault book to get a list of items from your vault." },
+        { name: 'vault_regular', regex: /vault_regular/i, optional: true, description: "Rummages your vault to save items NOTE: must be standing by your open vault." },
+        { name: 'storage_box', regex: /storage_box/i, optional: true, description: "Rummages caravan storage box for items." },
+        { name: 'storage_book', regex: /storage_book/i, optional: true, description: "Uses storage book to get a list of items from your caravan storage box." },
+        { name: 'family_vault', regex: /family_vault/i, optional: true, description: "Rummages your family vault to save items NOTE: must be standing by your open vault." },
+        { name: 'register', regex: /register/i, optional: true, description: "Reads contents of deed register." },
+        { name: 'eddy', regex: /eddy/i, optional: true, description: "Save the contents of an eddy (HE 436 Gift)." },
+        { name: 'scrolls', regex: /scrolls/i, optional: true, description: "Save spell scrolls tracked with sort-scrolls or stack-scrolls." },
+        { name: 'home', regex: /home/i, optional: true, description: "Save home inventory." },
+        { name: 'servant', regex: /servant/i, optional: true, description: "Save shadow servant inventory." },
+        { name: 'shop', regex: /shop/i, optional: true, description: "Save your Trader shop inventory." },
+        { name: 'pocket', regex: /pocket/i, optional: true, description: "Rummages your secret pocket container for list of items. NOTE: Must be wearing the container." },
+        { name: 'vault_standard', regex: /vault_standard/i, optional: true, description: "Uses VAULT STANDARD to get a list of items." },
+        { name: 'vault_family', regex: /vault_family/i, optional: true, description: "Uses VAULT FAMILY to get a list of items." },
+        { name: 'ticket', regex: /ticket/i, optional: true, description: "Save ticket/currency information" }
+      ],
+      [
+        { name: 'search', regex: /search/i, description: 'Start a search across all characters for specified item.' },
+        { name: 'item', regex: /\S+/, optional: false, description: 'Item to find. Quote it if it has spaces. Wrap it in slashes for a case-insensitive regex with no flags, i.e., /gem|pouch/. A regex sees the whole saved line, which ends in a tag such as (character), so $ anchors to the tag, not the item.' },
+        { name: 'nest', regex: /nest|-n/i, optional: true, description: 'Print the nesting container data', default: false }
+      ],
+      [
+        { name: 'list', regex: /list/i, description: "Print out a list of names in the database." },
+        { name: 'name', regex: /\w+/i, optional: true, description: "List full inventory for specified character. (Can spam!)" },
+        { name: 'nest', regex: /nest|-n/i, optional: true, description: 'Print the nesting container data', default: false }
+      ],
+      [
+        { name: 'remove', regex: /remove/i, description: "Remove character's inventory." },
+        { name: 'name', regex: /\w+/i, optional: false, description: 'Character to remove.' }
+      ],
+      [
+        { name: 'gui', regex: /gui/i, description: 'Open a graphical browser for the saved inventory: collapsible character > source > container > item tree, live search, and Elanthipedia lookup.' }
+      ]
+    ]
+
+    args = parse_args(arg_definitions)
+    @settings = get_settings
+    @inventory_ignores = @settings.inventory_manager_ignores
+    @vault_surfaces = @settings.inventory_manager_vault_surfaces
+    setup
+
+    if args.vault_book
+      add_vault_book
+    elsif args.vault_standard
+      add_vault_standard
+    elsif args.vault_family
+      add_vault_family
+    elsif args.vault_regular
+      add_vault_regular_inv
+    elsif args.family_vault
+      add_family_vault
+    elsif args.register
+      add_register_inv
+    elsif args.eddy
+      DRC.message('*WARNING: Character inventory includes items found within Eddy. Using both will duplicate Eddy items.')
+      add_eddy_inv
+    elsif args.storage_box
+      add_storage_box_inv
+    elsif args.storage_book
+      add_storage_book
+    elsif args.scrolls
+      add_scrolls
+    elsif args.home
+      add_home
+    elsif args.servant
+      add_shadow_servant
+    elsif args.shop
+      add_trader_shop
+    elsif args.pocket
+      add_pocket_inv
+    elsif args.ticket
+      add_ticket
+    elsif args.save
+      add_current_inv
+    elsif args.count
+      get_inv_count(args.desc)
+    elsif args.remove
+      remove_character_data(args.name)
+    elsif args.search
+      search_for_item(args.item, args.nest)
+    elsif args.list
+      list_character_inv(args.name, args.nest)
+    elsif args.gui
+      launch_gui
+    else
+      DRC.message('Type ;inventory-manager help for a usage guide')
+    end
+  end
+
+  def setup
+    @item_data = {}
+
+    if !File.exist?(@item_db_path)
+      File.open(@item_db_path, "w") {}
+      @item_data = OpenStruct.new(YAML.load_file(@item_db_path)).to_h
+    end
+
+    if !File.exist?(@item_db_path)
+      DRC.message("Something very wrong is occuring. You don't have a file to open and I can't create one!")
+      DRC.message("item-db saves the file to: /lich/scripts/itemDB/inventory.yaml")
+      exit
+    end
+
+    @item_data = OpenStruct.new(YAML.load_file(@item_db_path)).to_h
+
+    # The legacy version of this script posted character inventory without an identifier.
+    # Adding a version check and 'upgrade' mechanism to fix these entries, otherwise they would exist
+    # forever unless the entire character was deleted.
+    @version_string = 'version'.to_sym
+
+    # A brand-new database has no version row at all, and YAML.load_file returns
+    # nil for the empty file setup just created, so read this defensively rather
+    # than indexing straight into it.
+    version = @item_data[@version_string].to_a.first
+
+    if version != '2.00'
+      @item_data.each do |_k, v|
+        next unless v.is_a?(Array)
+
+        v.each { |item|
+          next if valid_data_row(item)
+
+          item.concat(" (character)")
+        }
+      end
+      @item_data[@version_string] = ['2.00']
+      File.open(@item_db_path, 'w') { |file| file.write(@item_data.to_yaml(line_width: -1)) }
+    end
+  end
+
+  def valid_data_row(item)
+    if item.include?('(vault)') || item.include?('(register)') || item.include?('(eddy)') || item.include?('(caravan_box)') || item.include?('(Family)') || item.include?('(pocket)') || item.include?('(ticket)')
+      true
+    else
+      false
+    end
+  end
+
+  def get_item_data(inventory_type)
+    if @item_data[@active_character]
+      @item_data[@active_character] = @item_data[@active_character].select { |line| !line.include? "(#{inventory_type})" }
+    else
+      @item_data[@active_character] = []
+    end
+  end
+
+  def save_item_data(inventory_type)
+    DRC.message("Saving #{inventory_type} data for #{@active_character}!")
+    # .to_yaml limits to 80 chars by default, line_width: -1 bypasses this limit
+    File.open(@item_db_path, 'w') { |file| file.write(@item_data.to_yaml(line_width: -1)) }
+  end
+
+  # issue_command returns an empty array when the end pattern never arrives, so
+  # retrying until it is non-empty spins forever on any command the game refuses.
+  # Try a few times, then give up and let the caller carry on.
+  CAPTURE_ATTEMPTS = 3
+
+  # Strips the XML noise the game mixes into item output, returning nil for the
+  # structural lines that are not items at all. Shared by the save and count
+  # paths so they agree on what counts as an item.
+  def clean_item_line(line)
+    text = line.to_s
+    return nil if text =~ /<\/?(?:prompt|output)\b/ || text.include?('<?xml')
+
+    # Tags first, then entities -- otherwise a decoded &lt; could be mistaken for
+    # the start of a tag.
+    text.gsub(/<[^>]*>/, '')
+        .gsub(/&(amp|lt|gt|quot|apos|#39);/) { XML_ENTITIES[Regexp.last_match(1)] }
+  end
+
+  def capture_command(command, end_pattern, timeout: 3, usexml: true)
+    CAPTURE_ATTEMPTS.times do
+      waitrt?
+      capture = Lich::Util.issue_command(command, end_pattern, timeout: timeout, usexml: usexml)
+      return capture if capture && !capture.empty?
+    end
+    DRC.message("inventory-manager: gave up on \"#{command}\" after #{CAPTURE_ATTEMPTS} tries.")
+    []
+  end
+
+  def get_inv_count(desc)
+    count, closed = 0, 0
+    if desc.nil?
+      # Counting all items in inventory
+      capture = capture_command('inv list', /^You have:/)
+      capture.each do |line|
+        clean = clean_item_line(line)
+        next if clean.nil?
+
+        item = clean.strip
+
+        next if item.empty?
+        next if item.start_with?(*@inventory_ignores)
+
+        count += 1
+        closed += 1 if item.match?(/(closed)/)
+      end
+      DRC.message("You have #{count} items, #{closed} of which are (closed) containers.")
+    else
+      # Counting items matching the description, i.e., inv count pouch
+      capture = capture_command("inv search #{desc}", /rummage about your person/)
+      capture.each do |line|
+        clean = clean_item_line(line)
+        next if clean.nil?
+
+        item = clean.strip
+
+        next if item.empty?
+        next if item.start_with?(*@inventory_ignores)
+
+        count += 1
+      end
+      DRC.message("You have #{count} items matching \"#{desc}\".")
+    end
+  end
+
+  # A refusal only the player can fix in game, so retrying it is pointless and
+  # skipping it hides why nothing was saved. Unanchored: the line can carry XML.
+  VAULT_RENT_DUE = /You can't access your vault at this time\.\s+Rent is due\./
+
+  # The vault is mid-move between branch offices. Same kind of refusal, but it
+  # clears on its own, so the note says to come back later.
+  VAULT_IN_TRANSIT = /Your possessions are being transferred from one branch office to another\./
+
+  # The register in hand belongs to another character. The game refuses to turn
+  # it ("do that to") or read it ("read"), so nothing can be saved. The dots
+  # stand in for the apostrophes so either quote style matches.
+  REGISTER_NOT_YOURS = /You shouldn.t (?:read|do that to) somebody else.s deed book/
+
+  # An empty register. The XML reply wraps "register" in a link tag
+  # (<a exist="..." noun="register">register</a>), so the pattern stops before
+  # that word; matching it made every empty read time out and retry.
+  REGISTER_EMPTY = /You haven.t stored any deeds in this\b/
+  REGISTER_NOT_YOURS_NOTE = "inventory-manager: the register you're holding belongs to someone else, so it can't be read. Hand it back or hold your own register and try again."
+
+  # The character rents no vault at all. Nothing to list until they rent one,
+  # so retrying is as pointless as for unpaid rent.
+  VAULT_NOT_RENTED = /You currently do not have a vault rented\./
+
+  # VAULT STANDARD summons an urchin, which the game refuses beside a vault
+  # carousel. The player has to step away first, so retrying is pointless.
+  VAULT_NEAR_CAROUSEL = /It seems silly to summon an urchin while you.re this close to a carousel\./
+
+  # The character has no family vault access. The game points at VAULT PAY
+  # CONVERT; until then there is nothing to list, so retrying is pointless.
+  FAMILY_VAULT_NO_ACCESS = /You currently do not have access to VAULT FAMILY\./
+
+  # The inventory types that hold a vault's contents, personal and family.
+  VAULT_TYPES = ['vault', 'Family'].freeze
+
+  # Commands whose output lists the vault as an indented tree: one item per
+  # line, the contents of a container indented one step under it.
+  VAULT_LISTINGS = ['vault standard', 'vault family', 'read my vault book'].freeze
+
+  # Where a vault row is when it is not on a piece of furniture.
+  VAULT_FLOOR = 'in vault'
+
+  # VAULT STANDARD and VAULT FAMILY number every item, padding short numbers:
+  # "(1)  a steel nodachi", "(10) a leather sling".
+  VAULT_ITEM_NUMBER = /\A\(\d+\)\s+/
+
+  # Furniture you put things in rather than on.
+  ENCLOSED_FURNITURE = /\b(?:drawers?|cabinet|chest|trunk|wardrobe|bin|basket|box|case)\z/i
+
+  # Turns a vault listing into rows that say where each item is:
+  #
+  #   loose in the vault       "a sack (in vault) (vault)"
+  #   on or in furniture       "a mask (on a large shelf) (vault)"
+  #   inside a container       "a towel (in container - a sack) (in vault) (vault)"
+  #   deeper in containers     "a pin (nested container - a towel (in container - a sack)) (in vault) (vault)"
+  #
+  # The last tag before the inventory type is always the item's spot in the
+  # vault: the vault itself, or the furniture its outermost container sits on.
+  # Nesting follows each line's indentation rather than fixed column counts, so
+  # the padding after short item numbers and names that start without an
+  # article don't matter. Furniture is never saved as an item. In a numbered
+  # listing it is a line without an item number (the game does not count it).
+  # The vault book numbers nothing, so there it is a line named in
+  # inventory_manager_vault_surfaces.
+  def vault_listing_rows(lines, inventory_type)
+    entries = lines.filter_map do |line|
+      clean = clean_item_line(line)
+      next if clean.nil?
+
+      text = clean.strip
+      indent = clean[/\A\s*/].length
+      # Every item line is indented. Unindented lines are the header, the
+      # footer and roundtime, whatever inventory_manager_ignores says.
+      next if text.empty? || indent.zero?
+
+      numbered = text.match?(VAULT_ITEM_NUMBER)
+      { indent: indent, numbered: numbered, text: text.sub(VAULT_ITEM_NUMBER, '') }
+    end
+    numbered_listing = entries.any? { |entry| entry[:numbered] }
+
+    # The entries above the current line, outermost first. Each is the
+    # furniture or container that a deeper-indented line sits in.
+    holders = []
+    entries.each_with_object([]) do |entry, rows|
+      holders.pop while holders.any? && holders.last[:indent] >= entry[:indent]
+      item = entry[:text]
+
+      # A number proves a line is an item, so the surfaces list, which would
+      # take "a brass hookah" for "a brass hook", is only for unnumbered listings.
+      furniture = numbered_listing ? !entry[:numbered] : item.start_with?(*@vault_surfaces)
+      if holders.empty? && furniture
+        preposition = item.match?(ENCLOSED_FURNITURE) ? 'in' : 'on'
+        holders << { indent: entry[:indent], furniture: true, spot: "#{preposition} #{item}" }
+        next
+      end
+
+      spot = holders.first&.dig(:spot) || VAULT_FLOOR
+      containers = holders.reject { |holder| holder[:furniture] }
+      label = case containers.length
+              when 0 then item
+              when 1 then "#{item} (in container - #{containers.last[:label]})"
+              else "#{item} (nested container - #{containers.last[:label]})"
+              end
+      # Pushed even when ignored, so an ignored container's contents still
+      # name it rather than whatever came before it.
+      holders << { indent: entry[:indent], furniture: false, spot: spot, label: label }
+      next if item.start_with?(*@inventory_ignores)
+
+      rows << "#{label} (#{spot}) (#{inventory_type})"
+    end
+  end
+
+  def check_inventory(command, end_pattern, inventory_type, rummage_length = 0, refusals: {})
+    using_sorter = false
+    if Script.running?('sorter')
+      stop_script('sorter')
+      using_sorter = true
+    end
+
+    capture = capture_command(command, end_pattern)
+    if capture.empty?
+      DRC.message("inventory-manager: skipping #{inventory_type}, no usable response to \"#{command}\".")
+      # Nothing is written, so the saved file keeps whatever it already had.
+      start_script('sorter') if using_sorter && !Script.running?('sorter')
+      return
+    end
+
+    refusals.each do |pattern, note|
+      next unless capture.first.to_s.match?(pattern)
+
+      DRC.message(note)
+      start_script('sorter') if using_sorter && !Script.running?('sorter')
+      exit
+    end
+
+    # Only now drop the old rows of this type. Done before the checks above, a
+    # skipped or refused scan left them out of @item_data, and the next scan to
+    # save in the same run (the GUI queue) wrote the file without them.
+    get_item_data(inventory_type)
+
+    lines = capture
+    # when rummaging, this block splits the items, including the last two that are split by and instead of a comma
+    if command.start_with?("rummage")
+      container = capture[0].to_s
+      body = container[rummage_length, container.length - (rummage_length + 1)].to_s
+      lines = body.split(",")
+
+      unless lines.empty?
+        # The last two items are joined by "and" rather than a comma. A container
+        # holding one item, or none, has no conjunction at all -- appending
+        # last_two_items[1] unconditionally put a nil in the list, which crashed
+        # the parse loop below.
+        last_two_items = lines[-1].to_s.split(" and ")
+        lines[-1] = last_two_items[0]
+        lines << last_two_items[1] if last_two_items[1]
+      end
+
+      # An empty container reports "nothing", which is not an item.
+      lines.reject! { |entry| entry.to_s.strip.match?(/\Anothing\.?\z/i) }
+    end
+
+    if VAULT_LISTINGS.include?(command)
+      @item_data[@active_character].concat(vault_listing_rows(lines, inventory_type))
+      save_item_data(inventory_type)
+      start_script('sorter') if using_sorter && !Script.running?('sorter')
+      return
+    end
+
+    container = ""
+    sub_container = ""
+    lines.each do |line|
+      # Game output carries XML noise (bold toggles, <d> command tags, prompts)
+      # that used to leak into inventory.yaml verbatim. Clean it once, up front,
+      # so the item text and the indentation checks below both see clean text.
+      clean_line = clean_item_line(line)
+      next if clean_line.nil?
+
+      item = clean_line.strip
+      next if item.empty?
+      next if item.start_with?(*@inventory_ignores)
+
+      if item.start_with?(*@vault_surfaces)
+        container = item.to_s
+        next
+      end
+
+      # A deed register is an ASCII table, not an item list, so it needs its own
+      # parse rather than the container logic below.
+      if inventory_type == 'register'
+        deed = parse_deed_row(item)
+        next if deed.nil?
+
+        @item_data[@active_character] << "#{deed} (#{inventory_type})"
+        next
+      end
+
+      # if the item starts with a -, it's in a container
+      if item[0].eql? '-'
+        item[0] = ''
+        if clean_line =~ /^\s{8,}-/
+          item.concat(" (nested container - #{sub_container})")
+        elsif clean_line =~ /^\s{5,}-/
+          item.concat(" (in container - #{container})")
+          sub_container = item.to_s
+        else
+          container = item.to_s
+        end
+      elsif inventory_type == 'character'
+        # We don't want the inventory_type here as it's extra noise, so we do a .to_s so container doesn't get updated by changing item later
+        container = (item.include?("eddy") ? "eddy" : item).to_s
+        item.concat(' (worn)')
+      elsif command == "read my storage book" || inventory_type == "shadow_servant"
+        # Storage book and shadow servant via PG have the vault book's formatting
+        if clean_line =~ /\s{8,}(?:a|an|some|the|several|clusters|one) /
+          item.concat(" (nested container - #{sub_container})")
+        elsif clean_line =~ /\s{6}(?:a|an|some|the|several|clusters|one) /
+          item.concat(" (in container - #{container})")
+          sub_container = item.to_s
+        else
+          container = item.to_s
+        end
+      elsif VAULT_TYPES.include?(inventory_type) && command.start_with?('rummage')
+        # Rummaging only lists what is loose in the vault: neither the contents
+        # of containers nor what is on its furniture, which was skipped above.
+        item.concat(" (#{VAULT_FLOOR})")
+      elsif inventory_type == 'home'
+        if !item.start_with?("Attached:")
+          item = clean_home_string(item)
+          container = item.to_s
+        else
+          item = clean_home_string(item)
+          item.concat(" (attached to #{container})")
+        end
+      elsif inventory_type == 'ticket'
+        if (match = item.match(/^([A-Za-z\-' ]+) - (.*)\./))
+          captures = match.captures
+          item = "#{captures[0]}: #{captures[1]}"
+        end
+      end
+
+      item.concat(" (#{inventory_type})")
+
+      @item_data[@active_character] << item
+    end
+
+    save_item_data(inventory_type)
+
+    if using_sorter
+      start_script('sorter') unless Script.running?('sorter')
+    end
+  end
+
+  # "read my register" has two output formats depending on the crafting display
+  # toggle, and both are in use. They carry the same data, so both are parsed to
+  # the same stored row: the deed description becomes the item name, so it
+  # searches like any other item, with the page number and the volume/quality
+  # note folded into a single annotation.
+  #
+  #   toggle on:  "|   7 | Metal | an agonite ingot | 3V 98Q - pure --Sekmeht |"
+  #   toggle off: "   7 -- [Metal]  a deed for an agonite ingot (3V 98Q - pure --Sekmeht)"
+  #
+  # Returns nil for the borders, headers and totals lines of either format.
+  def parse_deed_row(line)
+    line.start_with?('|') ? parse_deed_table_row(line) : parse_deed_listing_row(line)
+  end
+
+  # Toggle on: a bordered table that gives the note its own column.
+  def parse_deed_table_row(line)
+    # ["", page, type, deed, notes...] -- a stray | inside a note is rejoined.
+    columns = line.split('|').map(&:strip)
+    return nil if columns.length < 4
+
+    format_deed_row(columns[1], columns[2], columns[3], columns[4..-1].to_a.join(' '))
+  end
+
+  # Toggle off: a plain listing where the note is parenthesised onto the end of
+  # the deed text instead of sitting in its own column, and every entry is
+  # prefixed with "a deed for". Both are undone so the two formats agree.
+  def parse_deed_listing_row(line)
+    match = line.match(/\A\s*(\d+)\s+--\s+\[([^\]]*)\]\s+(.+)\z/)
+    return nil unless match
+
+    deed = match[3].strip.sub(/\Aa deed for\s+/i, '')
+    note = nil
+    if (trailing = deed.match(/\s\((.*)\)\z/))
+      note = trailing[1]
+      deed = deed[0...trailing.begin(0)]
+    end
+
+    format_deed_row(match[1], match[2], deed, note)
+  end
+
+  # "<deed> (deed page <n>[, <type>][ - <note>])". The type is worth keeping --
+  # it is the only place the game tells us a deed is Metal rather than Wood, and
+  # it cannot be reliably inferred from the description.
+  def format_deed_row(page, type, deed, note)
+    page = page.to_s
+    type = type.to_s.strip
+    deed = deed.to_s.strip
+    note = note.to_s.strip
+
+    # The header row's page column reads "Page", which is how it gets dropped.
+    return nil unless page.match?(/\A\d+\z/)
+    return nil if deed.empty?
+
+    annotation = "deed page #{page}"
+    annotation = "#{annotation}, #{type}" unless type.empty?
+    annotation = "#{annotation} - #{note}" unless note.empty?
+    "#{deed} (#{annotation})"
+  end
+
+  def clean_home_string(string)
+    # We remove the category by finding the : in the string, plus drop the period at the end
+    colon = string.index(":")
+    # No category prefix means there is nothing to trim; slicing blind here used
+    # to raise on nil or lop the front off an unrelated line.
+    return string if colon.nil?
+
+    # A bare category such as "Furniture:" slices past the end of the string and
+    # yields nil, which then crashed the caller's concat.
+    string[(colon + 2)..-2] || string
+  end
+
+  def add_ticket
+    check_inventory("ticket", /^You take a moment/, 'ticket')
+  end
+
+  def add_vault_standard
+    check_inventory("vault standard", Regexp.union(/^Vault Inventory:/, VAULT_RENT_DUE, VAULT_IN_TRANSIT, VAULT_NOT_RENTED, VAULT_NEAR_CAROUSEL), 'vault',
+                    refusals: {
+                      VAULT_RENT_DUE      => 'Pay yer rent, ya slob!',
+                      VAULT_IN_TRANSIT    => 'inventory-manager: your vault is being moved between branch offices. Try again later.',
+                      VAULT_NOT_RENTED    => 'inventory-manager: you do not have a vault rented, so there is nothing to save.',
+                      VAULT_NEAR_CAROUSEL => 'inventory-manager: VAULT STANDARD does not work this close to a vault carousel. Move away from the carousel and try again.'
+                    })
+  end
+
+  def add_vault_family
+    check_inventory("vault family", Regexp.union(/^Vault Inventory:/, FAMILY_VAULT_NO_ACCESS), 'Family',
+                    refusals: {
+                      FAMILY_VAULT_NO_ACCESS => 'inventory-manager: you do not have access to VAULT FAMILY (the game says to use VAULT PAY CONVERT), so there is nothing to save.'
+                    })
+  end
+
+  def add_vault_book
+    unless DRCI.get_item_if_not_held?("vault book")
+      DRC.message("Unable to find your vault book, exiting!")
+      exit
+    end
+
+    check_inventory("read my vault book", /^Vault Inventory/, 'vault')
+
+    DRCI.stow_item?("book")
+  end
+
+  def add_current_inv
+    was_on = briefinv_state
+    if was_on.nil?
+      DRC.message('inventory-manager: could not determine BriefInv state -- skipping automatic toggle.')
+      return check_inventory("inv list", /^You have:/, 'character')
+    end
+
+    DRC.bput('toggle briefinv', /^You will/) if was_on
+    begin
+      check_inventory("inv list", /^You have:/, 'character')
+    ensure
+      DRC.bput('toggle briefinv', /^You will/) if was_on
+    end
+  end
+
+  # inventory_manager_briefinv lets a profile declare BriefInv's known state so
+  # add_current_inv can skip the `toggle list` round trip. Unset falls back to
+  # checking live.
+  def briefinv_state
+    configured = @settings.inventory_manager_briefinv
+    return configured unless configured.nil?
+
+    briefinv_on?
+  end
+
+  # Reads the BriefInv row out of `toggle list`'s ASCII table without flipping
+  # anything. Returns nil if the row can't be found, so the caller can leave
+  # the toggle alone rather than guess.
+  def briefinv_on?
+    capture = capture_command('toggle list', /^Your current toggles are:/)
+    capture.each do |line|
+      clean = clean_item_line(line)
+      next if clean.nil?
+      next unless (match = clean.match(/^\|(.)\|\s*BriefInv\s*\|/))
+
+      return match[1].strip.casecmp('X').zero?
+    end
+    nil
+  end
+
+  def add_register_inv
+    unless DRCI.get_item_if_not_held?("register")
+      DRC.message("Unable to find your register, exiting!")
+      exit
+    end
+
+    begin
+      turned = DRC.bput("turn my register to contents", 'You flip your deed register', 'already at the table of contents', REGISTER_NOT_YOURS)
+      if turned.match?(REGISTER_NOT_YOURS)
+        DRC.message(REGISTER_NOT_YOURS_NOTE)
+        exit
+      end
+
+      check_inventory("read my register",
+                      Regexp.union(/^Stored Deeds:/, REGISTER_EMPTY, REGISTER_NOT_YOURS), 'register',
+                      refusals: { REGISTER_NOT_YOURS => REGISTER_NOT_YOURS_NOTE })
+    ensure
+      # Put the register away even when the read is refused and the script exits.
+      DRCI.stow_item?("register")
+    end
+  end
+
+  def add_eddy_inv
+    check_inventory("inv eddy", /^Inside a/, 'eddy')
+  end
+
+  def add_storage_box_inv
+    check_inventory("rummage storage box", /^You rummage through a storage box/, 'caravan_box', 41)
+  end
+
+  def add_storage_book
+    unless DRCI.get_item_if_not_held?("storage book")
+      DRC.message("Unable to find your storage book, exiting!")
+      exit
+    end
+
+    check_inventory("read my storage book", /^\W+in the known realms since 402/, 'caravan_box')
+
+    DRCI.stow_item?("book")
+  end
+
+  def add_family_vault
+    check_inventory("rummage vault", /^You rummage through a vault/, 'Family', 42)
+  end
+
+  def add_vault_regular_inv
+    check_inventory("rummage vault", /^You rummage through a secure vault/, 'vault', 42)
+  end
+
+  def add_pocket_inv
+    check_inventory("rummage my pocket", /^You rummage through a pocket/, 'pocket', 36)
+  end
+
+  def add_scrolls
+    stacker_container = (@settings.scroll_sorter['stacker_container'] || @settings.stacker_container)
+    unless stacker_container
+      DRC.message("You have no stacker_container defined for sort-scrolls or stack-scrolls!")
+      exit
+    end
+
+    stacker = @settings.scroll_sorter['stacker']
+    # to_a because a yaml without scroll_stackers leaves this nil, and the loop
+    # below used to call .each straight on it.
+    scroll_stackers = @settings.scroll_stackers.to_a
+
+    if !stacker && scroll_stackers.empty?
+      DRC.message('You have no stacker or scroll_stackers defined for sort-scrolls or stack-scrolls!')
+      return
+    end
+
+    get_item_data('spell_scroll')
+
+    DRCI.open_container?("my #{stacker_container}")
+
+    spells = []
+
+    if stacker
+      # stacker is defined, so they're using sort-scrolls - get all ten books and parse them
+      10.times do
+        # Nothing left to fetch means there are no further books, so stop instead
+        # of flipping something that is not in hand.
+        break unless DRCI.get_item_safe?("tenth #{stacker}", stacker_container)
+
+        spells.concat(check_scroll_stacker(stacker))
+        DRCI.put_away_item?(stacker, stacker_container)
+      end
+    else
+      # no stacker variable, so they are using stack-scrolls. loop through their scroll stackers and parse them
+      scroll_stackers.each do |scroll_stacker|
+        # A configured stacker you are not actually carrying is skipped rather
+        # than flipped, which is what produced the repeated failure messages.
+        next unless DRCI.get_item_safe?(scroll_stacker, stacker_container)
+
+        spells.concat(check_scroll_stacker(scroll_stacker))
+        DRCI.put_away_item?(scroll_stacker, stacker_container)
+      end
+    end
+
+    spells.sort.each do |spell|
+      @item_data[@active_character] << spell
+    end
+
+    save_item_data('spell_scroll')
+
+    DRCI.close_container?("my #{stacker_container}") if @settings.scroll_sorter['close_container']
+  end
+
+  def check_scroll_stacker(stacker)
+    spells = []
+    noun = stacker.split.last
+    # Matched as plain text: the raw XML of the flip reply carries markup that
+    # breaks the ^/$ anchors, so the XML capture never found its start line.
+    capture = capture_command("flip my #{noun}", /^You flip through the #{noun}, checking each section before closing it\.$/, usexml: false)
+    capture.each do |line|
+      if line =~ /The (.+) section has (\d+)/
+        spell = "#{Regexp.last_match(1)} (#{Regexp.last_match(2)})"
+        spell.concat(" (spell_scroll)")
+        spells << spell
+      end
+    end
+    spells
+  end
+
+  def add_home
+    check_inventory("home recall", /^The home contains:/, 'home')
+  end
+
+  def add_shadow_servant
+    unless DRStats.moon_mage?
+      DRC.message("You're not a Moon Mage!")
+      exit
+    end
+
+    unless DRRoom.npcs.include?('Servant')
+      DRC.message("Your Shadow Servant isn't present.")
+      exit
+    end
+
+    DRC.bput('prepare PG', 'You raise')
+    pause 3
+
+    check_inventory('cast servant', /^Within the belly/, 'shadow_servant')
+  end
+
+  def add_trader_shop
+    unless DRStats.trader?
+      DRC.message("You're not a Trader!")
+      exit
+    end
+
+    get_item_data('trader_shop')
+
+    surfaces = Hash.new
+    capture = capture_command('shop customer', /^The following items contain goods for sale:/)
+    capture.each do |line|
+      line = line.lstrip
+
+      # this extracts the command from the shop surface and uses that to find what's on/in it
+      # because the surfaces aren't always just 'a glass table' (ex: a knotted flax cargo net)
+      # command looks like shop #123456789
+      if line =~ /^<d cmd='(.*?)'>(.*?)<\/d>/
+        surfaces[Regexp.last_match(2)] = Regexp.last_match(1)
+      end
+    end
+
+    surfaces.each do |surface|
+      capture = capture_command(surface[1], /, you see:/)
+      capture.each do |line|
+        line = line.lstrip
+
+        if line =~ /^<d cmd='(.*?)'>(.*?)<\/d>/
+          @item_data[@active_character] << "#{Regexp.last_match(2)} (#{surface[0]}) (trader_shop)"
+        end
+      end
+    end
+
+    save_item_data('trader_shop')
+  end
+
+  def list_character_inv(name, nested)
+    if name.nil?
+      DRC.message("There is inventory data for:")
+      @item_data.each do |k, v|
+        next if k == @version_string
+
+        inv_count = 0
+        v.each do |_data|
+          inv_count += 1
+        end
+        DRC.message("#{k} - #{inv_count}")
+      end
+      return
+    end
+
+    name_sym = character_key(name)
+    if @item_data.has_key?(name_sym)
+      DRC.message("Inventory for #{name_sym}")
+      @item_data[name_sym].each { |item|
+        if !nested
+          item = strip_nesting(item)
+        end
+        DRC.message("   - #{item}")
+      }
+    else
+      DRC.message("No data found for the character #{name}!")
+    end
+  end
+
+  # Keys are stored as symbols from Char.name. Match case-insensitively so a name
+  # that is not simply capitalised, such as McTavish, is still found.
+  def character_key(name)
+    wanted = name.to_s.downcase
+    @item_data.keys.find { |key| key.to_s.downcase == wanted } || name.to_s.capitalize.to_sym
+  end
+
+  # A term wrapped in slashes, such as /gem|pouch/, is a case-insensitive regex.
+  # Anything else is a plain substring match. A pattern that does not compile
+  # becomes a substring match on the text between the slashes, and one that
+  # runs past SEARCH_REGEX_TIMEOUT matches nothing for the rest of the search.
+  # Either way the block, if given, is told why. Returns a predicate over a line.
+  def self.search_matcher(query, &on_error)
+    term = query.to_s.strip
+    if (body = term[%r{\A/(.+)/\z}m, 1])
+      begin
+        pattern = Regexp.new(body, Regexp::IGNORECASE, timeout: SEARCH_REGEX_TIMEOUT)
+        timed_out = false
+        matcher = lambda do |text|
+          next false if timed_out
+
+          pattern.match?(text.to_s)
+        rescue Regexp::TimeoutError => e
+          timed_out = true
+          on_error&.call(e)
+          false
+        end
+        return matcher
+      rescue RegexpError => e
+        on_error&.call(e)
+        term = body
+      end
+    end
+    needle = term.downcase
+    ->(text) { text.to_s.downcase.include?(needle) }
+  end
+
+  def search_for_item(item, nested)
+    # parse_args downcases every argument, which would turn \D or \S in a regex
+    # into \d or \s, so search with the term as it was typed.
+    term = Array(variable).drop(1).find { |arg| arg.downcase == item } || item
+    matcher = self.class.search_matcher(term) do |error|
+      if error.is_a?(Regexp::TimeoutError)
+        DRC.message("inventory-manager: #{term} took too long to match and was stopped, so these results are incomplete.")
+      else
+        DRC.message("inventory-manager: #{term} is not a valid regex (#{error.message}), searching for the text between the slashes instead.")
+      end
+    end
+    found = false
+    @item_data.each do |k, v|
+      next if k == @version_string
+
+      matches = []
+      v.each do |data|
+        data = strip_nesting(data) unless nested
+        matches << data if matcher.call(data)
+      end
+      # Only report characters that actually have a match, otherwise a large
+      # multi-character database spams a "Checking/Found 0 matches" block per
+      # character on every search.
+      next if matches.empty?
+
+      found = true
+      DRC.message("Checking #{k}:")
+      matches.each_with_index { |data, index| DRC.message("Match #{index + 1}): #{data}") }
+      DRC.message("Found #{matches.length} match#{(matches.length > 1 ? 'es' : '')} on #{k}\n")
+    end
+    # One line rather than one per character, so an empty result is not silence.
+    DRC.message("No matches for #{term}.") unless found
+  end
+
+  # Cuts the container chain, however deep, from a row:
+  # "a gem (nested container - a box (in container - a pack)) (in vault) (vault)"
+  # becomes "a gem (in vault) (vault)". The chain runs from its opening paren
+  # to the matching close; a row whose parens never balance is left alone.
+  def strip_nesting(item)
+    start = item =~ /\s\((?:nested|in) container\b/i
+    return item unless start
+
+    depth = 0
+    (start + 1...item.length).each do |index|
+      case item[index]
+      when '(' then depth += 1
+      when ')'
+        depth -= 1
+        return item[0...start] + item[(index + 1)..-1] if depth.zero?
+      end
+    end
+    item
+  end
+
+  # The GUI is strictly opt-in via ;inventory-manager gui. HAVE_GTK is only
+  # touched here so the text commands keep working on installs without the
+  # ruby-gtk bindings.
+  def launch_gui
+    unless defined?(HAVE_GTK) && HAVE_GTK
+      DRC.message('The GUI needs the ruby-gtk bindings, which are not available in this Lich install.')
+      DRC.message('The text commands still work: ;inventory-manager list <name>, ;inventory-manager search <item>')
+      return
+    end
+
+    # Passing self lets the Scan button reuse the same save methods the text
+    # commands call, rather than duplicating any of that logic.
+    InventoryManagerGui.new(@item_db_path, @version_string, self).run
+  end
+
+  def remove_character_data(name_to_remove)
+    key = character_key(name_to_remove)
+    # Case-insensitive, so the schema row cannot be deleted as "Version" either.
+    return if key.to_s.downcase == 'version'
+
+    # Deleting a name that is not present used to report success regardless.
+    unless @item_data.key?(key)
+      DRC.message("No data found for the character #{name_to_remove}!")
+      return
+    end
+
+    @item_data.delete(key)
+    File.open(@item_db_path, 'w') { |file| file.write(@item_data.to_yaml(line_width: -1)) }
+    DRC.message("Removed #{key}'s data!")
+  end
+end
+
+# Graphical browser for the saved inventory database.
+#
+# A read-only view: scanning stays with the text commands, and this window shows
+# what they have already saved. Reads the same data/inventory.yaml, so it needs
+# no game interaction and is safe to leave open. Built against the GTK3 bindings
+# Lich ships: every widget call must happen inside Gtk.queue because Lich owns
+# the GTK main loop on its own thread.
+class InventoryManagerGui
+  COL_LABEL  = 0
+  COL_TERM   = 1
+  COL_DETAIL = 2
+  COL_KIND   = 3
+  COL_WEIGHT = 4
+
+  WEIGHT_NORMAL = 400
+  WEIGHT_BOLD   = 700
+
+  # Guards against a container cycle in hand-edited data.
+  MAX_NESTING = 8
+
+  # Plain ?search= is MediaWiki's "Go" behaviour: it jumps straight to the
+  # article when the term matches a title exactly, and falls back to search
+  # results when it does not.
+  WIKI_SEARCH    = 'https://elanthipedia.play.net/index.php?search='
+  ALL_CHARACTERS = 'All characters'
+
+  # Friendly names for the inventory_type suffix check_inventory appends.
+  SOURCE_LABELS = {
+    'character'      => 'Carried & Worn',
+    'vault'          => 'Vault',
+    'Family'         => 'Family Vault',
+    'caravan_box'    => 'Caravan Storage',
+    'home'           => 'Home',
+    'register'       => 'Deed Register',
+    'eddy'           => 'Eddy',
+    'pocket'         => 'Secret Pocket',
+    'shadow_servant' => 'Shadow Servant',
+    'spell_scroll'   => 'Spell Scrolls',
+    'trader_shop'    => 'Trader Shop',
+    'ticket'         => 'Tickets & Currency'
+  }.freeze
+
+  SOURCE_ORDER = SOURCE_LABELS.keys.freeze
+
+  # Seconds to settle between queued scans, so consecutive saves do not stack
+  # commands on top of each other.
+  SCAN_PAUSE = 2
+
+  # Backstop for a scan that will not finish: a save method that keeps retrying
+  # something it can never do (fetching a book that is not there, tapping a
+  # container you are not carrying) is abandoned so the rest of the queue runs.
+  SCAN_TIMEOUT = 120
+
+  # Everything ;inventory-manager save offers, mapped to the methods the text
+  # dispatch calls. Notes are the command's own help text, shown at the point of
+  # choosing rather than left in the help output.
+  SCANS = [
+    { label: 'Character inventory',    method: :add_current_inv,       group: 'Character',
+      note: "Save new or update current character's items to the database." },
+    { label: 'Vault (VAULT STANDARD)', method: :add_vault_standard,    group: 'Vaults',
+      note: 'Uses VAULT STANDARD to get a list of items.' },
+    { label: 'Vault (VAULT FAMILY)',   method: :add_vault_family,      group: 'Vaults',
+      note: 'Uses VAULT FAMILY to get a list of items.' },
+    { label: 'Vault book',             method: :add_vault_book,        group: 'Vaults',
+      note: 'Uses vault book to get a list of items from your vault.' },
+    { label: 'Vault (rummage)',        method: :add_vault_regular_inv, group: 'Vaults',
+      note: 'Rummages your vault to save items. NOTE: must be standing by your open vault.' },
+    { label: 'Family vault (rummage)', method: :add_family_vault,      group: 'Vaults',
+      note: 'Rummages your family vault to save items. NOTE: must be standing by your open vault.' },
+    { label: 'Caravan storage box',    method: :add_storage_box_inv,   group: 'Storage',
+      note: 'Rummages caravan storage box for items.' },
+    { label: 'Caravan storage book',   method: :add_storage_book,      group: 'Storage',
+      note: 'Uses storage book to get a list of items from your caravan storage box.' },
+    { label: 'Secret pocket',          method: :add_pocket_inv,        group: 'Storage',
+      note: 'Rummages your secret pocket container. NOTE: must be wearing the container.' },
+    { label: 'Eddy',                   method: :add_eddy_inv,          group: 'Storage',
+      note: 'Save the contents of an eddy (HE 436 Gift).',
+      warning: 'Character inventory already includes items found within Eddy. Saving both will duplicate them.' },
+    { label: 'Deed register',          method: :add_register_inv,      group: 'Property and Other',
+      note: 'Reads contents of deed register.' },
+    { label: 'Spell scrolls',          method: :add_scrolls,           group: 'Property and Other',
+      note: 'Save spell scrolls tracked with sort-scrolls or stack-scrolls.' },
+    { label: 'Home',                   method: :add_home,              group: 'Property and Other',
+      note: 'Save home inventory.' },
+    { label: 'Shadow servant',         method: :add_shadow_servant,    group: 'Property and Other',
+      note: 'Save shadow servant inventory.' },
+    { label: 'Trader shop',            method: :add_trader_shop,       group: 'Property and Other',
+      note: 'Save your Trader shop inventory.' },
+    { label: 'Tickets and currency',   method: :add_ticket,            group: 'Property and Other',
+      note: 'Save ticket/currency information.' }
+  ].freeze
+
+  SCAN_GROUPS = ['Character', 'Vaults', 'Storage', 'Property and Other'].freeze
+
+  # Columns offered by Export to CSV, in file order. All are on by default: the
+  # common case is wanting the lot for a character. "Stored row" is the verbatim
+  # database entry, so an export is never lossy even with columns turned off.
+  EXPORT_COLUMNS = [
+    { key: :character, label: 'Character' },
+    { key: :source,    label: 'Source' },
+    { key: :name,      label: 'Item' },
+    { key: :container, label: 'Container' },
+    { key: :location,  label: 'Location' },
+    { key: :nested,    label: 'Nested' },
+    { key: :worn,      label: 'Worn' },
+    { key: :note,      label: 'Note' },
+    { key: :raw,       label: 'Stored row' }
+  ].freeze
+
+  Row = Struct.new(:character, :source, :name, :container, :nested, :worn, :note, :raw, :location)
+
+  # A vault row's spot, the last tag before its inventory type: "(in vault)",
+  # "(on a large shelf)", "(in a top drawer)". Never "(in container - ...)",
+  # which is how a row saved before spots existed ends.
+  LOCATION_TAG = /\s\((#{Regexp.escape(InventoryManager::VAULT_FLOOR)}|(?:on|in) (?!container - )[^()]+)\)\z/
+
+  # Splits a stored row back into its parts. The inventory_type is always the
+  # final parenthetical and never contains nested parens; container annotations
+  # may, because a nested container embeds its parent's full description.
+  def self.parse_row(character, raw)
+    work = raw.to_s.dup
+    source = nil
+    if (match = work.match(/\s\(([^()]+)\)\s*\z/))
+      source = match[1]
+      work = work[0...match.begin(0)]
+    end
+
+    worn = !work.sub!(/\s\(worn\)\z/, '').nil?
+
+    # Deed rows carry "(deed page N[, Type][ - note])". Captured whole rather
+    # than field by field, so rows written by earlier versions still read back.
+    note = nil
+    if (match = work.match(/\s\(deed page (.+)\)\z/))
+      note = "page #{match[1]}"
+      work = work[0...match.begin(0)]
+    end
+
+    location = nil
+    if InventoryManager::VAULT_TYPES.include?(source) && (match = work.match(LOCATION_TAG))
+      location = match[1]
+      work = work[0...match.begin(0)]
+    end
+
+    container = nil
+    nested = false
+    if (match = work.match(/\s\((nested container|in container) - /))
+      nested = match[1] == 'nested container'
+      container = immediate_container(work[match.end(0)..-1])
+      work = work[0...match.begin(0)]
+    elsif (match = work.match(/\s\(attached to /))
+      container = immediate_container(work[match.end(0)..-1])
+      work = work[0...match.begin(0)]
+    end
+
+    # Something sitting straight on a shelf is held by the shelf, so the tree
+    # can file it there.
+    container ||= furniture_in(location)
+
+    Row.new(character, source, work.strip, container, nested, worn, note, raw.to_s, location)
+  end
+
+  # The furniture a location names, or nil for the vault itself.
+  def self.furniture_in(location)
+    return nil if location.nil? || location == InventoryManager::VAULT_FLOOR
+
+    location.sub(/\A(?:on|in) /, '')
+  end
+
+  # The immediate parent runs up to the first nested paren, so
+  # "a rock (in container - a pack))" yields "a rock".
+  def self.immediate_container(tail)
+    name = tail.to_s[/\A[^()]*/].to_s.sub(/\)+\z/, '').strip
+    name.empty? ? nil : name
+  end
+
+  # Registers saved before deed parsing existed stored the raw ASCII table, so
+  # hide those rows rather than let an old database look broken until re-saved.
+  def self.legacy_table_row?(item)
+    text = item.to_s.lstrip
+    # Both register formats have a totals line, and they differ in capitalisation.
+    text.start_with?('|', '+--') || text.match?(/\A(?:currently stored|maximum):/i)
+  end
+
+  # Trim articles, counts and state markers so the wiki search gets the noun.
+  def self.wiki_term(name)
+    term = name.to_s.gsub(/\((?:closed|open)\)/i, '')
+    term = term.sub(/\A(?:a|an|some|the|several|one|two|three|four|five|clusters?\s+of)\s+/i, '')
+    term.gsub(/\s+/, ' ').strip
+  end
+
+  # Percent-encode without depending on a require; & in the query string must
+  # never reach a shell or the wiki search.
+  def self.url_escape(text)
+    text.to_s.gsub(/[^a-zA-Z0-9\-_.~]/) { |char| char.bytes.map { |byte| format('%%%02X', byte) }.join }
+  end
+
+  def initialize(db_path, version_key, manager = nil)
+    @db_path = db_path
+    @version_key = version_key.to_s
+    @manager = manager
+    # Scan requests cross threads: queued by GTK signal handlers, drained here by
+    # the script thread.
+    @jobs = Queue.new
+    @rows = []
+    @window = nil
+    @done = false
+  end
+
+  def run
+    load_rows
+    DRC.message('No saved inventory yet -- use Scan, or the ;inventory-manager save commands.') if @rows.empty?
+
+    build_window
+
+    # Scans must execute on this thread. They issue game commands and block
+    # waiting on game output, which would deadlock the GTK main loop.
+    until @done
+      job = next_job
+      job ? perform_scan(job) : pause(0.2)
+    end
+  end
+
+  def next_job
+    @jobs.pop(true)
+  rescue ThreadError
+    nil
+  end
+
+  # Closing the window abandons anything still queued. A scan already running
+  # cannot be interrupted mid-command, so the loop exits once it returns.
+  def drain_jobs
+    dropped = 0
+    dropped += 1 while next_job
+    DRC.message("inventory-manager: dropped #{dropped} queued scan#{dropped == 1 ? '' : 's'}.") if dropped.positive?
+  end
+
+  def load_rows
+    @characters = nil
+    data = begin
+      YAML.load_file(@db_path)
+    rescue StandardError => e
+      DRC.message("Unable to read #{@db_path}: #{e.message}")
+      nil
+    end
+    data = {} unless data.is_a?(Hash)
+
+    @rows = data.flat_map do |character, items|
+      next [] if character.to_s == @version_key
+      next [] unless items.is_a?(Array)
+
+      items.reject { |item| self.class.legacy_table_row?(item) }
+           .map { |item| self.class.parse_row(character.to_s, item) }
+    end
+  end
+
+  def characters
+    @characters ||= @rows.map(&:character).uniq.sort
+  end
+
+  def build_window
+    saved_width    = CharSettings['gui_width'] || 760
+    saved_height   = CharSettings['gui_height'] || 560
+    saved_position = CharSettings['gui_position'] || []
+
+    # Only reached when the script is killed with the window still open. Closing
+    # the window clears @window first, because GTK has already destroyed it by
+    # then and touching it again raises "destroyed GLib::Object".
+    before_dying do
+      Gtk.queue do
+        begin
+          @window.destroy if @window
+        rescue StandardError
+          nil
+        end
+      end
+    end
+
+    Gtk.queue do
+      store = Gtk::TreeStore.new(String, String, String, String, Integer)
+
+      view = Gtk::TreeView.new(store)
+      view.enable_tree_lines = true
+      view.search_column = COL_LABEL
+      view.selection.mode = :single
+
+      item_column = Gtk::TreeViewColumn.new('Item', Gtk::CellRendererText.new, text: COL_LABEL, weight: COL_WEIGHT)
+      item_column.resizable = true
+      item_column.expand = true
+      view.append_column(item_column)
+
+      detail_column = Gtk::TreeViewColumn.new('Details', Gtk::CellRendererText.new, text: COL_DETAIL)
+      detail_column.resizable = true
+      view.append_column(detail_column)
+
+      scroller = Gtk::ScrolledWindow.new
+      scroller.set_policy(:automatic, :automatic)
+      scroller.add(view)
+
+      search_entry = Gtk::SearchEntry.new
+      search_entry.placeholder_text = 'Search items and containers (/regex/ works too)'
+
+      character_combo = Gtk::ComboBoxText.new
+      character_combo.append_text(ALL_CHARACTERS)
+      characters.each { |name| character_combo.append_text(name) }
+      character_combo.active = 0
+
+      nesting_toggle = Gtk::CheckButton.new('Nest containers')
+      nesting_toggle.active = true
+
+      export_button   = Gtk::Button.new(label: 'Export to CSV')
+      scan_button     = Gtk::Button.new(label: 'Scan')
+      reload_button   = Gtk::Button.new(label: 'Reload')
+      expand_button   = Gtk::Button.new(label: 'Expand all')
+      collapse_button = Gtk::Button.new(label: 'Collapse all')
+      wiki_button     = Gtk::Button.new(label: 'Elanthipedia')
+
+      scan_button.sensitive = !@manager.nil?
+      scan_button.tooltip_text = @manager ? 'Choose which saves to run in the game' : 'Scanning is unavailable'
+      export_button.tooltip_text = 'Export everything for whichever character the dropdown is showing'
+      reload_button.tooltip_text = 'Re-read the database from disk'
+
+      status = Gtk::Label.new('')
+      status.xalign = 0
+      # Makes the exported file path clickable. Returning true stops GTK also
+      # running its own default handler for the link.
+      status.signal_connect('activate-link') do |_label, uri|
+        open_uri(uri)
+        true
+      end
+
+      @status = status
+      @scan_button = scan_button
+
+      # A scan can introduce the first character into an empty database, so keep
+      # the filter list in step without clobbering the current selection.
+      sync_characters = lambda do
+        next if @listed_characters == characters
+
+        previous = character_combo.active_text
+        @syncing = true
+        character_combo.remove_all
+        character_combo.append_text(ALL_CHARACTERS)
+        characters.each { |name| character_combo.append_text(name) }
+        index = characters.index(previous)
+        character_combo.active = index ? index + 1 : 0
+        @listed_characters = characters
+        @syncing = false
+      end
+
+      redraw = lambda do
+        sync_characters.call
+        refill(store, status,
+               query: search_entry.text,
+               character: character_combo.active_text,
+               nest: nesting_toggle.active?)
+        # A search is only useful expanded; the idle view stays tidy.
+        if search_entry.text.to_s.strip.empty?
+          view.collapse_all
+          expand_top_level(view, store)
+        else
+          view.expand_all
+        end
+      end
+
+      @redraw = redraw
+
+      search_entry.signal_connect('search-changed') { redraw.call }
+      character_combo.signal_connect('changed') { redraw.call unless @syncing }
+      nesting_toggle.signal_connect('toggled') { redraw.call }
+      expand_button.signal_connect('clicked') { view.expand_all }
+      collapse_button.signal_connect('clicked') { view.collapse_all }
+      wiki_button.signal_connect('clicked') { open_wiki(selected_term(view)) }
+      scan_button.signal_connect('clicked') { show_scan_dialog }
+      export_button.signal_connect('clicked') { show_export_dialog(character_combo.active_text) }
+      reload_button.signal_connect('clicked') do
+        load_rows
+        redraw.call
+      end
+
+      view.signal_connect('row-activated') do |_widget, path, _column|
+        term = store.get_iter(path)[COL_TERM].to_s
+        if term.empty?
+          view.row_expanded?(path) ? view.collapse_row(path) : view.expand_row(path, false)
+        else
+          open_wiki(term)
+        end
+      end
+
+      view.signal_connect('button-press-event') do |widget, event|
+        if event.button == 3
+          show_context_menu(widget, store, event)
+          true
+        else
+          false
+        end
+      end
+
+      controls = Gtk::Box.new(:horizontal, 4)
+      controls.pack_start(search_entry, expand: true, fill: true, padding: 0)
+      controls.pack_start(character_combo, expand: false, fill: false, padding: 0)
+      # Sits against the dropdown so it reads as "export what this is showing".
+      controls.pack_start(export_button, expand: false, fill: false, padding: 0)
+      controls.pack_start(nesting_toggle, expand: false, fill: false, padding: 0)
+      controls.pack_start(Gtk::Separator.new(:vertical), expand: false, fill: false, padding: 2)
+      controls.pack_start(scan_button, expand: false, fill: false, padding: 0)
+      controls.pack_start(reload_button, expand: false, fill: false, padding: 0)
+
+      actions = Gtk::Box.new(:horizontal, 4)
+      actions.pack_start(status, expand: true, fill: true, padding: 4)
+      actions.pack_start(expand_button, expand: false, fill: false, padding: 0)
+      actions.pack_start(collapse_button, expand: false, fill: false, padding: 0)
+      actions.pack_start(wiki_button, expand: false, fill: false, padding: 0)
+
+      layout = Gtk::Box.new(:vertical, 4)
+      layout.pack_start(controls, expand: false, fill: false, padding: 0)
+      layout.pack_start(scroller, expand: true, fill: true, padding: 0)
+      layout.pack_start(actions, expand: false, fill: false, padding: 0)
+
+      @window = Gtk::Window.new
+      @window.title = 'Inventory Manager'
+      @window.border_width = 4
+      @window.resize(saved_width, saved_height)
+      @window.move(saved_position[0], saved_position[1]) if saved_position.length == 2
+      @window.add(layout)
+
+      @window.signal_connect('delete_event') do
+        remember_geometry
+        # Returning false lets GTK destroy the window, so drop our handle to it
+        # before before_dying can try to destroy it a second time.
+        @window = nil
+        @done = true
+        drain_jobs
+        false
+      end
+
+      redraw.call
+      @window.show_all
+    end
+  end
+
+  # Scope deliberately follows the character dropdown and nothing else. Someone
+  # exporting a character wants everything on that character, not whatever the
+  # search box happens to be narrowing the tree to, so the dialog says as much.
+  def show_export_dialog(scope)
+    rows = rows_for_export(scope)
+    named_scope = all_characters?(scope) ? 'all characters' : scope.to_s
+
+    dialog = Gtk::Dialog.new(title: 'Export to CSV', parent: @window)
+    dialog.modal = true
+    dialog.set_default_size(440, 420)
+    dialog.add_button('Cancel', Gtk::ResponseType::CANCEL)
+    dialog.add_button('Export', Gtk::ResponseType::ACCEPT)
+
+    intro = Gtk::Label.new("Exporting #{rows.length} item#{rows.length == 1 ? '' : 's'} for #{named_scope}.\nScope follows the character dropdown. The search box does not limit the export.")
+    intro.xalign = 0
+    dialog.content_area.pack_start(intro, expand: false, fill: false, padding: 6)
+
+    columns = Gtk::Label.new
+    columns.xalign = 0
+    columns.markup = '<b>Columns</b>'
+    dialog.content_area.pack_start(columns, expand: false, fill: false, padding: 4)
+
+    checks = EXPORT_COLUMNS.map do |column|
+      check = Gtk::CheckButton.new(column[:label])
+      check.active = true
+      dialog.content_area.pack_start(check, expand: false, fill: false, padding: 0)
+      [column, check]
+    end
+
+    dialog.signal_connect('response') do |_widget, response|
+      export_rows(scope, rows, checks.select { |_column, check| check.active? }.map(&:first)) if response == Gtk::ResponseType::ACCEPT
+      dialog.destroy
+    end
+
+    dialog.show_all
+  end
+
+  def all_characters?(scope)
+    scope.nil? || scope.to_s.empty? || scope == ALL_CHARACTERS
+  end
+
+  def rows_for_export(scope)
+    rows = all_characters?(scope) ? @rows : @rows.select { |row| row.character == scope }
+    rows.sort_by { |row| [row.character.to_s, source_label(row.source).to_s, row.name.to_s.downcase] }
+  end
+
+  def export_rows(scope, rows, columns)
+    if columns.empty?
+      show_status('Nothing exported: no columns selected.')
+      return
+    end
+
+    if rows.empty?
+      show_status('Nothing to export for that scope.')
+      return
+    end
+
+    path = export_path(scope)
+    begin
+      write_csv(path, rows, columns)
+    rescue StandardError => e
+      DRC.message("inventory-manager: export failed -- #{e.message}")
+      show_status('Export failed -- see the game window')
+      return
+    end
+
+    DRC.message("inventory-manager: exported #{rows.length} rows to #{path}")
+    show_status_link("Exported #{rows.length} rows to", file_uri(path), path)
+  end
+
+  # The full path, as a link that opens the file. Written as markup, so plain
+  # status updates have to turn markup back off again -- see show_status.
+  def show_status_link(text, uri, label)
+    return unless @status
+    return show_status("#{text} #{label}") unless @status.respond_to?(:markup=)
+
+    @status.markup = "#{escape_markup(text)} <a href=\"#{escape_markup(uri)}\">#{escape_markup(label)}</a>"
+  end
+
+  def show_status(text)
+    return unless @status
+
+    # A search containing & or < would fail to render if markup were still on
+    # from a previous export.
+    @status.use_markup = false if @status.respond_to?(:use_markup=)
+    @status.text = text
+  end
+
+  # Lich sets DATA_DIR absolutely, honouring a --data= override, so exports land
+  # wherever this install actually keeps its data rather than a guessed path.
+  # @db_path is relative, so expanding it is the fallback.
+  def export_directory
+    return DATA_DIR if defined?(DATA_DIR) && DATA_DIR
+
+    File.dirname(File.expand_path(@db_path))
+  end
+
+  # Timestamped so a second export never silently overwrites the first.
+  def export_path(scope)
+    slug = all_characters?(scope) ? 'all' : scope.to_s.downcase.gsub(/[^a-z0-9]+/, '-')
+    File.join(export_directory, "inventory-#{slug}-#{Time.now.strftime('%Y%m%d-%H%M%S')}.csv")
+  end
+
+  def file_uri(path)
+    escaped = path.to_s.tr('\\', '/').gsub(/[ #?%]/) { |char| format('%%%02X', char.ord) }
+    "file:///#{escaped.sub(%r{\A/+}, '')}"
+  end
+
+  def escape_markup(text)
+    text.to_s.gsub('&', '&amp;').gsub('<', '&lt;').gsub('>', '&gt;').gsub('"', '&quot;')
+  end
+
+  def write_csv(path, rows, columns)
+    File.open(path, 'w') do |file|
+      file.puts(columns.map { |column| csv_field(column[:label]) }.join(','))
+      rows.each do |row|
+        file.puts(columns.map { |column| csv_field(export_value(row, column[:key])) }.join(','))
+      end
+    end
+  end
+
+  def export_value(row, key)
+    case key
+    when :source then source_label(row.source)
+    when :nested then row.nested ? 'yes' : 'no'
+    when :worn   then row.worn ? 'yes' : 'no'
+    else row.public_send(key)
+    end
+  end
+
+  # Item names routinely contain commas, and notes contain quotes, so fields are
+  # escaped per RFC 4180 rather than just joined.
+  def csv_field(value)
+    text = value.to_s
+    return text unless text.match?(/[",\r\n]/)
+
+    %("#{text.gsub('"', '""')}")
+  end
+
+  # Runs on the GTK thread from the Scan button. Nothing here touches the game --
+  # picks are pushed onto @jobs and executed by the script thread.
+  def show_scan_dialog
+    dialog = Gtk::Dialog.new(title: 'Run inventory scans', parent: @window)
+    dialog.modal = true
+    dialog.set_default_size(540, 520)
+    dialog.add_button('Cancel', Gtk::ResponseType::CANCEL)
+    dialog.add_button('Run selected', Gtk::ResponseType::ACCEPT)
+
+    intro = Gtk::Label.new("These send commands to the game. Make sure your character is idle and in\nposition for any scan that needs it. Selected scans run one at a time, with a\nshort pause between each, and one that fails is reported and skipped.")
+    intro.xalign = 0
+    dialog.content_area.pack_start(intro, expand: false, fill: false, padding: 6)
+
+    list = Gtk::Box.new(:vertical, 2)
+    checks = []
+    SCAN_GROUPS.each do |group|
+      entries = SCANS.select { |scan| scan[:group] == group }
+      next if entries.empty?
+
+      heading = Gtk::Label.new
+      heading.xalign = 0
+      heading.markup = "<b>#{group}</b>"
+      list.pack_start(heading, expand: false, fill: false, padding: 4)
+
+      entries.each do |scan|
+        check = Gtk::CheckButton.new("#{scan[:label]} -- #{scan[:note]}")
+        check.tooltip_text = scan[:warning] if scan[:warning]
+        list.pack_start(check, expand: false, fill: false, padding: 0)
+        checks << [scan, check]
+      end
+    end
+
+    scroller = Gtk::ScrolledWindow.new
+    scroller.set_policy(:never, :automatic)
+    scroller.add(list)
+    dialog.content_area.pack_start(scroller, expand: true, fill: true, padding: 4)
+
+    toggles = Gtk::Box.new(:horizontal, 4)
+    select_all = Gtk::Button.new(label: 'Select all')
+    clear_all = Gtk::Button.new(label: 'Clear')
+    select_all.signal_connect('clicked') { checks.each { |_scan, check| check.active = true } }
+    clear_all.signal_connect('clicked') { checks.each { |_scan, check| check.active = false } }
+    toggles.pack_start(select_all, expand: false, fill: false, padding: 0)
+    toggles.pack_start(clear_all, expand: false, fill: false, padding: 0)
+    dialog.content_area.pack_start(toggles, expand: false, fill: false, padding: 4)
+
+    dialog.signal_connect('response') do |_widget, response|
+      queue_scans(checks.select { |_scan, check| check.active? }.map(&:first)) if response == Gtk::ResponseType::ACCEPT
+      dialog.destroy
+    end
+
+    dialog.show_all
+  end
+
+  def queue_scans(selected)
+    if selected.empty?
+      show_status('No scans selected.')
+      return
+    end
+
+    selected.each { |scan| @jobs << scan }
+    # Re-enabled by perform_scan once the queue drains.
+    @scan_button.sensitive = false if @scan_button
+    show_status("Queued #{selected.length} scan#{selected.length == 1 ? '' : 's'}...")
+    DRC.message("inventory-manager: queued #{selected.map { |scan| scan[:label] }.join(', ')}")
+  end
+
+  # Script thread only -- see the comment in run. Every failure mode is contained
+  # here so one bad scan cannot take down the window or the rest of the queue.
+  def perform_scan(scan)
+    return if @done
+
+    DRC.message("*WARNING: #{scan[:warning]}") if scan[:warning]
+    DRC.message("inventory-manager: scanning #{scan[:label]}...")
+    set_status("Scanning #{scan[:label]}...")
+
+    outcome = run_scan_method(scan)
+    report_outcome(scan, outcome)
+
+    load_rows
+    remaining = @jobs.size
+
+    Gtk.queue do
+      @redraw&.call
+      # refill rewrites the status line, so the result goes on after it.
+      show_status(outcome_text(scan, outcome))
+      @scan_button.sensitive = true if @scan_button && remaining.zero?
+    end
+
+    # Let the game settle before driving it again. The outcome stays in the
+    # message so the result of the scan just finished is not lost behind it.
+    return if remaining.zero? || @done
+
+    set_status("#{outcome_text(scan, outcome)} -- pausing, #{remaining} left...")
+    pause SCAN_PAUSE
+  end
+
+  def run_scan_method(scan)
+    if defined?(Timeout)
+      Timeout.timeout(SCAN_TIMEOUT) { @manager.send(scan[:method]) }
+    else
+      @manager.send(scan[:method])
+    end
+    :done
+  rescue SystemExit
+    # Several save methods call exit when a precondition fails: wrong guild, book
+    # not found, no stacker configured. From the command line that just ends the
+    # script, but here it would take the whole window down with it.
+    :skipped
+  rescue StandardError => e
+    # Timeout::Error is a StandardError, so a scan stuck retrying lands here too.
+    DRC.message("inventory-manager: #{scan[:label]} error -- #{e.class}: #{e.message}")
+    :failed
+  end
+
+  def outcome_text(scan, outcome)
+    case outcome
+    when :done    then "Finished: #{scan[:label]}"
+    when :skipped then "Skipped: #{scan[:label]} -- requirements not met"
+    else               "Failed: #{scan[:label]} -- see the game window"
+    end
+  end
+
+  def report_outcome(scan, outcome)
+    DRC.message("inventory-manager: #{outcome_text(scan, outcome)}")
+  end
+
+  def set_status(text)
+    Gtk.queue { show_status(text) }
+  end
+
+  def refill(store, status, query:, character:, nest:)
+    store.clear
+    needle = query.to_s.strip.downcase
+    # Live search sees every keystroke, so a half-typed /pattern( just falls
+    # back to substring matching until it compiles. Only a runaway pattern is
+    # worth telling the user about.
+    timed_out = false
+    matcher = InventoryManager.search_matcher(query) { |error| timed_out = true if error.is_a?(Regexp::TimeoutError) }
+    shown = 0
+    shown_characters = 0
+
+    grouped = @rows.group_by(&:character)
+    grouped.keys.sort.each do |char_name|
+      next if character && character != ALL_CHARACTERS && character != char_name
+
+      char_iter = nil
+      char_total = 0
+      by_source = grouped[char_name].group_by { |row| row.source.to_s }
+
+      by_source.keys.sort_by { |source| [SOURCE_ORDER.index(source) || SOURCE_ORDER.length, source] }.each do |source|
+        source_rows = by_source[source]
+        visible = if needle.empty?
+                    source_rows
+                  else
+                    source_rows.select { |row| matcher.call(row.name) || matcher.call(row.container) }
+                  end
+        next if visible.empty?
+
+        char_iter ||= append_row(store, nil, label: char_name, kind: 'character', weight: WEIGHT_BOLD)
+        source_iter = append_row(store, char_iter, label: source_label(source), detail: count_label(visible.length), kind: 'source', weight: WEIGHT_BOLD)
+
+        # An item that holds other items becomes a container node instead of a
+        # duplicate leaf, so each item appears exactly once.
+        holders = {}
+        index = {}
+        source_rows.each do |row|
+          holders[row.container] = true if row.container
+          index[row.name] ||= row
+        end
+        nodes = {}
+
+        visible.sort_by { |row| row.name.to_s.downcase }.each do |row|
+          if nest && holders.key?(row.name)
+            ensure_container_node(store, source_iter, index, nodes, row.name)
+          else
+            parent = nest ? ensure_container_node(store, source_iter, index, nodes, row.container) : source_iter
+            append_row(store, parent, label: row.name, detail: detail_for(row, nest), kind: 'item', term: row.name)
+          end
+          shown += 1
+          char_total += 1
+        end
+      end
+
+      next unless char_iter
+
+      char_iter[COL_DETAIL] = count_label(char_total)
+      shown_characters += 1
+    end
+
+    # Counts describe what is actually on screen, so they stay in step with the
+    # character filter and the search box.
+    # Same markup reset as show_status: a search for "&" must not break the label.
+    status.use_markup = false if status.respond_to?(:use_markup=)
+    status.text = if needle.empty?
+                    "#{shown} items across #{shown_characters} character#{'s' unless shown_characters == 1}"
+                  else
+                    "#{shown} match#{shown == 1 ? '' : 'es'} for \"#{query.to_s.strip}\"" \
+                      "#{' (pattern took too long, results incomplete)' if timed_out}"
+                  end
+  end
+
+  # Containers become their own nodes, re-parented under whatever holds them so
+  # the nesting recorded in the database shows up as real hierarchy.
+  def ensure_container_node(store, source_iter, index, nodes, name, depth = 0)
+    return source_iter if name.nil? || name.to_s.empty?
+    return nodes[name] if nodes.key?(name)
+    return source_iter if depth > MAX_NESTING
+
+    record = index[name]
+    parent = if record && record.container && record.container != name
+               ensure_container_node(store, source_iter, index, nodes, record.container, depth + 1)
+             else
+               source_iter
+             end
+
+    nodes[name] = append_row(store, parent, label: name, detail: container_detail(record), kind: 'container', weight: WEIGHT_BOLD, term: name)
+  end
+
+  # A container node still needs to say whether it is worn, since promoting it
+  # out of the item list drops the detail it would have carried as a leaf.
+  def container_detail(record)
+    record && record.worn ? 'container, worn' : 'container'
+  end
+
+  def append_row(store, parent, label:, kind:, detail: '', weight: WEIGHT_NORMAL, term: '')
+    iter = store.append(parent)
+    iter[COL_LABEL]  = label.to_s
+    iter[COL_TERM]   = term.to_s
+    iter[COL_DETAIL] = detail.to_s
+    iter[COL_KIND]   = kind.to_s
+    iter[COL_WEIGHT] = weight
+    iter
+  end
+
+  def detail_for(row, nest)
+    parts = []
+    parts << 'worn' if row.worn
+    parts << row.note if row.note
+    # The location already names the shelf an item sits straight on.
+    if row.container && !nest && row.container != self.class.furniture_in(row.location)
+      parts << "#{row.nested ? 'nested in' : 'in'} #{row.container}"
+    end
+    parts << row.location if row.location
+    parts.join(', ')
+  end
+
+  def count_label(count)
+    "#{count} item#{count == 1 ? '' : 's'}"
+  end
+
+  def source_label(source)
+    return SOURCE_LABELS[source] if SOURCE_LABELS.key?(source)
+
+    source.to_s.empty? ? 'Unsorted' : source.to_s.tr('_', ' ').capitalize
+  end
+
+  def expand_top_level(view, store)
+    iter = store.iter_first
+    return unless iter
+
+    loop do
+      view.expand_row(iter.path, false)
+      break unless iter.next!
+    end
+  end
+
+  def selected_term(view)
+    iter = view.selection.selected
+    iter.nil? ? '' : iter[COL_TERM].to_s
+  end
+
+  def show_context_menu(view, store, event)
+    located = view.get_path_at_pos(event.x, event.y)
+    return if located.nil?
+
+    path = located.first
+    view.selection.select_path(path)
+    term = store.get_iter(path)[COL_TERM].to_s
+
+    menu = Gtk::Menu.new
+    lookup = Gtk::MenuItem.new(label: 'Look up on Elanthipedia')
+    lookup.sensitive = !term.empty?
+    lookup.signal_connect('activate') { open_wiki(term) }
+    menu.append(lookup)
+
+    copy = Gtk::MenuItem.new(label: 'Copy name')
+    copy.sensitive = !term.empty?
+    copy.signal_connect('activate') { copy_to_clipboard(term) }
+    menu.append(copy)
+
+    menu.show_all
+    begin
+      menu.popup_at_pointer(event)
+    rescue StandardError
+      menu.popup(nil, nil, event.button, event.time)
+    end
+  end
+
+  def open_wiki(name)
+    term = self.class.wiki_term(name)
+    if term.empty?
+      DRC.message('Select an item first.')
+      return
+    end
+
+    DRC.message("Elanthipedia lookup: #{term}")
+    open_uri("#{WIKI_SEARCH}#{self.class.url_escape(term)}")
+  end
+
+  # Shared by the wiki lookup and the exported-file link.
+  def open_uri(uri)
+    return if open_via_gtk(uri)
+    return if open_via_os(uri)
+
+    DRC.message("Could not open #{uri}")
+  end
+
+  def open_via_gtk(url)
+    Gtk.show_uri_on_window(@window, url, 0)
+    true
+  rescue StandardError
+    false
+  end
+
+  def open_via_os(url)
+    case RbConfig::CONFIG['host_os']
+    when /mswin|mingw|cygwin/
+      # rundll32 takes the URL as one argument, so the & in the query string is
+      # never handed to a shell for interpretation.
+      system('rundll32', 'url.dll,FileProtocolHandler', url)
+    when /darwin/
+      system('open', url)
+    else
+      system('xdg-open', url)
+    end
+  rescue StandardError
+    false
+  end
+
+  def copy_to_clipboard(text)
+    Gtk::Clipboard.get_default(Gdk::Display.default).text = text
+    DRC.message("Copied: #{text}")
+  rescue StandardError
+    DRC.message("Item name: #{text}")
+  end
+
+  def remember_geometry
+    return unless @window
+
+    CharSettings['gui_position'] = @window.position
+    CharSettings['gui_width']    = @window.allocation.width
+    CharSettings['gui_height']   = @window.allocation.height
+  rescue StandardError
+    nil
+  end
+end
+
+InventoryManager.new

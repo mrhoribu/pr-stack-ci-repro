@@ -1,0 +1,57 @@
+---
+hunting_info:
+- :zone: rock_guardians
+  :duration: 30
+  before:
+  - release_cyclic
+  stop_on:
+  - Offhand Weapon
+  - Staves
+  - Large Edged
+  - Polearms
+  - Twohanded Edged
+  - Twohanded Blunt
+prehunt_buffing_room:
+waggle_sets:
+
+# Combat settings
+offensive_spells:
+- name: Damaris' Lullaby
+  mana: 6
+- name: Demrris' Resolve
+  mana: 3
+  cambrinth:
+  - 1
+buff_spells:
+  # Manifest Force:
+  #   mana: 5
+  #   cambrinth:
+  #   - 5
+  Rage of the Clans:
+    mana: 15
+  Drums of the Snake:
+    mana: 15
+  # Harmony:
+  #   mana: 30
+  # Naming of Tears:
+  #   mana: 30
+  # Nexus:
+  #   mana: 30
+dance_skill: Staves
+training_abilities:
+  Hunt: 80
+  Perc: 120
+  Collect: 120
+weapon_training:
+  Staves: nightstick
+  Offhand Weapon: throwing spike
+  Large Edged: cinquedea
+  Polearms: javelin
+  Twohanded Edged: greataxe
+  Twohanded Blunt: akabo
+skinning:
+  skin: true
+  arrange_all: false
+  arrange_count: 5
+  tie_bundle: true
+use_weak_attacks: true

@@ -1,0 +1,106 @@
+=begin
+  Documentation: https://elanthipedia.play.net/Lich_script_development#buff
+=end
+
+class Waggle
+  def initialize
+    arg_definitions = [
+      [
+        { name: 'set', regex: /(set=(\w+))/, optional: true, description: 'list of defined spell sets' },
+        { name: 'list', regex: /list/, optional: true, description: 'list of defined spell sets' },
+        { name: 'spells', regex: /\w+/, optional: true, description: 'Spell list to use, otherwise default' },
+        { name: 'force', regex: /force/i, optional: true, description: 'Recast spells even if currently active' },
+        { name: 'strict', regex: /strict/i, optional: true, description: 'Keep trying to cast buffs until they stick. BE CAREFUL' }
+      ]
+    ]
+
+    args = parse_args(arg_definitions)
+    settings = get_settings
+
+    if (args.set)
+      set = args.set.split('=')[1]
+      spells = settings.waggle_sets[set]
+      unless spells
+        DRC.message("No waggle set found for name: #{set}")
+        exit
+      end
+
+      DRC.message("Spells under Waggle set \"#{set}\"")
+      set_entries(spells).each do |entry|
+        DRC.message(" - #{entry}")
+      end
+      exit
+    end
+
+    if (args.list)
+      DRC.message("Waggle Sets Available")
+      settings.waggle_sets.each_key do |key|
+        DRC.message(" - #{key}")
+      end
+      exit
+    end
+
+    setname = args.spells || 'default'
+
+    unless settings.waggle_sets[setname]
+      DRC.message("No waggle set found for name: #{setname}")
+      exit
+    end
+
+    force_recast(settings.waggle_sets[setname], setname) if args.force
+
+    if args.strict
+      until (spells_to_wait_on(settings.waggle_sets[setname]) - DRSpells.active_spells.keys).empty?
+        DRCA.do_buffs(settings, setname)
+      end
+    else
+      DRCA.do_buffs(settings, setname)
+    end
+  end
+
+  # The entries of a waggle set, as set= lists them: a spell set's spell names,
+  # or a thief's or barbarian's list as written.
+  def set_entries(spells)
+    spells.is_a?(Hash) ? spells.keys : Array(spells)
+  end
+
+  # force: makes DRCA.cast_spells recast each spell in a spell set unless it
+  # has more than 99 minutes left. Thief and barbarian sets are lists, and
+  # DRCA.start_khris and DRCA.start_barb_abilities only start what isn't
+  # active, so for them force has nothing to change.
+  def force_recast(spells, setname)
+    unless spells.is_a?(Hash)
+      DRC.message("Waggle set \"#{setname}\" is a list of khri or abilities, so force doesn't apply: they're only started when they aren't already active.")
+      return
+    end
+
+    spells.each_value do |spell_data|
+      spell_data['recast'] = 99 # force spell to be recast
+    end
+  end
+
+  # The active-spell names strict mode waits on, matching what DRCA.do_buffs
+  # tries to start. Barbarian and thief sets are lists, not spell hashes.
+  def spells_to_wait_on(spells)
+    return spells if DRStats.barbarian?
+    return khris_to_wait_on(spells) if DRStats.thief?
+
+    # do_buffs skips night: spells by day and day: spells at night, so don't
+    # wait on them.
+    spells.select { |_name, data| DRCA.day_night_ok?(data) }.keys
+  end
+
+  # Thief entries look like 'delay Hasten Focus' or 'Khri Sight'. Parse them
+  # the way DRCA.activate_khri? does: drop a leading Khri, then a leading
+  # Delay, and expect "Khri <name>" in the active spells for each name left.
+  def khris_to_wait_on(khri_sets)
+    khri_sets.flat_map do |khri_set|
+      khris = khri_set.split.map(&:capitalize)
+      khris = khris.drop(1) if khris.first&.casecmp?('khri')
+      khris = khris.drop(1) if khris.first&.casecmp?('delay')
+      khris.map { |khri| "Khri #{khri}" }
+    end
+  end
+end
+
+Waggle.new

@@ -1,0 +1,329 @@
+---
+# stealing_low_acceptable_count: 1
+
+# Hunting settings
+training_manager_hunting_priority: true
+training_manager_priority_skills:
+# - Plate Armor
+# - Brigandine
+# - Chain Armor
+# - Light Armor
+- Brawling
+- Heavy Thrown
+- Large Blunt
+- Small Edged
+- Light Thrown
+- Small Blunt
+- Offhand Weapon
+- Staves
+- Large Edged
+- Polearms
+- Crossbow
+- Twohanded Edged
+- Twohanded Blunt
+hunting_info:
+- :zone: cave_trolls
+  :duration: 30
+  before:
+  - steal
+  - go2 705
+  - first-aid
+  - pick
+  - study-art scholarship
+  - sell-loot # make sure to have gold on hand for the ferry
+  - athletics
+  stop_on:
+  # - Plate Armor
+  # - Brigandine
+  # - Chain Armor
+  # - Light Armor
+  - Brawling
+  - Heavy Thrown
+  - Large Blunt
+  - Small Edged
+  - Light Thrown
+  - Small Blunt
+  - Offhand Weapon
+  - Staves
+  - Large Edged
+  - Polearms
+  - Crossbow
+  - Twohanded Edged
+  - Twohanded Blunt
+prehunt_buffing_room:
+waggle_sets:
+  prehunt_buffs:
+  pick:
+  - Safe
+  - Focus
+hunting_buddies:
+- Bastile
+- Maoyu
+- Byd
+- Rakkor
+- Kaldean
+- Reverence
+- Aurayn
+- Jezzail
+- Zharen
+- Zharyn
+- Demeterus
+- Cresida
+- Remu
+- Wanz
+- Serature
+- Missah
+- Thorn
+- Remigius
+- Hhshikath
+- Heji
+- Woodsey
+- Soeadu
+- Skrattik
+- Sheltim
+- Pennerohn
+
+# Gear settings
+gear:
+- :adjective: quilted
+  :name: shirt
+  :hinders_lockpicking: false
+  :is_worn: true
+- :adjective: quilted
+  :name: pants
+  :hinders_lockpicking: false
+  :is_worn: true
+- :adjective: ring
+  :name: balaclava
+  :hinders_lockpicking: true
+  :is_worn: true
+- :adjective: ring
+  :name: gloves
+  :hinders_lockpicking: true
+  :is_worn: true
+- :adjective: scale
+  :name: balaclava
+  :hinders_lockpicking: true
+  :is_worn: true
+- :adjective: scale
+  :name: gloves
+  :hinders_lockpicking: true
+  :is_worn: true
+- :adjective:
+  :name: sallet
+  :hinders_lockpicking: true
+  :is_worn: true
+- :adjective: plate
+  :name: gauntlets
+  :hinders_lockpicking: true
+  :is_worn: true
+- :adjective: small
+  :name: shield
+  :hinders_lockpicking: true
+  :is_worn: true
+- :adjective: parry
+  :name: stick
+  :hinders_lockpicking: false
+  :is_worn: true
+- :adjective: brass
+  :name: knuckles
+  :hinders_lockpicking: true
+  :is_worn: true
+- :adjective: elbow
+  :name: spikes
+  :hinders_lockpicking: false
+  :is_worn: true
+- :adjective: throwing
+  :name: spike
+  :hinders_lockpicking: false
+  :is_worn: false
+  :swappable: true
+  :tie_to:
+- :adjective:
+  :name: spear
+  :hinders_lockpicking: false
+  :is_worn: false
+- :adjective: light
+  :name: crossbow
+  :hinders_lockpicking: false
+  :is_worn: false
+- :adjective:
+  :name: nightstick
+  :hinders_lockpicking: false
+  :is_worn: false
+  :swappable: false
+- :adjective: bastard
+  :name: sword
+  :hinders_lockpicking: false
+  :is_worn: false
+  :swappable: true
+- :adjective: bar
+  :name: mace
+  :hinders_lockpicking: false
+  :is_worn: false
+  :swappable: true
+- :adjective: thrusting
+  :name: blade
+  :hinders_lockpicking: false
+  :is_worn: false
+  :swappable: false
+gear_sets:
+  standard:
+  - quilted shirt
+  - quilted pants
+  - ring balaclava
+  - ring gloves
+  - small shield
+  - parry stick
+  - brass knuckles
+  - elbow spikes
+  stealing:
+  - parry stick
+  - brass knuckles
+  - elbow spikes
+cycle_armors:
+  Plate Armor:
+  - sallet
+  - plate gauntlets
+  Brigandine:
+  - scale balaclava
+  - scale gloves
+  Chain Armor:
+  - ring balaclava
+  - ring gloves
+sort_auto_head: false
+
+# Combat settings
+backstab: Small Edged
+ambush: true
+dynamic_dance_skill: true
+training_abilities:
+  Tactics: 30
+  Stealth: 60
+  Hunt: 80
+  App Quick: 60
+  Collect: 120
+  Locks: 120
+weapon_training:
+  Brawling: ''
+  Small Edged: thrusting blade
+  Light Thrown: throwing spike
+  Small Blunt: throwing spike
+  Offhand Weapon: throwing spike
+  Heavy Thrown: spear
+  Polearms: spear
+  Crossbow: light crossbow
+  Staves: nightstick
+  Large Edged: bastard sword
+  Twohanded Edged: bastard sword
+  Large Blunt: bar mace
+  Twohanded Blunt: bar mace
+dont_stalk: true
+kneel_khri: true
+buff_nonspells:
+  khri:
+  # - Hasten # Chance for a -1/-2 second attack RT
+  - Elusion # +Brawling skill, +Evasion skill
+  # - Sagacity # Ablative physical damage barrier.
+  - Avoidance # +Reflex (stat)
+  - Focus # +Agility (stat)
+  # - Flight # +Athletics, balance heal, chance to catch and return throw a weapon thrown at you
+  # - Serenity # SvS barrier vs Will.
+  - Terrify # Single target immobilize.
+  # - Plunder # +Thievery skill, +Discipline (stat)
+  # - Fright # +Debilitation skill, +Intelligence (stat)
+  # - Endure # +Stamina (stat), slows bleeding
+  # - Harrier # +Strength (stat)
+skinning:
+  skin: true
+  arrange_all: false
+  arrange_count: 0
+  tie_bundle: true
+use_weak_attacks: true
+loot_subtractions:
+- rock
+- rocks
+- arrow
+- arrows
+restock:
+  bolt:
+    quantity: 50
+# priority_defense: Evasion
+aiming_trainables:
+- Tactics
+- Brawling
+- Small Edged
+- Small Blunt
+- Light Thrown
+- Staves
+using_light_crossbow: true
+
+# Non-combat settings
+exp_timers:
+  Stealth: 300
+  First Aid: 400
+  Locksmithing: 600
+  Thievery: 600
+  Augmentation: 60
+  Utility: 60
+train_with_spells: false
+training_nonspells:
+  Augmentation: Khri Focus
+  Utility: Khri Hasten
+crossing_training:
+- Thievery
+- Augmentation
+- Utility
+- Locksmithing
+- Perception
+- First Aid
+- Athletics
+- Appraisal
+- Scholarship
+- Mechanical Lore
+- Outfitting
+- Outdoorsmanship
+# train_workorders:
+# - Tailoring
+bin_stolen: true
+stealing_bag: bag
+sell_loot_pouch: false
+gem_pouch_adjective: suede
+spare_gem_pouch_container: bag
+favor_goal: 30
+favor_god: Meraud
+always_pick_blind: true
+steal_past_mindlock: true
+stealing_buffs:
+  khri:
+    - Plunder
+    - Slight
+stealing_towns:
+  - Crossing
+  - Arthe Dale
+  - Kaerna Village
+  - Tiger Clan
+  - Knife Clan
+textbook: true
+textbook_type: guide
+
+quit_on_status_warning: true
+braid_item: grass
+saferoom_health_threshold: 25
+status_monitor_no_window: true
+bankbot_deposit_threshold: 0
+repair_every: 3
+repair_timer:
+dump_junk: true
+
+# From UserVars
+crossing_training_sorcery_room:
+engineering_room:
+outfitting_room:
+safe_room:
+safe_room_id:
+safe_room_empath:
+safe_room_empaths:
+slack_username:
+bankbot_name:
+bankbot_room_id:

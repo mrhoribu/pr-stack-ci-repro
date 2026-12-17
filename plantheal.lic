@@ -1,0 +1,706 @@
+=begin
+Empathy training via Embrace of the Vela'Tohr (EV) plant healing.
+
+Cycles: stow hands -> check limits (threshold, hug_count) -> check wound score ->
+walk to plant room -> hug plant once -> heal -> check limits -> repeat.
+
+Healing strategy is chosen at startup based on spell knowledge:
+  - Heal + Adaptive Curing known: passive healing via plantheal waggle_set (no healme).
+  - Otherwise: healme script (relies on HW/HS).
+
+Stops when FIRST of: total hugs reaches hug_count OR empathy reaches threshold.
+
+YAML Settings (nested under plantheal_settings):
+
+  plantheal_settings:
+    hug_count: 3              # total hugs before exiting (across all cycles)
+    plant_room: null            # room with the plant (default: hometown NPC empath)
+    healing_room: null          # room to heal in (default: safe_room)
+    prep_room: null             # room to prep EV if different from plant_room
+    cast_room: null             # room to cast a community EV on exit
+    empathy_threshold: 24       # stop when Empathy mindstate >= this
+    heal_past_ml: false         # if true, keep cycling past threshold
+    ev_cast_mana: 600           # mana for community EV in cast_room
+    ev_extra_wait: 15           # extra seconds after RT before casting EV
+    focus_container: null       # container to get/stow focus from (e.g. "backpack")
+
+  Required waggle_sets:
+    plantheal: Must contain an "Embrace of the Vela'Tohr" spell entry. All spell data
+        (mana, focus, worn/tied/sheathed focus) is drawn from this entry. If no prep_room
+        is set, EV casting is delegated to buff. If prep_room is set, EV is cast manually
+        (buff can't switch rooms). Spell data not defined here is filled by dependency
+        from base-spells.yaml.
+        If the character knows Heal + Adaptive Curing, the waggle_set must also contain
+        a Heal or Regenerate entry for passive healing (replaces healme). Every Heal or
+        Regenerate entry listed is kept active, and is recast if it lapses mid-heal.
+
+  Legacy flat settings are still supported with a deprecation warning:
+    plant_total_hug_count -> hug_count
+    plant_custom_room       -> plant_room
+    plant_drop_room         -> plant_room
+    plant_healing_room      -> healing_room
+    plant_prep_room         -> prep_room
+    plant_heal_past_ML      -> heal_past_ml
+    plant_empathy_threshold -> empathy_threshold
+    cast_room               -> cast_room
+    ritual_ev_mana          -> ev_cast_mana
+    ritual_ev_extra_wait    -> ev_extra_wait
+    ritual_focus_container   -> focus_container
+=end
+
+class PlantHeal
+  unless DRStats.empath?
+    DRC.message('**EXIT: Must be an Empath with the Embrace of the Vela\'Tohr spell to run this!**')
+    exit
+  end
+
+  PLANT_NOUNS = /vela'tohr (plant|thicket|bush|briar|shrub|thornbush)/i
+  NO_HEAL_NEEDED = /has no need of healing\./i
+  HUG_APPRECIATES = /appreciates the sentiment/i
+  HUG_RESPONSES = [
+    /Roundtime/i,
+    NO_HEAL_NEEDED,
+    /you have no empathic bond/i,
+    /Hug what\?/i,
+    HUG_APPRECIATES
+  ]
+
+  # Result from hug_plant containing count and reason for zero hugs.
+  # Reasons: :ok (hugs > 0), :no_plant, :fully_healed, :stopped_early
+  HugResult = Struct.new(:hugs, :reason) do
+    def zero?
+      hugs.zero?
+    end
+  end
+
+  def initialize
+    settings = get_settings
+    @settings = settings
+    ps = load_settings(settings)
+
+    # Resolve rooms
+    town_data = get_data('town')
+    ht_name = settings.force_healer_town || settings.hometown
+    hometown = town_data[ht_name]
+
+    @hug_count = ps[:hug_count]
+    @heal_past_ml   = ps[:heal_past_ml]
+    @threshold      = ps[:empathy_threshold]
+    @ev_cast_mana   = ps[:ev_cast_mana]
+    @ev_extra_wait  = ps[:ev_extra_wait]
+
+    @plantroom = ps[:plant_room].to_i.nonzero? ||
+                 (hometown && hometown['npc_empath'] && hometown['npc_empath']['id'].to_i) ||
+                 (DRC.message("**EXIT: Can't resolve plant room. Set plantheal_settings.plant_room.**"); exit)
+
+    @healingroom = ps[:healing_room].to_i.nonzero? || settings.safe_room.to_i
+    @preproom    = ps[:prep_room].to_i    # 0 means same as plantroom
+    @castroom    = ps[:cast_room].to_i    # 0 means skip cast-for-others
+
+    # Waggle set references
+    waggle = settings.waggle_sets || {}
+    @ev_waggle = waggle['plantheal']
+
+    # Validate required plantheal waggle_set
+    validate_ev_waggle!
+
+    # Resolve focus config from plantheal waggle_set
+    resolve_focus_config(ps)
+
+    # Determine healing strategy and validate spell configuration
+    validate_healing_spells!
+
+    # If prep_room is set, we MUST cast EV manually (buff can't switch rooms).
+    # Otherwise delegate to buff via the plantheal waggle_set.
+    @manual_ev = @preproom.nonzero?
+
+    # Track total hugs across all cycles
+    @total_hugs = 0
+
+    # Display startup mode message
+    display_mode_message
+
+    DRCI.stow_hands
+    run_loop
+  end
+
+  # Display a message indicating the script's operating mode.
+  def display_mode_message
+    if @waggle_healing
+      DRC.message("** Healing via Heal/Regenerate (waggle) -- healme will not be used. **")
+    else
+      DRC.message("** Healing via healme script (HW/HS). **")
+    end
+
+    if @heal_past_ml
+      DRC.message("** heal_past_ml is ON **")
+      DRC.message("   Will cycle until the plant is FULLY HEALED (ignoring hug_count and threshold).")
+      DRC.message("   To stop at a threshold, set heal_past_ml: false and configure empathy_threshold.")
+      DRC.message("   To stop after N hugs, set heal_past_ml: false and configure hug_count.")
+    else
+      DRC.message("Will stop at FIRST of: #{@hug_count} total hugs OR empathy mindstate #{@threshold}.")
+    end
+  end
+
+  # ---------------------------------------------------------------------------
+  # Settings loading with legacy migration
+  # ---------------------------------------------------------------------------
+
+  def load_settings(settings)
+    ps = (settings.plantheal_settings || {}).dup
+
+    # Migrate legacy flat settings into the hash, warning if found
+    migrate = {
+      'plant_total_touch_count' => 'hug_count',
+      'plant_custom_room'       => 'plant_room',
+      'plant_drop_room'         => 'plant_room',
+      'plant_healing_room'      => 'healing_room',
+      'plant_prep_room'         => 'prep_room',
+      'plant_heal_past_ML'      => 'heal_past_ml',
+      'plant_empathy_threshold' => 'empathy_threshold',
+      'cast_room'               => 'cast_room',
+      'ritual_ev_mana'          => 'ev_cast_mana',
+      'ritual_ev_extra_wait'    => 'ev_extra_wait',
+      'ritual_focus_container'  => 'focus_container',
+    }
+
+    migrate.each do |old_key, new_key|
+      old_val = safe_setting(settings, old_key)
+      next if old_val.nil?
+      unless ps.key?(new_key)
+        DRC.message("*** Deprecated setting '#{old_key}' -- migrate to plantheal_settings.#{new_key}")
+        ps[new_key] = old_val
+      end
+    end
+
+    # Apply defaults and type coercion
+    {
+      hug_count: (ps['hug_count'].to_i.nonzero? || 3),
+      plant_room: ps['plant_room'].to_i,
+      healing_room: ps['healing_room'].to_i,
+      prep_room: ps['prep_room'].to_i,
+      cast_room: ps['cast_room'].to_i,
+      empathy_threshold: (ps['empathy_threshold'].to_i.nonzero? || 24),
+      heal_past_ml: to_bool(ps['heal_past_ml'], false),
+      ev_cast_mana: (ps['ev_cast_mana'].to_i.nonzero? || 600),
+      ev_extra_wait: (ps['ev_extra_wait'].to_i.nonzero? || 15),
+      focus_container: ps['focus_container'].to_s.strip,
+    }
+  end
+
+  # Determine healing strategy based on spell knowledge and set @waggle_healing.
+  # Heal + Adaptive Curing (or Regenerate, which requires Heal) enable passive
+  # healing via the plantheal waggle_set, replacing the healme script.
+  def validate_healing_spells!
+    @waggle_healing = !!(DRSpells.known_spells['Heal'] && DRSpells.known_spells['Adaptive Curing'])
+
+    if @waggle_healing
+      # Require Heal or Regenerate in the plantheal waggle_set
+      unless @ev_waggle.key?('Heal') || @ev_waggle.key?('Regenerate')
+        DRC.message("**EXIT: You know Heal+AC but neither Heal nor Regenerate is in your plantheal waggle_set!**")
+        DRC.message("   Add a Heal or Regenerate entry to waggle_sets.plantheal so the script can keep healing spells active.")
+        exit
+      end
+    else
+      # healme path -- warn about missing HW/HS
+      unless DRSpells.known_spells['Heal Wounds']
+        DRC.message("**WARNING: You don't know Heal Wounds (HW)!** healme may not work properly.")
+      end
+      unless DRSpells.known_spells['Heal Scars']
+        DRC.message("**WARNING: You don't know Heal Scars (HS)!** healme may not work properly.")
+      end
+    end
+  end
+
+  EV_SPELL_KEY = "Embrace of the Vela'Tohr"
+
+  # Validate that the plantheal waggle_set exists and contains an
+  # "Embrace of the Vela'Tohr" spell entry. Mana and other spell data
+  # are filled by dependency from base-spells.yaml, so only the key is required.
+  def validate_ev_waggle!
+    unless @ev_waggle
+      DRC.message("**EXIT: waggle_set 'plantheal' is required! Define a 'plantheal' waggle_set with an '#{EV_SPELL_KEY}' entry.**")
+      exit
+    end
+
+    unless @ev_waggle.key?(EV_SPELL_KEY)
+      DRC.message("**EXIT: waggle_set 'plantheal' must contain an '#{EV_SPELL_KEY}' spell entry!**")
+      DRC.message("   Found keys: #{@ev_waggle.keys.join(', ')}")
+      exit
+    end
+  end
+
+  # Resolve focus configuration from the ev waggle_set.
+  # All spell data (focus, worn_focus, tied_focus, sheathed_focus) comes from the
+  # waggle_set. The only user-configurable override is focus_container (no waggle_set
+  # equivalent -- used for "get from"/"stow in" when focus is in a specific container).
+  def resolve_focus_config(ps)
+    ev_spell = ev_spell_data
+
+    @focus_item      = ev_spell['focus'].to_s.strip
+    @focus_worn      = ev_spell['worn_focus'] || false
+    @focus_tied      = ev_spell['tied_focus'].to_s.strip
+    @focus_sheathed  = ev_spell['sheathed_focus'] || false
+    @focus_container = ps[:focus_container].to_s.strip
+    @focus_invoke    = @focus_item.empty? ? '' : "invoke my #{@focus_item}"
+  end
+
+  # Extract the EV spell data hash from the plantheal waggle_set.
+  def ev_spell_data
+    return nil unless @ev_waggle
+
+    @ev_waggle[EV_SPELL_KEY]
+  end
+
+  def safe_setting(settings, key)
+    settings.respond_to?(key) ? settings.send(key) : nil
+  rescue
+    nil
+  end
+
+  def to_bool(val, default)
+    return default if val.nil?
+    %w[true 1 yes y].include?(val.to_s.strip.downcase)
+  end
+
+  # ---------------------------------------------------------------------------
+  # Main loop
+  # ---------------------------------------------------------------------------
+
+  def run_loop
+    loop do
+      # Check exit conditions: threshold or total hug count reached
+      check_exit_conditions
+
+      # Ensure we start each cycle with no wounds (score 0)
+      unless DRCH.check_health['score'].zero?
+        DRC.message("Wounds detected, healing before next cycle.")
+        heal_now
+        next
+      end
+
+      # Walk to plant room
+      DRCT.walk_to(@plantroom)
+
+      # Hug the plant once (pre-hug checks ensure EV + healing spells)
+      hug_result = hug_plant_once
+
+      # Always heal after hugging, even if at threshold
+      heal_now
+
+      # If zero hugs, exit with context-specific message
+      if hug_result.zero?
+        exit_message = case hug_result.reason
+                       when :no_plant
+                         "**No plant found in room after EV recast.** Check your plant_room setting or cast EV manually."
+                       when :fully_healed
+                         "**Plant fully healed** -- no wounds to transfer. Cast a new EV or wait for plant to accumulate wounds."
+                       when :stopped_early
+                         "**Stopped before hugging** (bleeding, threshold, hug_count, or plant disappeared). Check logs above for details."
+                       else
+                         "**No wounds transferred.** Exiting after health check."
+                       end
+        DRC.message(exit_message)
+        exit
+      end
+
+      # Check exit conditions after healing (wounds are healed)
+      check_exit_conditions
+    end
+  end
+
+  # Check if we should exit: threshold reached or total hug count reached.
+  def check_exit_conditions
+    return if @heal_past_ml
+
+    if @total_hugs >= @hug_count
+      cast_for_others if @castroom.nonzero?
+      DRC.message("**EXIT: Total hug count reached (#{@total_hugs}/#{@hug_count}).**")
+      exit
+    end
+
+    current_xp = DRSkill.getxp('Empathy')
+    if current_xp >= @threshold
+      cast_for_others if @castroom.nonzero?
+      DRC.message("**EXIT: Empathy mindstate #{current_xp} already at or above threshold (#{@threshold}).**")
+      exit
+    end
+  end
+
+  # ---------------------------------------------------------------------------
+  # EV management
+  # ---------------------------------------------------------------------------
+
+  def ensure_ev
+    return if DRSpells.active_spells.include?(EV_SPELL_KEY)
+
+    if @manual_ev
+      cast_ev_manual(ev_spell_data['mana'].to_i)
+    else
+      # Delegate to buff script (no room switching needed)
+      DRC.wait_for_script_to_complete('buff', ['plantheal'])
+    end
+  end
+
+  # Pre-hug check: verify safe to continue hugging and resolve the current
+  # plant noun from DRRoom.room_objs. Returns the noun string (truthy) to
+  # continue, or false to stop hugging. Proactively re-resolves the noun
+  # before every hug so morphology changes (briar -> thicket) are caught
+  # without a wasted "Hug what?" attempt.
+  def pre_hug_check
+    if bleeding?
+      DRC.message("**Bleeding detected**, stopping hugs to go heal.")
+      return false
+    end
+    # Check limits before each hug (unless heal_past_ml is set)
+    unless @heal_past_ml
+      if @total_hugs >= @hug_count
+        DRC.message("**Total hug count reached** (#{@hug_count}), stopping hugs.")
+        return false
+      end
+      if DRSkill.getxp('Empathy') >= @threshold
+        DRC.message("**Empathy threshold reached** (#{@threshold}), stopping hugs.")
+        return false
+      end
+    end
+    # Heal to full before each hug - wait for wound score to be 0
+    heal_between_hugs if DRCH.check_health['score'] > 0
+    ensure_ev
+    ensure_healing_spells
+
+    # Refresh room objects after ensure_ev (EV cast may have changed plant state)
+    refresh_room_objs
+
+    noun = plant_noun_in_room
+    unless noun
+      DRC.message("**Plant disappeared** from room during cycle.")
+      return false
+    end
+    noun
+  end
+
+  # Heal between hugs. Waggle path heals in place; healme path walks to healing room and back.
+  def heal_between_hugs
+    DRC.message("**Wounds detected** (score: #{DRCH.check_health['score']}), healing before next hug.")
+    if @waggle_healing
+      ensure_healing_spells
+      wait_for_passive_healing
+    else
+      DRCT.walk_to(@healingroom)
+      DRC.wait_for_script_to_complete('healme')
+      DRCT.walk_to(@plantroom)
+    end
+  end
+
+  # Heal now: waggle path ensures spells are active and waits for passive healing;
+  # healme path walks to healing room and runs healme.
+  def heal_now
+    if @waggle_healing
+      ensure_healing_spells
+      wait_for_passive_healing
+    else
+      DRCT.walk_to(@healingroom)
+      DRC.wait_for_script_to_complete('healme')
+    end
+  end
+
+  HEALING_SPELL_KEYS = %w[Heal Regenerate].freeze
+
+  # Ensure every Heal/Regenerate entry in the plantheal waggle_set is active
+  # (waggle healing only). Each entry is checked on its own: with both listed,
+  # Regenerate still running must not hide a Heal that has ended. Casts only
+  # the lapsed healing entries. Running buff on the whole set would also recast
+  # EV whenever buff judges it due, e.g. right after release_and_recast_ev cast
+  # a fresh one.
+  # Returns true if any healing spell was cast, false otherwise.
+  def ensure_healing_spells
+    return false unless @waggle_healing
+
+    lapsed = @ev_waggle.select { |name, data| HEALING_SPELL_KEYS.include?(name) && healing_spell_lapsed?(name, data) }
+    return false if lapsed.empty?
+
+    lapsed.each_value { |data| DRCA.check_discern(data, @settings) if data['use_auto_mana'] }
+    # Same cambrinth choice buff/do_buffs makes for these spells.
+    DRCA.cast_spells(lapsed, @settings, @settings.waggle_force_cambrinth)
+    true
+  end
+
+  # Same rule DRCA.cast_spells uses to skip a spell: active, and either no
+  # recast threshold or more time left than the threshold.
+  def healing_spell_lapsed?(name, data)
+    remaining = DRSpells.active_spells[name]
+    return true if remaining.nil?
+
+    !data['recast'].nil? && remaining.to_i <= data['recast'].to_i
+  end
+
+  PASSIVE_HEAL_POLL_INTERVAL = 5
+  # Seconds without progress (no wound score drop, no recast) before falling
+  # back to healme. Heal pulses every 30s and clears a few wounds per pulse,
+  # so one hug's wounds can take over 120s in total even with Heal active.
+  PASSIVE_HEAL_MAX_WAIT = 120
+  # Recasts allowed while waiting, each restarting the timeout. Bounded so a
+  # cast that never takes (no mana, interrupted) cannot loop forever.
+  PASSIVE_HEAL_MAX_RECASTS = 2
+
+  # Wait for passive healing (Heal/Regenerate) to clear wounds.
+  # The timeout restarts whenever the wound score drops below its lowest
+  # value so far, and when a healing spell that ended mid-wait is recast.
+  # Falls back to healme once PASSIVE_HEAL_MAX_WAIT passes with neither.
+  # Bounded: the score is a non-negative integer that must reach a new low
+  # to restart the timer, and recasts are capped.
+  def wait_for_passive_healing
+    elapsed = 0
+    recasts = 0
+    lowest = nil
+    loop do
+      score = DRCH.check_health['score']
+      break if score.zero?
+
+      if lowest.nil? || score < lowest
+        lowest = score
+        elapsed = 0
+      end
+      if elapsed >= PASSIVE_HEAL_MAX_WAIT
+        DRC.message("**WARNING: Still wounded after #{PASSIVE_HEAL_MAX_WAIT}s with no healing progress.** Running healme as fallback.")
+        DRCT.walk_to(@healingroom)
+        DRC.wait_for_script_to_complete('healme')
+        return
+      end
+      pause PASSIVE_HEAL_POLL_INTERVAL
+      elapsed += PASSIVE_HEAL_POLL_INTERVAL
+      # Check for a lapsed healing spell only after a pause, so the spell list
+      # has caught up with any cast made just before: the caller's cast ahead
+      # of this wait, or a recast on the previous pass.
+      if recasts < PASSIVE_HEAL_MAX_RECASTS && ensure_healing_spells
+        recasts += 1
+        elapsed = 0
+      end
+    end
+  end
+
+  # Recast EV if it's below the recast threshold defined in the waggle_set.
+  def recast_ev_if_needed
+    ev_spell = ev_spell_data
+    recast = ev_spell['recast'].to_i
+    remaining = DRSpells.active_spells[EV_SPELL_KEY].to_i
+    return if remaining > recast
+
+    if @manual_ev
+      cast_ev_manual(ev_spell['mana'].to_i)
+    else
+      DRC.wait_for_script_to_complete('buff', ['plantheal'])
+    end
+  end
+
+  MAX_BACKFIRE_RETRIES = 2
+
+  def cast_ev_manual(mana)
+    attempts = 0
+
+    loop do
+      # If we have a separate prep room, go there first
+      origin = nil
+      if @preproom.nonzero?
+        origin = @plantroom
+        DRCT.walk_to(@preproom)
+      end
+
+      get_focus
+      DRCA.prepare?('EV', mana)
+      invoke_focus
+      waitrt?
+      sleep @ev_extra_wait
+      stow_focus
+
+      # If we prepped elsewhere, walk back to cast
+      DRCT.walk_to(origin) if origin
+
+      result = DRC.bput('cast',
+                        'You gesture',
+                        'You strain, but are too mentally fatigued',
+                        'You aren\'t harnessing any mana',
+                        'You lose your concentration',
+                        'backfires',
+                        'Roundtime')
+      waitrt?
+
+      if result =~ /backfires/i
+        attempts += 1
+        if attempts > MAX_BACKFIRE_RETRIES
+          DRC.message("**EV backfired #{attempts} times -- giving up.**")
+          return false
+        end
+        DRC.message("**EV backfired** (attempt #{attempts}/#{MAX_BACKFIRE_RETRIES + 1}). Re-preparing...")
+        pause 1
+        next
+      end
+
+      pause 3
+      return result =~ /You gesture|Roundtime/i ? true : false
+    end
+  end
+
+  def cast_for_others
+    return unless @castroom.nonzero?
+
+    DRCT.walk_to(@castroom)
+    cast_ev_manual(@ev_cast_mana)
+    DRC.message("**EXIT: Cast community EV in cast_room.**")
+    exit
+  end
+
+  # ---------------------------------------------------------------------------
+  # Focus handling (only used for manual EV casting)
+  # Delegates to DRCA.find_focus/stow_focus which support worn, tied, sheathed,
+  # and stowed focus items.
+  # ---------------------------------------------------------------------------
+
+  def get_focus
+    return if @focus_item.empty?
+
+    # DRCA.find_focus uses container as the tied-to target when tied is set.
+    # For plain stowed items (not worn/tied/sheathed), it does "get my <item>".
+    # We pass the container-based "get from" as a fallback for non-worn/tied/sheathed.
+    if @focus_worn || !@focus_tied.empty? || @focus_sheathed
+      DRCA.find_focus(@focus_item, @focus_worn, @focus_tied.empty? ? nil : @focus_tied, @focus_sheathed)
+    elsif !@focus_container.empty?
+      DRC.bput("get #{@focus_item} from #{@focus_container}",
+               'You get', 'You are already holding', 'What were you referring')
+    else
+      DRCA.find_focus(@focus_item, false, nil, false)
+    end
+  end
+
+  def invoke_focus
+    return if @focus_item.empty? || @focus_invoke.empty?
+
+    result = DRC.bput(@focus_invoke,
+                      'Roundtime', 'You focus your will', 'You begin attuning',
+                      'is already prepared', 'need a ritual focus',
+                      'You must be holding', 'You are not holding', 'Invoke what?')
+    if result =~ /need a ritual focus|must be holding|are not holding|Invoke what\?/i
+      get_focus
+      DRC.bput(@focus_invoke,
+               'Roundtime', 'You focus your will', 'You begin attuning', 'is already prepared')
+    end
+  end
+
+  def stow_focus
+    return if @focus_item.empty?
+
+    if @focus_worn || !@focus_tied.empty? || @focus_sheathed
+      DRCA.stow_focus(@focus_item, @focus_worn, @focus_tied.empty? ? nil : @focus_tied, @focus_sheathed)
+    elsif !@focus_container.empty?
+      fput("stow #{@focus_item} in #{@focus_container}")
+    else
+      DRCA.stow_focus(@focus_item, false, nil, false)
+    end
+  end
+
+  # ---------------------------------------------------------------------------
+  # Plant interaction
+  # ---------------------------------------------------------------------------
+
+  # Force refresh of DRRoom.room_objs by issuing a LOOK command.
+  # This ensures the room state is current after EV cast or other changes.
+  def refresh_room_objs
+    fput('look')
+    pause 0.5
+  end
+
+  def plant_noun_in_room
+    obj = DRRoom.room_objs.grep(PLANT_NOUNS).first
+    return nil unless obj
+
+    m = obj.match(/vela'tohr (\w+)/i)
+    m && m[1].downcase
+  end
+
+  MAX_HUG_RETRIES = 3
+
+  # Hug the plant once. Returns HugResult with count (0 or 1) and reason.
+  # Reasons: :ok (hugged), :no_plant, :fully_healed, :stopped_early
+  # retries: internal counter for EV recast retries (prevents infinite recursion)
+  def hug_plant_once(retries = MAX_HUG_RETRIES)
+    if retries <= 0
+      DRC.message("**Max hug retries reached** -- stopping to prevent infinite loop.")
+      return HugResult.new(0, :stopped_early)
+    end
+
+    noun = plant_noun_in_room
+
+    unless noun
+      # If EV is active, do a LOOK to refresh DRRoom.room_objs before assuming plant is missing
+      if DRSpells.active_spells.include?(EV_SPELL_KEY)
+        DRC.message("Plant not visible in room objects -- refreshing with LOOK...")
+        fput('look')
+        pause 0.5
+        noun = plant_noun_in_room
+      end
+
+      # Still no plant? Then EV is either not active or the bond is broken -- recast
+      unless noun
+        DRC.message("*** No plant found in room! Re-casting EV.")
+        release_and_recast_ev
+        noun = plant_noun_in_room
+        unless noun
+          DRC.message("*** Still no plant. Skipping to heal phase.")
+          return HugResult.new(0, :no_plant)
+        end
+      end
+    end
+
+    # Pre-hug check: bleeding, threshold, hug_count, wounds, EV, healing spells, plant noun
+    noun = pre_hug_check
+    unless noun
+      DRC.message("pre_hug_check state: bleeding=#{bleeding?} hugs=#{@total_hugs}/#{@hug_count} empathy=#{DRSkill.getxp('Empathy')}/#{@threshold} plant=#{plant_noun_in_room.inspect}")
+      return HugResult.new(0, :stopped_early)
+    end
+
+    result = DRC.bput("hug #{noun}", *HUG_RESPONSES)
+    case result
+    when NO_HEAL_NEEDED
+      DRC.message("**Plant fully healed.**")
+      HugResult.new(0, :fully_healed)
+    when /you have no empathic bond/i
+      DRC.message("Lost empathic bond -- releasing and recasting EV.")
+      release_and_recast_ev
+      # Fresh EV should restore the bond - retry the hug
+      return hug_plant_once(retries - 1)
+    when HUG_APPRECIATES
+      DRC.message("Hug returned 'appreciates the sentiment' -- **releasing and recasting EV**.")
+      release_and_recast_ev
+      # Fresh plant should have wounds now - retry the hug
+      return hug_plant_once(retries - 1)
+    when /Hug what\?/i
+      # Fallback: noun was stale despite pre_hug_check (rare race condition).
+      recast_ev_if_needed
+      HugResult.new(0, :stopped_early)
+    when /Roundtime/i
+      @total_hugs += 1
+      DRC.message("Hug #{@total_hugs}/#{@hug_count} complete.")
+      HugResult.new(1, :ok)
+    else
+      DRC.message("**Unexpected hug response:** #{result.inspect}")
+      HugResult.new(0, :stopped_early)
+    end
+  end
+
+  def release_and_recast_ev
+    fput('release ev')
+    pause 1
+    # Force DRSpells.active_spells update via perceive self
+    fput('perceive self')
+    waitrt?
+    pause 1
+    # Force recast - bypass ensure_ev's active check since we just released.
+    if @manual_ev
+      cast_ev_manual(ev_spell_data['mana'].to_i)
+    else
+      DRC.wait_for_script_to_complete('buff', ['plantheal'])
+    end
+  end
+end
+
+PlantHeal.new

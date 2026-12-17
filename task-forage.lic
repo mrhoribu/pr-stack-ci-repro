@@ -1,0 +1,1004 @@
+=begin
+  Documentation: https://elanthipedia.play.net/Lich_script_repository#task-forage
+
+  Runs foraging tasks from the task giver.
+
+  Accepts, works and turns in forage tasks, using base-forage.yaml plus any
+  entries added under task_forage_settings. Supports Crossing and Shard; defaults
+  to fang_cove_override_town, then your hometown. Pass "resume" to pick up a
+  task already in progress.
+=end
+
+class TaskForage
+  def initialize
+    arg_definitions = [
+      [
+        { name: 'town', optional: true, options: %w[crossing shard], variable: true,
+          description: 'Which town you want to run tasks in. If none provided, your hometown is used.' },
+        { name: 'resume', optional: true, regex: /^resume$/i,
+          description: 'Pick up a task that is already in progress instead of canceling it.' }
+      ]
+    ]
+
+    @args = parse_args(arg_definitions)
+
+    @settings = get_settings
+    @forage_settings = @settings.task_forage_settings
+    @hometown = @settings.hometown
+    @foraging_data = get_data('forage').foragables
+    @outdoors_room = @settings.outdoors_room || @settings.safe_room
+    @forage_settings['forage_locations'].each do |entry|
+      existing_item_index = @foraging_data.index { |item| item['item'] == entry['item'] }
+      if existing_item_index
+        @foraging_data[existing_item_index] = entry
+        echo "Successfully imported '#{entry['item']}' settings." if @debug
+      else
+        @foraging_data << entry
+        echo "Added '#{entry['item']}' as a new forgable." if @debug
+      end
+    end
+
+    @shard_path = {
+      2544   => ['s'],
+      2550   => ['sw'],
+      2556   => ['sw'],
+      2557   => ['sw'],
+      2558   => ['w'],
+      2559   => ['w'],
+      2560   => ['w'],
+      2561   => ['w'],
+      2562   => ['nw'],
+      2522   => ['nw'],
+      19_287 => ['nw'],
+      2517   => ['n'],
+      2516   => ['n'],
+      2518   => ['ne'],
+      2520   => ['ne'],
+      2521   => ['ne'],
+      2523   => ['e'],
+      2524   => ['e'],
+      2525   => ['s'],
+      2526   => ['s'],
+      2527   => ['s'],
+      2528   => ['s'],
+      2529   => ['s'],
+      2536   => ['s'],
+      2537   => ['s'],
+      2538   => ['go gate'],
+      2611   => ['s'],
+      2503   => ['w'],
+      2502   => ['sw'],
+      2501   => ['s'],
+      2496   => ['w'],
+      2497   => ['w'],
+      2498   => ['go brid', 'w'],
+      2511   => ['w'],
+      2512   => ['w'],
+      2513   => ['w'],
+      2514   => ['w'],
+      2515   => ['e', 'e', 'e', 'e', 'go brid', 'e', 'e', 'e', 's'],
+      2499   => ['se'],
+      2500   => ['e'],
+      2581   => ['s'],
+      2596   => ['go gate'],
+      2575   => ['s'],
+      2573   => ['s'],
+      2570   => ['s'],
+      2567   => ['s'],
+      2565   => ['s'],
+      2566   => ['s'],
+      2564   => ['s'],
+      2563   => ['s', 'e', 'e', 'ne', 'go brid'],
+      2582   => ['nw'],
+      2585   => ['nw'],
+      2586   => ['nw'],
+      2589   => ['nw'],
+      2597   => %w[nw nw e],
+      2598   => ['ne'],
+      2599   => ['n'],
+      2600   => ['e'],
+      2601   => ['e'],
+      2612   => ['go brid'],
+      2607   => ['e'],
+      2549   => ['e'],
+      2548   => ['e'],
+      2547   => ['e'],
+      2545   => ['e'],
+      2621   => ['e', 'w', 'w', 'w', 'w', 'w', 'go wrens', 'nw', 'sw'],
+      2613   => ['ne'],
+      2608   => ['ne'],
+      2617   => ['ne'],
+      2633   => ['ne'],
+      2632   => ['ne'],
+      2631   => %w[sw sw sw sw sw sw nw],
+      2504   => ['nw'],
+      2505   => ['nw'],
+      2506   => ['nw'],
+      2507   => ['nw'],
+      2508   => ['nw'],
+      2509   => ['go brid', 'ne', 'e', 'e', 'e', 'e', 'se'],
+      2574   => ['nw'],
+      2540   => ['w'],
+      2539   => %w[e se se],
+      2541   => ['se'],
+      2543   => ['nw', 'nw', 'go brid', 'sw', 'sw', 'sw', 'sw', 'sw', 'sw', 'e'],
+      2603   => ['se'],
+      2602   => %w[s s sw w sw],
+      2583   => ['sw'],
+      2584   => ['sw'],
+      2592   => ['sw'],
+      2593   => ['sw'],
+      2594   => ['sw'],
+      2595   => ['go brid', 'se', 'e', 'e', 'n', 'n', 'n', 'n', 'n', 'w'],
+      2571   => ['sw'],
+      2572   => ['s'],
+      2569   => ['se'],
+      2568   => %w[e s s s s e e ne ne ne n]
+    }
+
+    setup_flags
+
+    @task_givers = { 'shard'    => { 'npc' => 'peddler', 'location' => @shard_path },
+                     'crossing' => { 'npc' => 'Mags', 'location' => '954' } }
+
+    UserVars.task_forage = {} if UserVars.task_forage.nil?
+    # Track how the last time you were unable to forage an item
+    UserVars.task_forage['item_failures'] = {} if UserVars.task_forage['item_failures'].nil?
+    # Used to store the last known location of wandering task givers
+    UserVars.task_forage['npcs'] = {} if UserVars.task_forage['npcs'].nil?
+
+    @task_town = resolve_task_town
+    @task_giver = @task_givers[@task_town]['npc']
+
+    @forage_container = @forage_settings['container'] || @settings.forage_container || 'backpack'
+    @trading_limit = @forage_settings['trading_limit'] || 30
+    @never_wait = @forage_settings['never_wait'].nil? ? false : @forage_settings['never_wait']
+    @use_boosts = @forage_settings['task_boosts'].nil? ? false : @forage_settings['task_boosts']
+    @collect = @forage_settings['collect'].nil? ? false : @forage_settings['collect']
+    @wait_in_place = @forage_settings['wait_in_place'].nil? ? true : @forage_settings['wait_in_place']
+    @debug = @forage_settings['debug'].nil? ? false : @forage_settings['debug']
+
+    @boosted = nil
+    @number = nil
+    @item = nil
+    @item_location = nil
+    @tasks_completed = 0
+    @tasks_failed = 0
+    @item_count = 0
+    @delivered = 0
+
+    echo 'UserVars:' if @debug
+    echo UserVars.task_forage.to_yaml if @debug
+    echo 'forage_settings:' if @debug
+    echo @forage_settings.to_yaml if @debug
+
+    # Resuming reads the task journal, so it needs no trip to the giver first
+    resumed = @args.resume ? resume_task : false
+
+    while determine_task_necessary
+      unless resumed
+        find_giver
+        get_task
+      end
+      resumed = false
+      gather_items
+      find_giver
+      complete_task
+    end
+  end
+
+  # Every matcher only matches the game's own line, not other players' speech or
+  # ESP: line start with optional leading tags, or (mid-line messages) no quote
+  # outside a tag before the message. Another player's clutter line has to start
+  # with that player's name.
+  def setup_flags
+    @move_regex = [/^(?:<[^>]+>)*The flower peddler gathers her skirts and glides (<?direction>north|south|east|west|northeast|southeast|southwest|northwest)\./]
+    Flags.add('combat', /^(?:<[^>]+>)*You cannot forage while in combat!/i,
+              /^(?:<[^>]*>|[^"<])*?closes to pole weapon range on you!/i,
+              /^(?:<[^>]*>|[^"<])*?begins to advance on you!/i)
+    Flags.add('giver-move', *@move_regex)
+    Flags.add('cluttered', /^(?:<[^>]+>)*The room is too cluttered to find anything here/i,
+              /^(?:<[^>]+>)*[A-Z][a-z]+ tries to forage for something, but can't find it with all the clutter here/)
+    # All three mean the item in hand won't go into the forage container. The weight
+    # message is a capacity limit rather than a count limit, but emptying the container
+    # is the same remedy.
+    Flags.add('container-full', /^(?:<[^>]+>)*There isn't any more room in/i,
+              /^(?:<[^>]+>)*You just can't get .+ to fit in .+ no matter how you arrange it/,
+              /^(?:<[^>]*>|[^"<])*?too heavy to go in there/i)
+  end
+
+  # Fang Cove has no forage task giver, so fall back through fang_cove_override_town
+  # the way other town-bound scripts do, taking the first town that has one.
+  def resolve_task_town
+    candidates = [@args.town, @settings.fang_cove_override_town, @hometown].compact.map { |town| town.to_s.downcase }
+    town = candidates.find { |candidate| @task_givers.key?(candidate) }
+    return town if town
+
+    DRC.message("No forage task giver in #{candidates.map { |candidate| "'#{candidate}'" }.join(' or ')}. " \
+                'Try ;task-forage crossing or ;task-forage shard, or set fang_cove_override_town.')
+    safe_exit
+  end
+
+  # Adopt a task that's already in progress rather than canceling it. Returns false if
+  # there's nothing usable to resume, leaving the normal flow to cancel whatever is there.
+  def resume_task
+    echo 'resume_task' if @debug
+    # Match the "turn in" line, which the journal prints last, so the entry above it is
+    # already in the buffer by the time bput returns. Other task types have no such line,
+    # so they fall through to the timeout and are left alone.
+    # No quote before the message, so other players' speech or ESP can't answer for the journal
+    remaining_regex = /^[^"]*?You need to turn in (?<remaining>\d+) more/
+    no_task_regex = /^[^"]*?You are not currently on a task/
+    result = DRC.bput('task', { 'suppress_no_match' => true, 'timeout' => 3 },
+                      remaining_regex, no_task_regex)
+    remaining_match = result.match(remaining_regex)
+    unless remaining_match
+      if result =~ no_task_regex
+        DRC.message('You are not on a task, so there is nothing to resume.')
+      else
+        DRC.message('Your in-progress task is not a foraging task. Not resuming it.')
+      end
+      return false
+    end
+    remaining = remaining_match[:remaining].to_i
+
+    # Match objects rather than Regexp.last_match -- the sub below would reset it
+    # Leading [^"]* forces the last " in " before the verb, so a descriptor like
+    # "the peddler in red" can't be mistaken for the town. No quote anywhere in the
+    # match, so other players' speech or ESP is never read as the journal entry.
+    entry_regex = /^[^"]*\bin (?<town>[^"]+?) wants you to retrieve (?<number>\d+) (?<item>[^"]+?)\./
+    entry = reget(20).reverse.find { |line| line =~ entry_regex }
+    unless entry
+      DRC.message('Unable to read the task entry from your journal.')
+      return false
+    end
+
+    entry_match = entry.match(entry_regex)
+    entry_town = entry_match[:town].downcase.sub(/^the /, '')
+    entry_number = entry_match[:number].to_i
+    entry_item = entry_match[:item]
+    echo "journal entry: #{entry_number} #{entry_item} for #{entry_town}, #{remaining} remaining" if @debug
+
+    unless entry_town == @task_town
+      DRC.message("Your in-progress task is for #{entry_town}, not #{@task_town}. Not resuming it.")
+      return false
+    end
+
+    @number = entry_number
+    @item = entry_item
+    @delivered = [@number - remaining, 0].max
+    @item_count = @delivered # Items already turned in still count toward the total
+
+    # Deliberately not evaluate_item -- that declines the offer, which is the wrong verb
+    # for a task already accepted. Returning false lets the caller cancel it instead.
+    unless known_item? && mapped_item? && ready_item? && closeby_item?
+      DRC.message("Unable to resume the in-progress task for #{@item}.")
+      return false
+    end
+
+    DRC.message("Resuming task: #{@number} #{@item}, #{remaining} still to turn in.")
+    DRCI.stow_hands
+    use_stored_items
+    true
+  end
+
+  def follow_wanderer
+    echo 'follow_wanderer' if @debug
+    echo "giver-move flag: #{Flags['giver-move']}" if @debug
+    return unless Flags['giver-move']
+
+    direction = nil
+    @move_regex.each do |regex|
+      direction = Regexp.last_match[1] if Flags['giver-move'].to_s =~ regex
+    end
+    Flags.reset('giver-move')
+    return false unless direction
+
+    return false unless XMLData.room_exits.include?(direction)
+
+    move(direction)
+    true
+  end
+
+  def find_giver
+    echo 'find_giver' if @debug
+    if @task_givers[@task_town]['location'].instance_of? Hash # If the NPC is a wanderer...
+      if Flags['giver-move'] # Did we see the task giver wander away?
+        follow_wanderer
+        search_routine unless check_giver
+      elsif !UserVars.task_forage['npcs'][@task_giver].nil? # Check the last seen location (if known)
+        echo 'Traveling to last known location' if @debug
+        DRCT.walk_to(UserVars.task_forage['npcs'][@task_giver])
+        search_routine unless check_giver
+      else
+        echo 'No last known location. Starting from scratch.' if @debug
+        search_routine
+        check_giver
+      end
+    elsif @task_givers[@task_town]['location'].instance_of? String # If the NPC is not a wanderer, head straight there
+      echo 'Stationary giver. Heading straight there.' if @debug
+      DRCT.walk_to(@task_givers[@task_town]['location'])
+      unless check_giver
+        DRC.message("ERROR: Unable to locate stationary NPC giver #{@task_giver}.")
+        safe_exit
+      end
+    end
+  end
+
+  # To find wandering task givers, there are two methods.
+  # The preferred method is a "compiled" route, speeding you through every possible location in the city, and looking for the NPC.
+  # This is similar to find.lic - but that does a "go2" in every single room, which is slow and unnecessary (unless Shard's streets change layout)
+  # If the compiled route doesn't work for some reason, then the back-up is to use find.lic
+  def search_routine
+    echo 'search_routine' if @debug
+    find_result = fast_find(@task_givers[@task_town]['location'])
+    return if find_result
+
+    echo 'old find' if @debug
+    DRC.wait_for_script_to_complete('find', [@task_town, @task_giver])
+    return if check_giver
+
+    DRC.message('Unable to locate the wandering task giver.')
+    safe_exit
+  end
+
+  def in_room?(npc)
+    DRRoom.npcs.any? { |room_npc| room_npc =~ /\b#{npc}\b/i }
+  end
+
+  def determine_task_necessary
+    echo 'determine_task_necessary' if @debug
+    echo "tasks_completed: #{@tasks_completed}" if @debug
+    echo "tasks_failed: #{@tasks_failed}" if @debug
+    echo "trading_limit: #{@trading_limit}" if @debug
+    safe_exit if DRSkill.getxp('Trading') >= @trading_limit
+    safe_exit if @tasks_failed >= 3
+    true
+  end
+
+  def check_giver
+    echo 'check_giver' if @debug
+
+    # If the rooms is cluttered, DRRoom will miss the task giver, even if they are stationary
+    return false unless (DRRoom.npcs.include?(@task_giver) || (@task_givers[@task_town]['location'].instance_of?(String) && Room.current.id == @task_givers[@task_town]['location'].to_i))
+
+    echo 'Found the task giver' if @debug
+    Flags.reset('giver-move')
+    UserVars.task_forage['npcs'][@task_giver] = Room.current.id
+    exit unless room_safe?
+    true
+  end
+
+  def room_safe?
+    echo 'room_safe?' if @debug
+    if Room.current.id == 2521 && @item.nil? # Don't hang around in the room that lets you get struck by lightning.
+      move('ne')
+      move('e')
+      DRC.message("#{@task_giver} is in a dangerous area.")
+      false
+    else
+      echo 'room_safe = true' if @debug
+      true
+    end
+  end
+
+  # fast_find runs you through a pre-calculated route, which should be the same route that running "find" does.
+  # But because it's pre-calculated, it's much faster than running a "go2" on each adjacent destination room dozens of times over and over (the method "find" uses)
+  def fast_find(rooms)
+    echo 'fast_find' if @debug
+    target_rooms = rooms.keys
+    start_index = target_rooms.index(Room.current.id) || 0 # If our current room is in the search area, just start there
+    target_rooms = target_rooms.rotate(start_index)
+    # The route's directions only make sense from its first room. If that room
+    # can't be reached, let the caller fall back to find.
+    return false unless DRCT.walk_to(target_rooms.first)
+
+    failures = 0
+    target_rooms.each do |room|
+      rooms[room].each do |movement|
+        return true if check_giver
+
+        # XMLData.room_count goes up whenever the game sends a new room, so this
+        # still tells a real move from a failed one where Room.current.id is nil.
+        room_count = XMLData.room_count
+        move(movement)
+        if XMLData.room_count == room_count
+          failures += 1
+          echo "Failure to move - #{failures}" if @debug
+        end
+        return false if failures >= 3
+      end
+    end
+    false
+  end
+
+  def get_task
+    loop do
+      echo 'get_task' if @debug
+      result = DRC.bput("ask #{@task_giver} for task", /I need (\d+) ([^.]+)/, /You are already on a task/,
+                        /I am sorry, you must wait/, /I have a small item that needs/, /To whom are you speaking?/)
+      case result
+      when /I need (\d+) ([^.]+)/
+        @item_count = 0
+        @delivered = 0
+        @number = Regexp.last_match(1).to_i
+        @item = Regexp.last_match(2)
+        echo "Gathering #{@number} of #{@item}" if @debug
+        next unless evaluate_item
+
+        accept_task
+        break
+      when /To whom are you speaking?/
+        echo 'Task giver wandered away' if @debug
+        find_giver
+        next
+      when /I have a small item that needs/
+        echo 'Wrong task type' if @debug
+        decline_task
+        kill_time(2)
+        next
+      when /I am sorry, you must wait/
+        kill_time(1)
+        next
+      when /You are already on a task/
+        echo 'Already on a task. Canceling it' if @debug
+        cancel_task
+        kill_time(2)
+        next
+      end
+    end
+  end
+
+  def accept_task
+    echo 'accept_task' if @debug
+    case DRC.bput('accept task', 'Remember, I need', 'You have no offers to')
+    when /You have no offers to/
+      DRC.message('Task is missing.')
+      get_task
+    when /Remember, I need/
+      echo 'Task received' if @debug
+      DRCI.stow_hands
+      use_stored_items
+    end
+  end
+
+  # Leftovers from an earlier task or a previous run can already be sitting in the forage
+  # container. Count those toward the task rather than foraging duplicates.
+  def use_stored_items
+    echo 'use_stored_items' if @debug
+    counts = @item_variants.map { |noun| count_stored_items(noun) }
+    echo "stored #{@item_variants.join('/')}: #{counts.inspect}" if @debug
+    if counts.include?(nil)
+      DRC.message("Couldn't check your #{@forage_container} for #{@item}; gathering all #{@number}.")
+      return
+    end
+
+    stored = counts.sum
+    unless stored.positive?
+      DRC.message("No #{@item} already in your #{@forage_container}; gathering all #{@number}.")
+      return
+    end
+
+    @item_count = [@item_count + stored, @number].min
+    DRC.message("Found #{stored} #{@item} in your #{@forage_container}. Using #{@item_count} of the #{@number} needed.")
+  end
+
+  STORED_EMPTY = /but there is nothing in there like that|but can.t (?:seem to )?find anything/
+  # Empty 0.1s polls allowed for a grouped listing to start, then after its last line.
+  GROUPED_START_POLLS = 40
+  GROUPED_IDLE_POLLS = 10
+
+  # Not DRCI.count_items_in_container: it scans one line for the singular noun, so
+  # plural stacks ("some nuloe stems") count as 0, and it never reads the "(N)"
+  # totals that RUMMAGE /C prints on later lines when it groups the contents.
+  #   inline:  You rummage ... and see some nuloe stems (limbs: internal scars), a jadice flower and ...
+  #   grouped (assumed; not yet captured): You rummage ... similar to "stem":  then indented "... (35)" lines
+  #
+  # @return [Integer, nil] nil when the container couldn't be read
+  def count_stored_items(noun)
+    # bput returns only the matched text, so the inline pattern spans the whole listing,
+    # and the empty reply is listed before the bare header that it also contains.
+    rummage_matches = [
+      /^You rummage .* looking for something similar to .* and see .*\.\s*$/,
+      /^You rummage .* (?:#{STORED_EMPTY.source})/,
+      /^You rummage .* looking for something similar to/,
+      /That would accomplish nothing/,
+      /What were you referring to/
+    ]
+    command = "rummage /C #{noun.split.last} in my #{@forage_container}"
+    result = DRC.bput(command, /While it's closed/, *rummage_matches)
+    if result =~ /While it's closed/
+      return nil unless DRCI.open_container?("my #{@forage_container}")
+
+      result = DRC.bput(command, *rummage_matches)
+    end
+    return nil unless result =~ /looking for something similar to/
+    return 0 if result =~ STORED_EMPTY
+
+    names = stored_item_names(noun)
+    total = if result =~ /and see (.*)\.\s*$/
+              Regexp.last_match(1).scan(/(?:\A|,\s+|\s+and\s+)(?:an?|some|the)\s+(?:#{names})(?=\s*\(|,|\s+and\s|\s*\z)/i).size
+            else
+              count_grouped_listing(names)
+            end
+    echo "count_stored_items(#{noun}): #{total}" if @debug
+    total
+  end
+
+  # The task item exactly, so "some ojhenik roots" and "a tree root" are not a "root":
+  # Mags only takes the plain item.
+  def stored_item_names(noun)
+    forms = [noun, "#{noun}s", "#{noun}es", noun.sub(/y\z/, 'ies'), noun.sub(/f\z/, 'ves')].uniq
+    forms.map { |form| Regexp.escape(form) }.join('|')
+  end
+
+  # Assumed format, not yet captured: indented lines, possibly arriving after the header.
+  # Lich never passes blank lines, so the first unindented line after the listing ends it.
+  def count_grouped_listing(names)
+    entry = /\A(?:(?:an?|some|the)\s+)?(?:#{names})(?=\s*\(|\s*\z)/i
+    total = 0
+    started = false
+    polls = 0
+    loop do
+      line = get?
+      unless line =~ /\A\s+\S/
+        break if started && line
+
+        polls += 1
+        break if polls >= (started ? GROUPED_IDLE_POLLS : GROUPED_START_POLLS)
+
+        pause 0.1 if line.nil?
+        next
+      end
+
+      started = true
+      polls = 0
+      item = line.strip
+      next if item =~ /\A\w+ \(\d+\):\z/ # a category header, not an item
+      next unless item =~ entry
+
+      total += item =~ /\((\d+)\)\z/ ? Regexp.last_match(1).to_i : 1
+    end
+    total
+  end
+
+  def decline_task
+    echo 'decline_task' if @debug
+    DRC.bput('decline task', 'I guess you do not wish to help', 'Please rephrase that command')
+  end
+
+  def cancel_task
+    echo 'cancel_task' if @debug
+    case DRC.bput("ask #{@task_giver} for task cancel", 'wish to end your current', 'do not currently have a',
+                  'frowns and shakes', 'To whom are you speaking?', 'I see that you no longer wish to assist me')
+    when /do not currently have a/, /frowns and shakes/
+      echo 'No task' if @debug
+      true
+    when /To whom are you speaking?/
+      find_giver
+      cancel_task
+    when /I see that you no longer wish to assist me/
+      echo 'Task canceled' if @debug
+    when /wish to end your current/
+      echo 'Cancel step 1' if @debug
+      case DRC.bput("ask #{@task_giver} for task cancel", 'I see that you no longer wish to assist',
+                    'do not currently have a')
+      when /do not currently have a/, /I see that you no longer wish to assist/
+        echo 'Cancel step 2' if @debug
+        true
+      end
+    end
+    kill_time(2) if determine_task_necessary
+  end
+
+  def use_boosts
+    echo 'use_boosts' if @debug
+
+    # Check to see if a boost is already active
+    case DRC.bput('info', { 'timeout' => 0.5, 'suppress_no_match' => true }, ' +Task Master, expiring ')
+    when / +Task Master, expiring /
+      echo 'Already boosted' if @debug
+      @boosted = true
+      return true
+    else
+      echo 'Not boosted' if @debug
+      case DRC.bput('boost task', 'You\'ve activated the Task Master boost',
+                    'You don\'t have enough credits for the Task Master boost')
+      when /You've activated the Task Master boost/
+        echo 'Boost now activated' if @debug
+        @boosted = true
+        return true
+      when /You don't have enough credits for the Task Master boost/
+        echo 'Can\'t boost' if @debug
+        @boosted = false
+        return false
+      end
+    end
+    echo 'Unable to determine boost status' if @debug
+    @boosted = false
+    return false
+  end
+
+  def kill_time(repetitions = 1)
+    echo "kill_time: #{repetitions}" if @debug
+    echo "use_boosts: #{@use_boosts}, and current status is #{@boosted}" if @debug
+    echo "never_wait: #{@never_wait}" if @debug
+    echo "wait_in_place: #{@wait_in_place}" if @debug
+    use_boosts if @use_boosts && @boosted.nil?
+
+    # No need to kill time if we're using a boost
+    return if @boosted
+
+    safe_exit if @never_wait
+
+    @wait_in_place ? outdoorsmanship_in_place(repetitions) : outdoorsmanship_script(repetitions * 4)
+  end
+
+  def outdoorsmanship_in_place(repetitions)
+    echo "outdoorsmanship_in_place #{repetitions}" if @debug
+    DRCI.stow_hands
+    repetitions.times do |_i|
+      DRC.collect('rock')
+      waitrt?
+      if Flags['cluttered']
+        @wait_in_place = false
+        outdoorsmanship_script(8)
+        break
+
+      end
+      DRC.kick_pile?('rock')
+    end
+  end
+
+  def outdoorsmanship_script(repetitions)
+    echo "outdoorsmanship_script #{repetitions}" if @debug
+    end_time = Time.now() + 30
+    DRCT.walk_to(@outdoors_room)
+    DRC.wait_for_script_to_complete('outdoorsmanship', [repetitions.to_s])
+    pause 0.5 until Time.now > end_time
+    find_giver
+  end
+
+  def time_to_room(destination)
+    echo "time_to_room: #{destination}" if @debug
+    _previous, shortest_paths = Map.dijkstra(Room.current.id, destination)
+    echo "Expected travel time is #{shortest_paths[destination]}" if @debug
+    shortest_paths[destination]
+  end
+
+  # NPCs sometimes ask for items with names that don't match what you actually forage for, or what shows up in FORAGE RECALL.
+  # Check to make sure we have data on this item, and know the correct name.
+  def known_item?
+    echo 'known_item?' if @debug
+    @item_variants = nil
+    if @foraging_data.any? { |item| item['item'] == @item }
+      # no change necessary
+    elsif @foraging_data.any? { |item| item['item'] == @item.chomp('s') }
+      @item = @item.chomp('s')
+    elsif @foraging_data.any? { |item| item['item'] == @item.gsub('leaves', 'leaf') }
+      @item = @item.gsub('leaves', 'leaf')
+    elsif @foraging_data.any? { |item| item['item'] == @item.gsub('berries', 'berry') }
+      @item = @item.gsub('berries', 'berry')
+    elsif @foraging_data.any? { |item| item['item'] == @item.gsub('bits of ', '') }
+      @item = @item.gsub('bits of ', '')
+    elsif @foraging_data.any? { |item| item['item'] == @item.gsub(/es\z/, '') } # grasses, mosses, etc.
+      @item = @item.gsub(/es\z/, '')
+    elsif @item == 'sprigs of lavender'
+      @item = 'lavender'
+    elsif @item == 'sprigs of sage'
+      @item = 'sage'
+    elsif @item == 'pieces of wild corn'
+      @item = 'corn'
+    elsif @item == 'sticks, branches or limbs'
+      # Mags takes any of the three, so all three count in the container and at turn-in.
+      # Foraging still uses @item, the first entry.
+      @item_variants = %w[stick branch limb]
+      @item = 'stick'
+    elsif @item == 'some chamomile'
+      @item = 'chamomile'
+    elsif @item == 'some moss'
+      @item = 'moss'
+    elsif @item == 'jasmine flowers'
+      @item = 'jasmine blossom'
+    elsif ['sharkteeth', 'shark teeth'].include?(@item)
+      @item = 'shark tooth'
+    else
+      DRC.message("I don't know where to find #{@item}")
+      return false
+    end
+    @item_variants ||= [@item]
+    echo "known = true, variants: #{@item_variants}" if @debug
+    true
+  end
+
+  # Pull any of the nouns this task accepts out of the forage container.
+  # Returns the noun actually taken, or nil if none were there.
+  def get_task_item
+    @item_variants.find { |noun| DRCI.get_item?(noun, @forage_container) }
+  end
+
+  # Check if we have a location for the item
+  def mapped_item?
+    echo 'mapped_item?' if @debug
+    rooms = @foraging_data.find { |item| item['item'] == @item }['rooms']
+    return false if rooms.empty?
+
+    echo 'mapped = true' if @debug
+    true
+  end
+
+  # Check if the item is off of a failure cooldown
+  def ready_item?
+    echo 'ready_item?' if @debug
+    if UserVars.task_forage['item_failures'][@item] && Time.now < UserVars.task_forage['item_failures'][@item] + 7_200
+      return false
+    end
+
+    echo 'ready = true' if @debug
+    true
+  end
+
+  # Check if the item is reasonably close
+  def closeby_item?
+    echo 'closeby_item?' if @debug
+    @item_location = locate_item
+
+    if time_to_room(@item_location) >= 50
+      DRC.message("The nearest known location where you can forage this item is too far away: #{@item_location}")
+      false
+    else
+      echo 'closeby_item = true' if @debug
+      true
+    end
+  end
+
+  def evaluate_item
+    echo "evaluate_item: #{@item}" if @debug
+    unless known_item? && mapped_item? && ready_item? && closeby_item?
+      @tasks_failed += 1
+      decline_task
+      return false
+    end
+    true
+  end
+
+  # Check in base-foraging to find the nearest available foraging spot
+  def locate_item
+    echo "locate_item #{@item}" if @debug
+    item_info = @foraging_data.find { |item| item['item'] == @item }
+    return Room.current.id if item_info['rooms'].include?('any')
+
+    rooms = DRCT.sort_destinations(item_info['rooms'])
+    rooms.first
+  end
+
+  def cluttered_gathering_room
+    echo "cluttered_room" if @debug
+    Flags.reset('cluttered')
+    # Prune the room from the list of possible locations so that we don't try to forage here again
+    @original_foraging = get_data('forage').foragables
+
+    @foraging_data.each_with_index do |item, index| # Replace all 'any' overrides with the original data
+      if item['rooms'].include?('any')
+        orig_item = @original_foraging.find { |o_item| o_item['item'] == item['item'] }
+        @foraging_data[index] = orig_item if orig_item
+      end
+    end
+
+    @foraging_data.each do |item| # Delete all references to the cluttered room
+      item['rooms'].delete(@item_location.to_i) if item['rooms'].include?(@item_location.to_i)
+    end
+
+    if evaluate_item
+      DRCT.walk_to(locate_item)
+    else
+      DRC.message("No available locations")
+      cancel_task
+      safe_exit
+    end
+  end
+
+  # Pile up the foragables in the current room, moving on if the room is cluttered
+  def collect_pile
+    echo 'collect_pile' if @debug
+    # Only clutter seen during this collect counts. A flag left over from the trip
+    # here would walk away from a pile that was just collected.
+    Flags.reset('cluttered')
+    DRC.collect(@item, false)
+    return unless Flags['cluttered']
+
+    # If there was a pile to kick, DRC.collect has kicked it and collected again.
+    # A practice retry leaves nothing behind, but a real one leaves a pile. There's
+    # no telling which one ran, and staying after a practice retry would find
+    # nothing to pick up, so the room is dropped either way. Kick any pile first
+    # rather than leave it behind.
+    DRC.kick_pile?(@item.to_s)
+    cluttered_gathering_room
+    DRC.collect(@item, false)
+  end
+
+  # The forage container filled up mid-task. Hand over everything gathered so far so
+  # that the container has room again, then head back out for the rest.
+  def deliver_gathered_items
+    echo 'deliver_gathered_items' if @debug
+    Flags.reset('container-full')
+    DRC.message("Your #{@forage_container} is full. Turning in #{@item_count - @delivered} #{@item} before gathering more.")
+    find_giver
+    give_item # The item still in hand is the one that wouldn't fit
+    from_container = 0
+    while @delivered < @item_count
+      noun = get_task_item
+      break unless noun && give_item(noun)
+
+      from_container += 1
+    end
+
+    # Nothing came out of the container, so emptying it didn't actually free anything.
+    # We still make progress (one item per trip), but the user should know why it's slow.
+    if from_container.zero? && !@warned_no_room && @item_count < @number
+      @warned_no_room = true
+      DRC.message("Your #{@forage_container} had no #{@item} to turn in, so it may be too small or too heavily loaded for this task.")
+      DRC.message('Foraging will continue one item per trip. Use a roomier container to speed this up.')
+    end
+
+    DRCT.walk_to(@item_location) if @item_count < @number
+  end
+
+  # Travel to the nearest foraging spot and start to gather them
+  def gather_items
+    echo 'gather_items' if @debug
+    return if @item_count >= @number # Already covered by what's in the container
+
+    DRCT.walk_to(@item_location)
+    Flags.reset('cluttered')
+    Flags.reset('combat')
+    Flags.reset('container-full')
+
+    if @collect
+      collect_pile
+      while @item_count < @number
+        DRCI.get_item_unsafe(@item)
+        if DRCI.put_away_item?(@item, @forage_container)
+          @item_count += 1
+        elsif Flags['container-full']
+          @item_count += 1
+          deliver_gathered_items
+          collect_pile if @item_count < @number
+        else
+          DRC.message('Unable to store item.')
+          cancel_task
+          safe_exit
+        end
+      end
+      DRC.kick_pile?(@item.to_s)
+    else
+      while @item_count < @number
+        echo "combat flag: #{Flags['combat']}" if @debug
+        DRC.retreat if Flags['combat']
+        if DRC.forage?(@item, 5)
+          @item_count += 1
+          unless DRCI.put_away_item?(@item, @forage_container)
+            if Flags['container-full']
+              deliver_gathered_items
+              next
+            end
+            DRC.message("You need to make more room in your #{@forage_container}")
+            cancel_task
+            safe_exit
+          end
+        else
+          if Flags['cluttered']
+            cluttered_gathering_room
+          else
+            invalid_room?
+            if DRSkill.getrank('Outdoorsmanship') <= 600
+              DRC.message('Unable to find the item. You may not be skilled enough to find it. You might have more success during the day, during better weather, or in a different season.')
+              DRC.message('task-forage will decline tasks for this item for 2 hours.')
+              DRC.message('You can permanently blacklist this item by defining its foraging_locations rooms as blank in your YAML.')
+              echo("EXAMPLE BLACKLIST YAML:\n\ntask_forage_settings:\n    forage_locations:\n      - item: #{@item}\n        rooms: []\n\n\n ")
+              UserVars.task_forage['item_failures'][@item] = Time.now
+            end
+            find_giver
+            cancel_task
+            @tasks_failed += 1
+            determine_task_necessary
+            get_task
+            DRCT.walk_to(@item_location) if @item_count < @number # The new task may already be covered
+          end
+        end
+      end
+    end
+  end
+
+  def invalid_room?
+    # This should be extremely rare - either because the user manually specified a room you can't forage in, or somehow got dragged to one
+    lines = reget(10).reverse
+    lines.each do |line|
+      case line
+      when /You survey the area and realize that any foraging efforts would be futile/
+        DRC.message('Unable to forage in this room.')
+        return true
+      end
+    end
+    false
+  end
+
+  # @return [Boolean] whether the task giver took it
+  def give_item(noun = @item)
+    echo "give_item: #{noun}" if @debug
+    # The thanks and Mags's replies only match the game's own line, not other players'
+    # speech or ESP: no quote before "and says", or Mags at the start of the line.
+    case DRC.bput("give #{noun} to #{@task_giver}", /^[^"]*?and says, "Thanks,/i, '^What is it you\'re trying to give?',
+                  ' I have a few things here for you, thank you so much for your help',
+                  /^Mags sighs and says, "[^"]*isnae somethin' I take/, '^Mags sighs and says')
+    when /^What is it you're trying to give?/
+      find_giver
+      give_item(noun)
+    when /and says, "Thanks,/
+      @delivered += 1
+      true
+    when /I have a few things here for you, thank you so much for your help/
+      @delivered += 1
+      @tasks_completed += 1
+      @item = nil
+      kill_time(2) if determine_task_necessary
+      true
+    when /isnae somethin' I take/ # Mags sighs and says, "Aye-yah!  Tha' isnae somethin' I take. ..."
+      refuse_item(noun)
+    when /Mags sighs and says/
+      @item = nil
+      safe_exit
+    else
+      # A reply we don't know. Gone from hand means it was taken all the same.
+      unless DRCI.in_hands?(noun)
+        @delivered += 1
+        return true
+      end
+
+      refuse_item(noun)
+    end
+  end
+
+  # Put a refused item back rather than hold on to it, where the next GIVE would offer
+  # it again.
+  #
+  # @return [false]
+  def refuse_item(noun)
+    if DRCI.put_away_item?(noun, @forage_container)
+      DRC.message("#{@task_giver} didn't take the #{noun}. Put it back in your #{@forage_container}.")
+    else
+      DRC.message("#{@task_giver} didn't take the #{noun}, and it wouldn't go back in your #{@forage_container}. It's still in your hand.")
+    end
+    false
+  end
+
+  def complete_task
+    echo 'complete_task' if @debug
+    UserVars.task_forage['item_failures'].delete(@item) unless UserVars.task_forage['item_failures'][@item].nil?
+    # Items already handed over during a mid-task container emptying don't need giving again
+    (@number - @delivered).times do
+      noun = get_task_item
+      if noun.nil?
+        DRC.message('ERROR: Task item not found.')
+        safe_exit
+      elsif !give_item(noun)
+        DRC.message("ERROR: #{@task_giver} wouldn't take the #{noun}. #{@delivered} of #{@number} turned in.")
+        safe_exit
+      end
+    end
+  end
+
+  # Make sure we never leave the user in a lightning room
+  def safe_exit
+    room_safe?
+    exit
+  end
+end
+
+before_dying do
+  Flags.delete('combat')
+  Flags.delete('giver-move')
+  Flags.delete('container-full')
+end
+
+TaskForage.new

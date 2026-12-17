@@ -1,0 +1,316 @@
+---
+# TODO spells:
+# TODO feat: Area Casting (for RAGE and DRUM)
+
+# Hunting settings
+training_manager_hunting_priority: true
+training_manager_priority_skills:
+# - Light Armor
+# - Chain Armor
+- Offhand Weapon
+- Staves
+- Large Edged
+- Polearms
+- Twohanded Edged
+- Twohanded Blunt
+hunting_file_list:
+- setup
+# - back
+hunting_info:
+- :zone: rock_guardians
+  :duration: 30
+  before:
+  - release_cyclic
+  # args:
+  # - r4
+  stop_on:
+  # - Brawling
+  # - Heavy Thrown
+  # - Large Blunt
+  # - Small Edged
+  # - Light Thrown
+  # - Small Blunt
+  - Offhand Weapon
+  - Staves
+  - Large Edged
+  - Polearms
+  - Twohanded Edged
+  - Twohanded Blunt
+prehunt_buffing_room: 7958
+waggle_sets:
+  prehunt_buffs:
+    Manifest Force:
+      mana: 5
+    Harmony:
+      mana: 30
+    Naming of Tears:
+      mana: 30
+hunting_buddies:
+- Bastile
+- Maoyu
+- Byd
+- Rakkor
+- Kaldean
+- Reverence
+- Aurayn
+- Jezzail
+- Zharen
+- Zharyn
+- Demeterus
+- Cresida
+- Remu
+- Wanz
+- Serature
+- Tebaud
+- Elegoth
+- Abius
+- Atere
+- Sheltim
+- Lhind
+- Phoerne
+- Tamfell
+
+# Gear settings
+gear:
+- :adjective: ring
+  :name: gloves
+  :hinders_lockpicking: true
+  :is_worn: true
+- :adjective: quilted
+  :name: shirt
+  :hinders_lockpicking: false
+  :is_worn: true
+- :adjective: quilted
+  :name: pants
+  :hinders_lockpicking: false
+  :is_worn: true
+- :adjective: ring
+  :name: balaclava
+  :hinders_lockpicking: true
+  :is_worn: true
+- :adjective: small
+  :name: shield
+  :hinders_lockpicking: true
+  :is_worn: true
+- :adjective: parry
+  :name: stick
+  :hinders_lockpicking: false
+  :is_worn: true
+- :adjective: brass
+  :name: knuckles
+  :hinders_lockpicking: true
+  :is_worn: true
+- :adjective: elbow
+  :name: spikes
+  :hinders_lockpicking: false
+  :is_worn: true
+- :adjective: throwing
+  :name: hammer
+  :hinders_lockpicking: false
+  :is_worn: false
+  :swappable: false
+  :tie_to:
+- :adjective: throwing
+  :name: spike
+  :hinders_lockpicking: false
+  :is_worn: false
+  :swappable: true
+  :tie_to:
+- :adjective:
+  :name: nightstick
+  :hinders_lockpicking: false
+  :is_worn: false
+  :swappable: false
+- :adjective:
+  :name: cinquedea
+  :hinders_lockpicking: false
+  :is_worn: false
+  :swappable: false
+- :adjective:
+  :name: javelin
+  :hinders_lockpicking: false
+  :is_worn: false
+  :swappable: false
+- :adjective:
+  :name: greataxe
+  :hinders_lockpicking: false
+  :is_worn: false
+  :swappable: false
+- :adjective:
+  :name: akabo
+  :hinders_lockpicking: false
+  :is_worn: false
+  :swappable: false
+gear_sets:
+  standard:
+  - quilted shirt
+  - quilted pants
+  - ring balaclava
+  - ring gloves
+  - small shield
+  - parry stick
+  - brass knuckles
+  - elbow spikes
+sort_auto_head: false
+
+# Combat settings
+offensive_spells:
+- name: Breath of Storms
+  mana: 2
+  cast_only_to_train: true
+# - name: Damaris' Lullaby
+  # mana: 6
+- name: Demrris' Resolve
+  mana: 3
+  cambrinth:
+  - 1
+buff_spells:
+  Manifest Force:
+    mana: 5
+    cambrinth:
+    - 5
+  Rage of the Clans:
+    mana: 15
+  Drums of the Snake:
+    mana: 15
+  Harmony:
+    mana: 30
+  Naming of Tears:
+    mana: 30
+  # Nexus:
+  #   mana: 30
+dance_skill: Large Edged
+training_abilities:
+  Tactics: 30
+  Hunt: 80
+  Perc: 120
+  Scream: 15
+  App Quick: 60
+  # Collect: 120
+weapon_training:
+  # Brawling: ''
+  # Heavy Thrown: throwing hammer
+  # Large Blunt: throwing hammer
+  # Small Edged: throwing spike
+  # Light Thrown: throwing spike
+  # Small Blunt: throwing spike
+  Staves: nightstick
+  Offhand Weapon: throwing spike
+  Large Edged: cinquedea
+  Polearms: javelin
+  Twohanded Edged: greataxe
+  Twohanded Blunt: akabo
+skinning:
+  skin: true
+  arrange_all: false
+  arrange_count: 0
+  tie_bundle: true
+loot_subtractions:
+- rock
+- rocks
+- arrow
+- arrows
+- bolt
+- bolts
+use_weak_attacks: true
+# priority_defense: Parry Ability
+health_threshold: 80
+
+# Non-combat settings
+crossing_training:
+- Forging
+- Engineering
+- Outfitting
+- Mechanical Lore
+- First Aid
+- Sorcery
+- Augmentation
+- Utility
+- Warding
+- Attunement
+# - Scholarship
+# - Appraisal
+- Performance
+- Athletics
+- Perception
+- Outdoorsmanship
+# - Alchemy
+training_spells:
+  Augmentation:
+    abbrev: ECRY
+    symbiosis: true
+  Utility:
+    abbrev: AOT
+    symbiosis: true
+  Warding:
+    abbrev: REPR
+    symbiosis: true
+cyclic_training_spells:
+  Augmentation:
+    abbrev: BOTF
+    cyclic: true
+  Utility:
+    abbrev: CARE
+    cyclic: true
+  Warding:
+    abbrev: GJ
+    cyclic: true
+cyclic_cycle_skills:
+- Augmentation
+- Utility
+- Warding
+listen: true
+cambrinth: cambrinth armband
+cambrinth_cap: 32
+favor_goal: 30
+favor_god: Faenella
+gem_pouch_adjective: suede
+train_workorders:
+- Blacksmithing
+- Shaping
+- Tailoring
+# - Remedies
+# workorder_diff:
+  # remedies: easy
+forging_tools:
+- ball-peen hammer
+- box-jaw tongs
+- bellows
+- wide shovel
+- stirring rod
+forging_belt:
+  name: forger belt
+  items:
+    - ball-peen hammer
+    - box-jaw tongs
+    - bellows
+    - wide shovel
+    - stirring rod
+sell_loot_pouch: false
+spare_gem_pouch_container: bag
+crossing_training_sorcery:
+  abbrev: Centering
+  mana: 25
+  cambrinth:
+  - 16
+  - 16
+
+quit_on_status_warning: true
+braid_item: grass
+saferoom_health_threshold: 25
+status_monitor_no_window: true
+bankbot_deposit_threshold: 0
+repair_every: 3
+repair_timer:
+dump_junk: true
+
+# From UserVars
+crossing_training_sorcery_room:
+engineering_room:
+outfitting_room:
+safe_room:
+safe_room_id:
+safe_room_empath:
+slack_username:
+bankbot_name:
+bankbot_room_id:

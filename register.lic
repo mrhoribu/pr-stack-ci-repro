@@ -1,0 +1,297 @@
+=begin
+  Documentation: https://elanthipedia.play.net/Lich_script_repository#register
+
+  Search a deed register for the specified crafting material.
+  Output all lines that match.
+
+  Label deeds in a deed register.
+    ;register label <page>   label one page
+    ;register label all      label every page that has no note yet
+    ;register label force    relabel every page, replacing existing notes
+    ;register label others   label every page with no note or a note someone else signed
+=end
+
+class Register
+  LABEL_MODE_MESSAGES = {
+    all: 'Labeling all unlabeled pages!',
+    force: 'Refreshing every page, ignoring existing notes!',
+    others: 'Labeling unlabeled pages and pages with notes someone else signed!'
+  }.freeze
+
+  # First line of a page read: the deed's "reads:" header, or the blank-page reply.
+  PAGE_READ_START = /reads:|Page \d+ is blank/
+
+  # Raw XML lines carrying room or status updates rather than reply text.
+  STATUS_LINE = /\A\s*<(?:pushStream|clearStream|popStream|component|dialogData|compass|streamWindow|indicator|nav)\b/
+
+  def initialize
+    arg_definitions =
+      [
+        [
+          { name: 'query', regex: /^[A-z0-9\s\-\'\.]+$/i, description: 'crafting material to search for, use quotes for multiple words' }
+        ],
+        [
+          { name: 'label', regex: /label/i },
+          { name: 'page', regex: /\d+/, variable: true, description: 'Page number to label' }
+        ],
+        [
+          { name: 'label', regex: /label/i },
+          { name: 'all', regex: /all/, variable: true, description: 'Label all unlabeled deeds' }
+        ],
+        [
+          { name: 'label', regex: /label/i },
+          { name: 'force', regex: /force/i, variable: true, description: 'Relabel every deed page, ignoring any existing notes' }
+        ],
+        [
+          { name: 'label', regex: /label/i },
+          { name: 'others', regex: /others/i, variable: true, description: 'Label unlabeled pages and relabel pages whose note someone else signed' }
+        ]
+      ]
+    args = parse_args(arg_definitions)
+    @container = get_settings.crafting_container
+    @pen = get_settings.writing_instrument.to_s.strip
+
+    # Unset, the pen's get and put go out with no item name and every write fails.
+    if args.label && @pen.empty?
+      DRC.message('Labeling needs writing_instrument set in your YAML: the pen or quill to write deed labels with.')
+      exit
+    end
+
+    # What the run needs and is already holding stays in hand: no stow-and-get
+    # round trip, and it is still in hand when the run ends.
+    needed = ['deed register']
+    needed << @pen if args.label
+    held_at_start = needed.select { |item| DRCI.in_hands?(item) }
+    stow_hands_except(held_at_start)
+    get_item('deed register') unless held_at_start.include?('deed register')
+
+    if args.label
+      get_item(@pen) unless held_at_start.include?(@pen)
+      if args.page
+        DRC.message("Labeling page #{args.page}")
+        label_page if turn_register?(args.page)
+      else
+        mode = if args.force
+                 :force
+               elsif args.others
+                 :others
+               else
+                 :all
+               end
+        DRC.message(LABEL_MODE_MESSAGES[mode])
+        turn_register?('contents')
+        find_unlabeled(mode)
+      end
+      stow_item(@pen) unless held_at_start.include?(@pen)
+      turn_register?('contents')
+    else
+      turn_register?('contents')
+      display_results(search(args.query))
+    end
+    stow_item('deed register') unless held_at_start.include?('deed register')
+  end
+
+  # Stows each hand unless it holds one of the keep items.
+  def stow_hands_except(keep)
+    DRCI.stow_hand('left') if DRC.left_hand && keep.none? { |item| DRCI.in_left_hand?(item) }
+    DRCI.stow_hand('right') if DRC.right_hand && keep.none? { |item| DRCI.in_right_hand?(item) }
+  end
+
+  def get_item(item)
+    unless DRCI.get_item(item, @container)
+      case DRC.bput("get my #{item}", /You get/, /You are already holding that/, /What were you referring to/, /You need a free hand/)
+      when /What were you referring to/
+        DRC.message("Can't find your #{item}!")
+        exit
+      when /You need a free hand/
+        DRC.message("Your hands are full!")
+        exit
+      end
+    end
+  end
+
+  def stow_item(item)
+    DRCI.put_away_item?(item, @container)
+    DRCI.stow_hands if DRCI.in_hands?(item)
+  end
+
+  def turn_register?(page)
+    if page == 'contents'
+      DRC.bput('turn my register to contents', 'You flip your deed register to the contents page.', 'But .+ is already at the table of contents!', /You shouldn.t do that to somebody else.s deed book/)
+    else
+      case DRC.bput("turn my register to page #{page}", /You flip your deed register/, /But you.re already on page/, /But there aren.t that many pages/, /You shouldn.t do that to somebody else.s deed book/)
+      when /But there aren.t that many pages/
+        DRC.message("Invalid page number.")
+        return false
+      when /You shouldn.t do that to somebody else.s deed book/
+        DRC.message("This is not your deed register!")
+        return false
+      end
+    end
+    return true
+  end
+
+  def sort_mix(mix)
+    mix = mix.sub(', and ', ', ').split.map(&:capitalize).join(' ').split(', ').sort_by { |x| -(x[/\d+/].to_i) }.join(', ').sub(/medium carbon steel/i, 'MCS').sub(/low carbon steel/i, 'LCS').sub(/high carbon steel/i, 'HCS')
+    return mix
+  end
+
+  # Reads the current page and writes a label built from the deed's properties.
+  # With keep_mine, a page whose note this character signed is left alone.
+  # @return [Boolean] true when a label was written
+  def label_page(keep_mine: false)
+    quality, volume, pure, mix, type, steel, hardness, note = nil
+    reclaim_line_seen = false
+    raw_lines = read_page
+    # A read cut off before the prompt may have lost the note, so nothing is written.
+    unless raw_lines
+      DRC.message("Couldn't read this page, leaving it as it is.")
+      return false
+    end
+    raw_lines.each do |raw|
+      line = strip_tags(raw)
+      # The page's note, signed by its writer, is the first text line after the
+      # reclaim line. Room and status updates can land in the reply too.
+      if reclaim_line_seen
+        next if raw.match?(STATUS_LINE) || line.strip.empty?
+
+        note ||= line.strip
+        next
+      end
+      case line
+      when /Page \d+ is blank/
+        DRC.message("This page is blank!")
+        return false
+      when /^A deed for.+pebble reads/
+        volume = 1
+      when /^A deed for.+stone reads/
+        volume = 2
+      when /^A deed for a small.+rock reads/
+        volume = 3
+      when /^A small.+rock deed reads/
+        volume = 3
+      when /^A deed for a large.+rock reads/
+        volume = 4
+      when /A deed for.+boulder reads/
+        volume = 5
+      when /A deed for a steel ingot reads/
+        steel = true
+      when /Metallurgical Properties/
+        type = 'metal'
+      when /Quality:\s+(\d+)/
+        quality = Regexp.last_match(1).to_i
+      when /(?:Volume:|Yards:|Pieces:|Amount:)\s+(\d+)/
+        volume = Regexp.last_match(1).to_i
+      when /(?:Hardness:)\s+(\d+)/
+        hardness = Regexp.last_match(1).to_i
+      when /This ingot is certified pure/
+        pure = true
+      when /The metal appears to be composed of: (.*)\.$/
+        mix = Regexp.last_match(1)
+      when /^(?:You think it will still take|You think the item is ready for reclaiming)/
+        reclaim_line_seen = true
+      end
+    end
+    unless reclaim_line_seen
+      DRC.message("Couldn't read this page, leaving it as it is.")
+      return false
+    end
+    if keep_mine && signed_by_me?(note)
+      DRC.message("Keeping your note: #{note}")
+      return false
+    end
+    write = "#{volume}V #{quality}Q"
+    write << " - pure" if pure
+    if steel
+      case hardness
+      when 90
+        write << " HCS"
+      when 85
+        write << " MCS"
+      when 80
+        write << " LCS"
+      end
+    end
+    write << " - #{sort_mix(mix)}" if mix
+    write << " - unknown mix" if type == 'metal' && !pure && mix.nil?
+    fput("write #{write}")
+    true
+  end
+
+  # The page read as raw XML, from its first line up to (not including) the prompt.
+  # @return [Array<String>, nil] nil unless the whole reply arrived
+  def read_page
+    capture = Lich::Util.capture_command('read my register', PAGE_READ_START, include_end: false, timeout: 10)
+    capture&.complete? ? capture.lines : nil
+  end
+
+  def strip_tags(line)
+    line.gsub(/<[^>]*>/, '').gsub('&gt;', '>').gsub('&lt;', '<').gsub('&quot;', '"').gsub('&apos;', "'").gsub('&amp;', '&')
+  end
+
+  # The game signs every note with its writer's name: "5V 99Q --Mahtra".
+  def signed_by_me?(note)
+    note.to_s.match?(/--#{Regexp.escape(checkname)}\s*$/i)
+  end
+
+  # Whether a contents row shows this character's signature in full. The table's
+  # Notes column cuts a long note at its width, leaving one space before the "|",
+  # so "--Sekmeht |" there may be a cut-off "--Sekmehtian"; only a row with room
+  # to spare (two or more spaces) is trusted. Listing rows end "(... --Sekmeht)".
+  def row_signed_by_me?(row)
+    row.to_s.match?(/--#{Regexp.escape(checkname)}(?:\s{2,}\||\))\s*$/i)
+  end
+
+  # @param mode [Symbol] :all labels pages with no note; :force relabels every page;
+  #   :others labels pages with no note or a note someone else signed.
+  def find_unlabeled(mode = :all)
+    # :force and :others start from every page listed in the contents.
+    results = search(mode == :all ? '^\s*.*([A-z]+|\|\s+\|)$' : '^\|?\s+\d+')
+    # A long note is cut off in the contents column, signature and all, so a row
+    # that doesn't show our signature in full is checked again on the page itself.
+    results = results.reject { |line| row_signed_by_me?(line) } if mode == :others
+    pages = Array.new
+    results.each do |line|
+      if line =~ /^\|?\s+(\d+)/
+        pages.push(Regexp.last_match(1).to_i)
+      end
+    end
+    pages.each do |page|
+      turn_register?(page)
+      label_page(keep_mine: mode == :others)
+    end
+  end
+
+  def display_results(results)
+    respond('   ' + 'Results:')
+    if results.any?
+      results.each do |data|
+        respond(data)
+      end
+    else
+      respond('   ' + 'No matches found.')
+    end
+  end
+
+  def search(query)
+    contents = []
+    case DRC.bput('read my register', 'Stored Deeds:', /You haven.t stored any deeds in this register/, /You shouldn.t read somebody else's deed book/)
+    when /You haven.t stored any deeds in this register/
+      contents.push('   There are no deeds in your register.')
+      return contents
+    when /You shouldn.t read somebody else's deed book/
+      contents.push('   This is not your deed register!')
+      return contents
+    end
+    # pause
+    loop do
+      line = get
+      contents.push(line) if line =~ /\W?#{query}\W?/i
+      break if line.match('Currently Stored: ')
+      break if line.match('Maximum:  ')
+    end
+    return contents
+  end
+end
+
+Register.new

@@ -1,0 +1,826 @@
+---
+hometown: Shard
+repair_town: 
+shard_thief_password: 
+slack_username: blackheart
+quit_on_status_warning: false
+status_monitor_no_window: true
+status_monitor_respond: false
+saferoom_health_threshold: 15
+depart_on_death: false  
+health_threshold: 65
+repair_withdrawal_amount: 30000
+repair_timer: 43600 # Repair once every 12 hours
+repair_every: .inf # Infinite
+dump_junk: true
+integrate_shit_list_with_textsubs: true
+bescort_hide: false
+sell_loot_money_on_hand: 5 platinum
+# eva parry shield
+default_stance: 100 100 2
+
+##################################################################
+#                                                                #
+############################################# Hunting Buddies ####
+find_empty_room_first: true
+hunting_buddies:
+
+##################################################################
+#                                                                #
+########################################################## T2 ####
+training_list:
+- skill:
+  - Polearms
+  - Brawling
+  - Crossbow
+  start: 12
+  scripts:
+  - checkfavors
+  #- burgle start
+  - get2 
+  - buff prebuff
+  - hunting-buddy setup
+  - get2
+  - pick
+  - gird
+  - sell-loot
+  - safe-room
+  - restock
+- skill:
+  - Large Edged
+  - Bow
+  start: 12
+  scripts:
+  #- burgle start
+  - get2 
+  - buff prebuff
+  - hunting-buddy back
+  - get2 
+  - pick
+  - gird
+  - sloot shard
+  - safe-room
+  - restock
+- skill:
+  - First Aid
+  start: 12
+  scripts:
+  #- burgle start
+  - first-aid
+  - safe-room
+- skill:
+  - Alchemy
+  start: 12
+  scripts:
+  #- burgle start
+  - workorders remedies
+  - sell-loot
+- skill:
+  - Engineering
+  start: 12
+  scripts:
+  #- burgle start
+  - craft engineering
+  - sell-loot
+- skill:
+  - Forging
+  start: 12
+  scripts:
+  #- burgle start
+  - craft forging
+  - sell-loot
+- skill:
+  - Outfitting
+  start: 12
+  scripts:
+  #- burgle start
+  - craft outfitting
+  - sell-loot
+# - skill: Outdoorsmanship
+#   start: 35
+#   scripts:
+#   - burgle start
+#   - get2 
+#   - outdoorsmanship
+- skill:
+  - Enchanting
+  start: 35
+  scripts:
+  #- burgle start
+  - craft enchanting
+  - sell-loot
+
+##################################################################
+#                                                                #
+################################################### Safe Room ####
+safe_room: &safe_room 
+repair_wait_room: 
+safe_room_empaths:
+- name: 
+  id: 
+- name: 
+  id: 
+gem_pouch_adjective: suede
+spare_gem_pouch_container: carpetbag
+full_pouch_container: watery.portal
+listen: true
+listen_observe: false
+
+##################################################################
+#                                                                #
+################################################### Athletics ####
+athletics_outdoorsmanship_rooms: 
+- 
+- 
+- 
+- 
+- 
+#- 
+- 
+held_athletics_items:
+  - stones
+  - arrows
+
+##################################################################
+#                                                                #
+############################## Hunting Buddy & Combat Trainer ####
+hunting_info:
+- :zone:
+  - shadowfrost_moths
+  - adanf_blademasters
+  - adanf_sorcerers
+  - void_moths_kaal
+  - void_moths
+  - adanf_blademasters
+  args:
+  - d0
+  :duration: 25
+  stop_on:
+  - Heavy Thrown
+  - Polearms
+
+training_abilities:
+  Analyze: 90
+  Collect: 90
+
+dont_stalk: true
+ambush: false
+stealth_attack_aimed_action: snipe
+use_stealth_attacks: false
+use_stealth_ranged: false
+
+ignored_npcs:
+- student
+- leopard
+- owl
+- Taala
+- foal
+- thrall # sanyu lyba
+- watchsoul # sanyu lyba
+- appraiser # Dwarven appraiser
+- shadowling
+- Servant # Shadow Servant
+- guard # Town guard
+- zombie # necromancer pet
+- lynx
+- bear
+- spawn
+- panther
+- construct
+
+priority_defense: Evasion
+skip_last_kill: true
+use_weak_attacks: true
+using_light_crossbow: true
+aiming_trainables:
+- Brawling
+- Heavy Thrown
+
+dual_load: true
+kneel_khri: false
+
+buff_nonspells:
+  khri:
+  - Evanescence # Magic Warding
+  #- Prowess # Helps with uphunting
+  #- Sagacity # Helps with uphunting
+  #- Elusion
+  - Terrify
+  - Shadowstep
+  - Hasten
+  - Steady
+  #- Darken
+  - Dampen
+  #- Harrier
+  #- Avoidance
+  - Strike
+
+##################################################################
+#                                                                #
+####################################################### Magic ####
+waggle_sets:
+  default: &default
+    - delay dampen hasten strike shadowstep steady Evanescence
+    #- delay hasten avoidance strike elusion dampen terrify #darken sagacity
+  prebuff: *default
+  pick:
+    #- hasten
+    - safe
+    #- sight
+    #- focus
+  stealing:
+    - delay plunder slight
+  stats:
+    - delay avoidance plunder cunning focus fright endure harrier
+  dusk:
+    - delay strike harrier focus hasten steady darken guile terrify
+  pvp:
+    - delay hasten avoidance elusion plunder cunning focus guile sight terrify intimidate serenity fright prowess sagacity darken harrier strike evanescence shadowstep
+  sight:
+    - Sight
+
+##################################################################
+#                                                                #
+###################################################### Favors ####
+favor_god: Damaris
+favor_goal: 55
+
+##################################################################
+#                                                                #
+##################################################### Weapons ####
+weapon_training:
+  Brawling: ''
+  Crossbow: battle stonebow
+  Polearms: javelin
+dance_skill: Polearms
+
+using_light_crossbow: true
+aiming_trainables:
+- Brawling
+
+##################################################################
+#                                                                #
+##################################################### Looting ####
+storage_containers:
+- shadows
+- carpetbag
+- carryall
+- pack
+- eddy
+
+loot_subtractions:
+- arrow
+- arrows
+- rock
+- rocks
+- bolt
+- bolts
+- leafhead arrow
+- leafhead arrows
+- leafhead bolt
+- leafhead bolts
+# - coffer
+# - strongbox
+# - chest
+# - caddy
+# - trunk
+# - casket
+# - skippet
+# - crate
+# - box
+loot_additions:
+- small rock
+- small rocks
+- smooth rock
+- smooth rocks
+- tooth
+- boar arrow
+- boar arrows
+- long arrow
+- long arrows
+- fang-painted arrow
+- fang-painted arrows
+- blunt-tipped arrow
+- blunt-tipped arrows
+loot_specials:
+- name: jadeite stones
+  bag: shadows
+- name: kyanite stones
+  bag: shadows
+- name: cigar
+  bag: shadows
+- name: cigarillo
+  bag: shadows
+# Sort scrolls into my shadows
+- name: scroll
+  bag: shadows
+- name: leaf
+  bag: shadows
+- name: tablet
+  bag: shadows
+- name: vellum
+  bag: shadows
+- name: roll
+  bag: shadows
+- name: parchment
+  bag: shadows
+- name: bark
+  bag: shadows
+- name: papyrus
+  bag: shadows
+- name: ostracon
+  bag: shadows
+skinning:
+  skin: true
+  arrange_all: false
+  arrange_count: 0
+  tie_bundle: true
+
+##################################################################
+#                                                                #
+################################################# Script Gear ####
+warhorn: egg
+footwear: boots
+textbook: true
+textbook_type: weathered textbook
+hand_armor: gloves
+
+##################################################################
+#                                                                #
+###################################################### Burgle ####
+burgle_settings:
+  room: 2622 # Shard
+  #room: 8257 # Crossing
+  entry_type: lockpick
+  use_lockpick_ring: true
+  lockpick_container: lockpick ring
+  loot_container: shadows
+  loot: bin
+  max_search_count: 3
+  item_whitelist:
+  - memory orb
+  - keepsake box
+  #- liquor cabinet
+
+##################################################################
+#                                                                #
+################################################ Locksmithing ####
+lockpick_room_id: *safe_room
+use_lockpick_ring: true
+skip_lockpick_ring_refill: false
+lockpick_ignore_difficulty: false
+stop_pick_on_mindlock: false
+harvest_traps: false
+box_loot_limit: 20
+box_hunt_minimum: 20
+picking_box_source: carpetbag
+picking_box_storage: carpetbag
+lockpick_type: slim diamondique
+lockpick_dismantle: slip
+
+## Locksmithing Settings ##
+# use ;pick and pick settings first
+pick_live_boxes: false
+# second option to a daily use lockbox trainer like a training box or harvest bag
+have_training_box: false
+picking_lockbox: training box
+picking_worn_lockbox: false
+# consumable boxes will be pulled from your burgle loot_container and should be kept separate from live boxes.
+# list as many as you want - though it will try from the top down.
+consumable_lockboxes:
+- keepsake box
+#- liquor cabinet
+
+##################################################################
+#                                                                #
+#################################################### Crafting ####
+engineering_room: 
+outfitting_room: 
+alchemy_room: 
+enchanting_room: 
+
+crafting_container: shadows
+workorders_repair: false
+workorder_diff:
+  armorsmithing: Easy
+  blacksmithing: Easy
+  carving: Easy
+  remedies: Challenging
+  shaping: Easy
+  tailoring: Hard
+  weaponsmithing: Easy
+work_order_disciplines:
+- Blacksmithing
+- Tailoring
+- Shaping
+- Remedies
+
+#workorder_min_items: 2
+#workorder_max_items: 3
+
+craft_overrides:
+  # Outfitting:
+  #   chapter: 5
+  #   item: a knitted blanket
+  #   volumes: 7
+  #   type: knit
+  # Forging:
+  #   item: a shallow metal cup
+  # Engineering:
+  #   chapter: 7
+  #   item: a wood bracelet
+
+train_workorders:
+- Tailoring
+- Blacksmithing
+- Shaping
+- Artificing
+- Remedies
+
+workorder_recipes:
+  tailoring:
+    - a deeply-hooded cloak
+    - a cloth shaman's robe
+    - some flowing cloth robes
+    - a cloth mage's robe
+    - a cloth mining belt
+    - a cloth survival belt
+    - a cloth artisan's belt
+    - a hooded cloth cloak
+    - some cloth dress pants
+    - a cloth charm bag
+    - a cloth tabard
+    - a formal cloth tuic
+    - a cloth gown
+    - a cloth dress shirt
+    - a floor-length cloth dress
+    - a knitted cloak
+    - a knitted blanket
+
+#ALCHEMY
+alchemy_belt:
+  name: carpetbag
+  items:
+  - mortar
+  - pestle
+  - sieve
+  - stick
+alchemy_tools:
+- pestle
+- mortar
+- sieve
+- bowl
+- mixing stick
+#ENGINEERING
+engineering_belt:
+  name: odaj
+  items:
+  - drawknife
+  - chisels
+  - rifflers
+  - grip
+  - rasp
+  - carving knife
+  - bone saw
+  - curved saw
+  - pliers
+  - shaper
+shaping_tools:
+- drawknife
+- chisels
+- rifflers
+- grip
+- rasp
+- carving knife
+- bone saw
+- curved saw
+- pliers
+- shaper
+#FORGING
+forging_belt:
+  name: forger belt
+  items:
+  - ball-peen hammer
+  - box-jaw tongs
+  - bellows
+  - wide shovel
+  - stirring rod
+forging_tools:
+- ball-peen hammer
+- box-jaw tongs
+- bellows
+- wide shovel
+- stirring rod
+#OUTFITTING
+outfitting_belt:
+  name: seamstress belt
+  items:
+  - scissors
+  - yardstick
+  - awl
+  - needles
+  - scraper
+outfitting_tools:
+  - scissors
+  - yardstick
+  - awl
+  - needles
+  - scraper
+
+##################################################################
+#                                                                #
+######################################################## Gear ####
+gear_sets:
+  standard: &std
+  - targe
+  - scale helm
+  - plate mask
+  - plate gauntlet
+  - quilted shirt
+  - ring greaves
+  - parry stick
+  swimming: *std
+  naked: []
+
+gear:
+#ARMOR
+- :name: targe
+  :hinders_lockpicking: true
+  :is_worn: true
+- :adjective: scale
+  :name: helm
+  :hinders_lockpicking: true
+  :is_worn: true
+- :adjective: plate
+  :name: mask
+  :hinders_lockpicking: true
+  :is_worn: true
+- :adjective: plate
+  :name: gauntlet
+  :hinders_lockpicking: true
+  :is_worn: true
+- :adjective: quilted
+  :name: shirt
+  :hinders_lockpicking: true
+  :is_worn: true
+- :adjective: ring
+  :name: greaves
+  :hinders_lockpicking: true
+  :is_worn: true
+#BRAWLING
+# - :name: wraps
+#   :hinders_lockpicking: true
+#   :is_worn: true
+- :adjective: parry
+  :name: stick
+  :hinders_lockpicking: true
+  :is_worn: true
+#WEAPONS
+# THE & LE
+- :adjective: war
+  :name: sword
+  :wield: true
+  :swappable: true
+# SE
+- :adjective: glaes 
+  :name: pasabas
+  :wield: true
+# THB
+- :adjective: bar
+  :name: mace
+  :wield: true
+  :swappable: true
+# HB
+- :name: sledgehammer
+  :wield: true
+# HT & Pole
+- :name: javelin
+  :wield: true
+  :lodges: true
+- :name: scythe
+  :is_worn: true
+# Staves
+- :name: nightstick
+  :wield: true
+# LT
+- :adjective: throwing
+  :name: axe
+  :wield: true
+  :lodges: true
+# SB
+- :name: cudgel
+  :wield: true
+# Sling
+- :adjective: staff
+  :name: sling
+  :wield: true
+# Bows
+- :adjective: cypress
+  :name: bow
+  :wield: true
+# Crossbows
+- :adjective: battle
+  :name: stonebow
+  :wield: true
+#CRAFTING
+#Alchemy
+- :name: mortar
+  :tie_to: carpetbag
+- :name: pestle
+  :tie_to: carpetbag
+- :name: sieve
+  :tie_to: carpetbag
+- :name: stick
+  :tie_to: carpetbag
+- :name: bowl
+#Forging
+- :adjective: ball-peen
+  :name: hammer
+  :tie_to: forger belt
+- :adjective: box-jaw
+  :name: tongs
+  :tie_to: forger belt
+- :name: bellows
+  :tie_to: forger belt
+- :adjective: wide
+  :name: shovel
+  :tie_to: forger belt
+- :adjective: stirring
+  :name: rod
+  :tie_to: forger belt
+#ENGINEERING
+- :name: drawknife
+  :tie_to: odaj
+- :name: chisels
+  :tie_to: odaj
+- :name: rifflers
+  :tie_to: odaj
+- :name: grip
+  :tie_to: odaj
+- :name: rasp
+  :tie_to: odaj
+- :adjective: carving
+  :name: knife
+  :tie_to: odaj
+- :adjective: bone
+  :name: saw
+  :tie_to: odaj
+- :adjective: curved
+  :name: saw
+  :tie_to: odaj
+- :adjective: bone
+  :name: saw
+  :tie_to: odaj
+- :name: pliers
+  :tie_to: odaj
+- :name: shaper
+  :tie_to: odaj
+#Outfitting
+- :name: scissors
+  :tie_to: seamstress belt
+- :name: yardstick
+  :tie_to: seamstress belt
+- :name: awl
+  :tie_to: seamstress belt
+- :name: needles
+  :tie_to: seamstress belt
+- :name: scraper
+  :tie_to: seamstress belt
+
+##################################################################
+#                                                                #
+##################################################### Scrolls ####
+stacker_container: shadows
+scroll_stackers:
+- assortment papers
+discard_scrolls:
+- Researcher's Insight
+- Burden
+- Dispel
+- Ease Burden
+- Gauge Flow
+- Imbue
+- Lay Ward
+- Manifest Force
+- Seal Cambrinth
+- Strange Arrow
+- Rite of Contrition
+- Rite of Grace
+- Acid Splash
+- Blood Burst
+- Obfuscation
+
+##################################################################
+#                                                                #
+##################################################### Restock ####
+restock:
+  arrow:
+  #bolt:
+  rock:
+    hometown: Hibarnhvidar
+    name: smooth rocks
+    room: 12172
+    price: 45
+    size: 30
+    stackable: true
+    quantity: 30
+
+##################################################################
+#                                                                #
+#################################################### Stabbity ####
+stabbity:
+  weapons:
+    preferred: glaes pasabas
+    #alternate: cudgel
+    #thrown: javelin
+    # What mobs to use the alternate weapon on
+  # use_alternate_on:       
+  #   - archer
+  #   - soldier
+  #   - dryad
+  #   - oshu
+  #   - frostweaver
+  #   - guardian
+    # What mobs to use a thrown weapon on
+  # use_thrown_on:          
+  #   - hawk
+  #   - gryphon
+  # Whether to use INVOKE to retrieve a bonded thrown weapon
+  thrown_invoke: false
+  # What verb to use when throwing a weapon
+  thrown_action: lob    
+
+##################################################################
+#                                                                #
+######################################################## Misc ####
+tarantula_noun: tarantula
+tarantula:
+  Armor:
+    combat:
+    - Plate Armor
+    - Chain Armor
+    - Brigandine
+    - Light Armor
+    - Shield Usage
+  Weapon:
+  Magic:
+    combat:
+    - Augmentation
+    - Utility
+    - Warding
+    non_combat:
+    - Augmentation
+    - Utility
+    - Warding
+  Survival:
+  Lore:
+tarantula_excluded_skills:
+  - Crossbow
+  - Polearms
+  - Thievery
+  - Locksmithing
+  - Brawling
+  - Heavy Thrown
+  - Small Edged
+  - Small Blunt
+  - Large Blunt
+  - Large Edged
+  - Bow
+  - Twohanded Blunt
+  - Staves
+  - Twohanded Edged
+  - Slings
+  - Crossbow
+  - Forging
+  - Outfitting
+  - Enchanting
+  - Engineering
+  - Alchemy
+  - Scholarship
+  - Performance
+  - Empathy
+  - Stealth
+  - Thievery
+  - Outdoorsmanship
+  - Evasion
+  - Perception
+  - Locksmithing
+  - First Aid
+  - Skinning
+  - Athletics
+  - Appraisal
+  - Tactics
+  - Bow
+  - Bows
+  - Slings
+
+journal_noun: journal
+
+# Sorter
+sorter:
+  width: 25
+  mute_old_inventory: true
+  sort_inv_command: false
+  sort_look_others: false
+  sort_look_items_command: true
+  ignore_categories: lootables|trash

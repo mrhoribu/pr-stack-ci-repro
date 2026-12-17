@@ -1,0 +1,80 @@
+---
+hunting_info:
+- :zone: rock_guardians
+  :duration: 30
+  args:
+  - back
+  stop_on:
+  - Large Blunt
+  - Twohanded Blunt
+  - Light Thrown
+  - Small Edged
+  - Offhand Weapon
+  - Large Edged
+  - Twohanded Edged
+  - Staves
+# prehunt_buffing_room: 1561
+waggle_sets:
+gear_sets:
+  standard:
+  - half plate
+  - scale balaclava
+  - scale greaves
+  - scale gloves
+  - target shield
+  - parry stick
+  - brass knuckles
+  - elbow spikes
+
+# Combat settings
+buff_spells:
+  # Shield of Light:
+  #   mana: 15
+  # Manifest Force:
+  #   mana: 10
+  # Minor Physical Protection:
+  #   mana: 10
+  # Major Physical Protection:
+  #   mana: 10
+  Benediction:
+    mana: 15
+    cambrinth:
+    - 20
+    - 20
+    - 10
+  Centering:
+    mana: 20
+    cambrinth:
+    - 20
+    - 20
+    - 10
+offensive_spells:
+- name: Hydra Hex
+  mana: 8
+  cast: cast malediction offense
+- name: Soul Sickness
+  mana: 1
+  cambrinth:
+  - 4
+dance_skill: Small Edged
+training_abilities:
+  Hunt: 80
+  Perc: 120
+  Pray: 610
+  Meraud: 1200
+  # Collect: 120
+weapon_training:
+  Large Blunt: bar mace
+  Twohanded Blunt: bar mace
+  Light Thrown: throwing spike
+  Small Edged: throwing spike
+  Offhand Weapon: throwing spike
+  Large Edged: bastard sword
+  Twohanded Edged: bastard sword
+  Staves: nightstick
+skinning:
+  skin: true
+  arrange_all: false
+  arrange_count: 5
+  tie_bundle: true
+use_weak_attacks: true

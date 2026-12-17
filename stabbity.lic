@@ -1,0 +1,418 @@
+=begin
+  https://elanthipedia.play.net/Lich_script_repository#stabbity
+=end
+
+class Stabbity
+  # https://elanthipedia.play.net/Genie_numerical_hit_subs
+  LIGHT_STRIKES = [
+    # harmless
+    /(a|an) (benign|brushing|gentle|glancing|grazing|harmless|ineffective|skimming) (blow|hit|strike)/,
+    # could be better
+    /(a|an) (light|good|solid|hard|strong) (blow|hit|strike)/,
+  ]
+
+  # The arena announcer's call for every fifth round, e.g.
+  #   An iron portcullis is raised, heralding the arrival of a piruati serpent!
+  #   The announcers calls out, "And here's our next foe!  Round 5, FIGHT!"
+  # Anchored to the start of the game's line so another player's speech or
+  # ESP repeating the call does not match.
+  ELIMINATE_ROUND = /^(?:<[^>]+>)*(?:An iron portcullis is raised, .*?)?(?:<[^>]+>)*The announcers? calls out(?:<[^>]+>)*, "And here's our next foe!\s+Round (?:5|10|15|20|25), FIGHT/
+
+  # WATCH reply naming the dodge, e.g. "You appraise the situation and notice
+  # ..., you could try to pedal back out of the way!". Returns just the dodge
+  # verb; only matches the game's own line (no quote before the advice), and
+  # only whole words.
+  # Actions as of DuskRuin 2019: pedal, bob, duck, jump, lean, cower
+  WATCH_DODGE = /^[^"]*?you could try to (?:back |prepare to )?\K(?:pedal|bob|duck|jump|lean|cower)\b/
+
+  def initialize
+    unless DRStats.thief?
+      echo("*** But you're not a thief! ***")
+      exit
+    end
+
+    arg_definitions = [
+      [
+        { name: 'mode', options: %w[arena single equip cleanup], optional: true, description: 'What mode to use' },
+        { name: 'noloot', options: %w[noloot], optional: true, description: 'Do not loot corpses' }
+      ]
+    ]
+
+    args = parse_args(arg_definitions)
+    @settings = get_settings
+    @debug = UserVars.stabbity_debug
+    @equipmanager = EquipmentManager.new
+    @preferred_weapon = @settings.stabbity['weapons']['preferred']
+    @alternate_weapon = @settings.stabbity['weapons']['alternate']
+    @thrown_weapon = @settings.stabbity['weapons']['thrown']
+    @alternate_weapon_npcs = @settings.stabbity['use_alternate_on'] || []
+    @thrown_weapon_npcs = @settings.stabbity['use_thrown_on'] || []
+    @khri_eliminate = @settings.stabbity['eliminate'] || false
+    @noloot = args.mode == 'arena' || args.noloot ? true : false
+    @mode = args.mode
+    @ignored_npcs = @settings.ignored_npcs
+    @current_weapon_type = nil
+    @arena_trap = nil
+
+    if arena_mode? && @khri_eliminate
+      Flags.add('khri-eliminate', ELIMINATE_ROUND)
+    end
+
+    cleanup if cleanup_mode?
+    use_weapon('preferred')
+    exit if equip_mode?
+
+    if Script.running?('wand-watcher')
+      DRC.message("*** Stopping passive wand-watcher script, will run it as needed in between fights ***")
+      stop_script('wand-watcher')
+    end
+
+    check_buffs
+    check_wands
+
+    DRC.hide?
+    combat_loop
+  end
+
+  def arena_mode?
+    @mode == 'arena'
+  end
+
+  def single_mode?
+    @mode == 'single'
+  end
+
+  def equip_mode?
+    @mode == 'equip'
+  end
+
+  def cleanup_mode?
+    @mode == 'cleanup'
+  end
+
+  def cleanup
+    echo("*** Cleaning up ***") if @debug
+    @equipmanager.stow_weapon
+    exit
+  end
+
+  def combat_loop
+    loop do
+      npcs = get_npcs
+      if npcs.count > 0
+        @target = npcs.first
+        @target_id = find_target_id(@target)
+        @npc_is_alive = true
+        echo("*** Target is #{@target} ***") if @debug
+        watch_target if arena_mode?
+        if @alternate_weapon_npcs.include?(@target) || @thrown_weapon_npcs.include?(@target)
+          dodge_arena_trap if arena_mode?
+        end
+        if arena_mode?
+          fput("advance #{target_ref}")
+          if @khri_eliminate && Flags['khri-eliminate']
+            fput("khri eliminate")
+            Flags.reset('khri-eliminate')
+          end
+        else
+          case DRC.bput("advance #{target_ref}", 'You are already at melee', 'is already quite dead', 'You begin to', 'You spin around')
+          when 'is already quite dead'
+            pause 2
+          end
+        end
+        switch_weapon
+        if @thrown_weapon_npcs.include?(@target)
+          echo("*** Target #{@target} is in thrown_weapon_npcs ***") if @debug
+          kill_thrown
+        else
+          kill_stabbity
+        end
+        waitrt?
+        loot_mob unless @noloot
+        use_weapon('preferred')
+        check_buffs
+        check_wands
+        DRC.hide?
+      else
+        echo("*** No targets ***") if @debug
+        exit if single_mode?
+        pause 1
+      end
+    end
+  end
+
+  def kill_stabbity
+    while @npc_is_alive
+      DRC.fix_standing
+      result = DRC.bput('backstab',
+                        /You must be hidden to blindside/,
+                        /It would help if you were closer/,
+                        /You'll need to stand up first/,
+                        /flying out of reach/,
+                        /to stop flying before/,
+                        LIGHT_STRIKES,
+                        /Roundtime/,
+                        /\[You're /,
+                        /What are you trying/,
+                        /There is nothing else/)
+      case result
+      when /There is nothing else/
+        @npc_is_alive = false
+        return
+      when /You must be hidden to blindside/
+        DRC.hide?
+        waitrt?
+      when /It would help if you were closer/
+        fput('advance')
+        pause 3
+      when /You'll need to stand up first/
+        DRC.fix_standing
+        DRC.hide?
+      when /flying out of reach/, /to stop flying before/
+        if @thrown_weapon != nil
+          DRC.message("*** Switching to thrown weapon -- add '#{@target}' to your use_thrown_on setting ***")
+          @thrown_weapon_npcs.push(@target)
+          use_weapon('thrown')
+          kill_thrown
+          return
+        end
+        dodge_arena_trap if arena_mode?
+      when *LIGHT_STRIKES
+        # Some enemies are resistant to slice or impact damage.
+        # If we detect that your current weapon is ineffective,
+        # we'll switch to the other weapon in hopes it does better.
+        echo("*** Not hitting hard enough, switching weapon ***") if @debug
+        case @current_weapon_type
+        when 'preferred'
+          @alternate_weapon_npcs.push(@target)
+          use_weapon('alternate')
+        when 'alternate'
+          @alternate_weapon_npcs.delete(@target)
+          use_weapon('preferred')
+        end
+
+        return if npc_dead?
+
+        waitrt?
+        dodge_arena_trap if arena_mode?
+        DRC.hide?
+      when /Roundtime/, /\[You're /
+        return if npc_dead?
+
+        waitrt?
+        dodge_arena_trap if arena_mode?
+        DRC.hide?
+      end
+    end
+  end
+
+  def kill_thrown
+    DRC.fix_standing
+
+    attack_verb = thrown_attack_verb
+
+    while @npc_is_alive
+      result = DRC.bput(attack_verb,
+                        /You'll need to stand up first/,
+                        /Roundtime/,
+                        /\[You're /,
+                        /What are you trying/,
+                        /There is nothing else/)
+      case result
+      when /There is nothing else/
+        @npc_is_alive = false
+        return
+      when /You'll need to stand up first/
+        DRC.fix_standing
+        DRC.hide?
+      when /What are you trying/
+        retrieve_thrown
+        waitrt?
+      when /Roundtime/, /\[You're /
+        waitrt?
+        retrieve_thrown
+        return if npc_dead?
+
+        waitrt?
+      end
+    end
+  end
+
+  def retrieve_thrown
+    retrieve_verb = thrown_retrieve_verb
+
+    bonded_invoke_success = [ # standard and custom invoke messages
+      /reuniting you with your lost belonging/,
+      /In its place, you are left with your/,
+      /returning .* to your/,
+      /depositing .* back to the rightful owner/,
+      /Your .* appears within reach/,
+      /you are reunited with your/,
+      /You catch/,
+      /A tiny ripplegate gurgles into being near your/
+    ]
+
+    case DRC.bput(retrieve_verb,
+                  /^You are already holding/,
+                  /^You pick up/,
+                  /^You get/,
+                  /^What were you/,
+                  /^You don't have any bonds to invoke/,
+                  *bonded_invoke_success)
+    when 'What were you'
+      # Workaround for a game bug when you lob an unblessed weapon at a noncorporeal mob
+      # The weapon lands on the ground, not in the 'at feet' slot, and 'my' will not work
+      DRC.bput("get #{@thrown_weapon}", 'You pick up', 'You get')
+    end
+  end
+
+  def get_npcs
+    if arena_mode?
+      DRRoom.npcs
+    else
+      DRRoom.unignored_npcs(@ignored_npcs)
+    end
+  end
+
+  # Id of a live room creature listed under noun (skipping ones the ignore list
+  # names outside the arena), so commands reach that creature rather than
+  # whichever same-noun one the game picks. nil when the roster has none.
+  def find_target_id(noun)
+    target = Lich::DragonRealms::Creature.in_room(:not_dead).find do |creature|
+      creature.id && creature.matches?(noun) &&
+        (arena_mode? || Array(@ignored_npcs).none? { |entry| creature.matches?(entry) })
+    end
+    target&.id
+  end
+
+  # The chosen creature by id when known, else by noun.
+  def target_ref
+    @target_id ? "##{@target_id}" : @target
+  end
+
+  # With an id, only that creature counts: dead, or out of the room once its
+  # noun has left too (the roster is briefly empty while a room refresh
+  # rebuilds it). Without one, any same-noun corpse is taken as the target.
+  def target_dead?
+    return DRRoom.dead_npcs.include?(@target) unless @target_id
+
+    target = Lich::DragonRealms::Creature.in_room.find { |creature| creature.id == @target_id }
+    return !get_npcs.include?(@target) if target.nil?
+
+    target.crtr_flag?(:dead)
+  end
+
+  def npc_dead?
+    if target_dead? || get_npcs.empty?
+      echo("*** Target #{@target} has died ***") if @debug
+      @npc_is_alive = false
+      true
+    else
+      false
+    end
+  end
+
+  def switch_weapon
+    if @alternate_weapon_npcs.include?(@target)
+      echo("*** Switching to alternate weapon ***") if @debug
+      use_weapon('alternate')
+      DRC.hide?
+    elsif @thrown_weapon_npcs.include? @target
+      echo("*** Switching to thrown weapon ***") if @debug
+      use_weapon('thrown')
+    elsif @current_weapon_type != 'preferred'
+      echo("*** Switching to preferred weapon ***") if @debug
+      use_weapon('preferred')
+      DRC.hide?
+    end
+  end
+
+  def use_weapon(weapon_type)
+    echo("*** Already on weapon type #{weapon_type} ***") if @debug && @current_weapon_type == weapon_type
+    return if @current_weapon_type == weapon_type
+
+    case weapon_type
+    when 'preferred'
+      @current_weapon_type = 'preferred'
+      return if DRC.right_hand =~ /#{@preferred_weapon}/
+
+      @equipmanager.stow_weapon
+      @equipmanager.wield_weapon(@preferred_weapon) unless @preferred_weapon.empty?
+    when 'alternate'
+      @current_weapon_type = 'alternate'
+      return if DRC.right_hand =~ /#{@alternate_weapon}/
+
+      @equipmanager.stow_weapon
+      @equipmanager.wield_weapon(@alternate_weapon) unless @alternate_weapon.empty?
+    when 'thrown'
+      @current_weapon_type = 'thrown'
+      return if DRC.right_hand =~ /#{@thrown_weapon}/
+
+      @equipmanager.stow_weapon
+      @equipmanager.wield_weapon(@thrown_weapon)
+    end
+    echo("*** Changed weapon type to #{weapon_type} ***") if @debug
+  end
+
+  def lodging_weapon?
+    item = @equipmanager.item_by_desc(@settings['stabbity']['weapons'][@current_weapon_type])
+    item && item.lodges
+  end
+
+  def bound_weapon?
+    item = @equipmanager.item_by_desc(@settings['stabbity']['weapons'][@current_weapon_type])
+    item && item.bound
+  end
+
+  def thrown_attack_verb
+    if bound_weapon?
+      'hurl'
+    elsif lodging_weapon?
+      'lob'
+    else
+      'throw'
+    end
+  end
+
+  def thrown_retrieve_verb
+    if bound_weapon?
+      'invoke'
+    else
+      "get my #{@thrown_weapon}"
+    end
+  end
+
+  def watch_target
+    @arena_trap = DRC.bput("watch #{target_ref}", WATCH_DODGE)
+    echo("*** Will #{@arena_trap} to avoid trap ***") if @debug
+  end
+
+  def dodge_arena_trap
+    if @arena_trap
+      echo("*** Performing #{@arena_trap} to avoid trap ***") if @debug
+      DRC.bput(@arena_trap, 'You set yourself up to', 'No need for that')
+      @arena_trap = nil
+    end
+  end
+
+  def loot_mob
+    fput("loot #{@settings.custom_loot_type}")
+    pause 1
+    # todo/maybe -- pick up loot
+  end
+
+  def check_buffs
+    DRCA.do_buffs(@settings, 'stabbity')
+  end
+
+  def check_wands
+    start_script('wand-watcher', ['once', 0])
+    pause 0.5 while Script.running?('wand-watcher')
+  end
+end
+
+before_dying do
+  Flags.delete('khri-eliminate')
+end
+
+Stabbity.new

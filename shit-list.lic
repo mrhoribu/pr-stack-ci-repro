@@ -1,0 +1,155 @@
+=begin
+  Documentation: https://elanthipedia.play.net/Lich_script_repository#shit-list
+=end
+
+class ShitListRecorder
+  def initialize
+    arg_definitions = [
+      [
+        { name: 'add', regex: /add/i, description: 'Add name to list.' },
+        { name: 'name', regex: /\w+/i, description: 'Name to add.' },
+        { name: 'desc', regex: /.*$/i, description: 'Short description of why they were added in quotes.' }
+      ],
+      [
+        { name: 'find', regex: /find/i, description: 'Find if name exists and gives their description.' },
+        { name: 'name', regex: /\w+/i, description: 'Name of character to find.' }
+      ],
+      [
+        { name: 'rem', regex: /rem.*/i, description: 'Remove name from list.' },
+        { name: 'name', regex: /\w+/i, description: 'Name of character to remove.' }
+      ],
+      [
+        { name: 'clear', regex: /clear/i, description: 'Clear list! WARNING!' },
+        { name: 'confirm', regex: /confirm/i, description: 'CONFIRM YOUR CHOICE!.' }
+      ],
+      []
+    ]
+
+    args = parse_args(arg_definitions)
+    @file_name = "#{checkname}_shit.list"
+
+    if args.add
+      add_new_shitter(args.name.downcase, args.desc)
+    elsif args.find
+      find_shitter_in_list(args.name.downcase)
+    elsif args.rem
+      remove_shitter(args.name.downcase)
+    elsif args.clear
+      clear_list
+    else
+      print_shit_list
+    end
+  end
+
+  # Appends a name to the list, then restarts textsubs (see #restart_textsubs)
+  # so the new name gets its (SL) tag. Exits without writing the name or
+  # restarting textsubs when the name is already listed.
+  #
+  # @param name [String] lower-case character name to add
+  # @param desc [String] why the name was added
+  # @return [void]
+  def add_new_shitter(name, desc)
+    File.open(@file_name, 'a+') do |file|
+      file.each do |line|
+        if line.split(',').first.eql?(name)
+          echo 'Name already exists in your shit list!'
+          exit
+        end
+      end
+      file.write(format("%s\, %s\n", name, desc))
+    end
+
+    respond "Added #{format("%s\, %s", name, desc)} to your shit list!"
+
+    restart_textsubs
+  end
+
+  def find_shitter_in_list(name_in)
+    output = [] << 'Found the shitter(s)!'
+
+    File.open(@file_name, 'r') do |file|
+      file.each do |line|
+        next unless line.split(',').first.include?(name_in)
+
+        name = line.split(',').first
+        line.slice!(name + ', ')
+        output << format('Name: %s    Desc: %s', name.capitalize.ljust(10), line.capitalize)
+      end
+    end
+
+    respond output.sort if output.length > 1
+  end
+
+  # Removes an exact name from the list. Only when a name was actually removed
+  # does it restart textsubs (see #restart_textsubs) so the (SL) tag goes;
+  # otherwise it says the name could not be found and leaves textsubs alone.
+  #
+  # @param name [String] lower-case character name to remove
+  # @return [void]
+  def remove_shitter(name)
+    name_removed = false
+    shit_list_array = File.readlines(@file_name)
+
+    File.open(@file_name, 'w+') do |file|
+      shit_list_array.each do |line|
+        if name.eql?(line.split(',').first)
+          name_removed = true
+          respond "Removed #{name} from your Shit List!"
+          next
+        else
+          file.write(format('%s', line))
+        end
+      end
+    end
+
+    if name_removed
+      restart_textsubs
+    else
+      respond 'Could not find in your shit list!'
+    end
+  end
+
+  def print_shit_list
+    output = [] << 'Current Shitters:'
+    File.open(@file_name, 'r') do |file|
+      file.each do |line|
+        name = line.split(',').first
+        line.slice!(name + ', ')
+        output << format('Name: %s    Desc: %s', name.capitalize.ljust(10), line.capitalize)
+      end
+    end
+
+    respond output.sort
+  end
+
+  # Empties the list, then restarts textsubs (see #restart_textsubs) so every
+  # (SL) tag goes.
+  #
+  # @return [void]
+  def clear_list
+    File.open(@file_name, 'w') {}
+
+    echo 'List cleared!'
+
+    restart_textsubs
+  end
+
+  private
+
+  # Restarts textsubs so it rereads the list: textsubs tags the listed names
+  # only when it starts, so without a restart an added name goes untagged and
+  # a removed or cleared one keeps its (SL) tag until textsubs next starts.
+  # Does nothing unless integrate_shit_list_with_textsubs is on and textsubs
+  # is running (a textsubs that is not running reads the list when it starts).
+  #
+  # @return [void]
+  def restart_textsubs
+    return unless get_settings.integrate_shit_list_with_textsubs && Script.running?('textsubs')
+
+    stop_script('textsubs')
+    pause 2
+    start_script('textsubs')
+  end
+end
+
+ShitListRecorder.new

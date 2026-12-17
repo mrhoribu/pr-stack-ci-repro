@@ -1,0 +1,35 @@
+---
+hunting_info:
+- :zone:
+  #- fuligin_moths_velatohr
+  - intercessor
+  - assassins
+  - cabalist
+  args:
+  - d0
+  - back
+  :duration: 25
+  stop_on:
+  - Large Edged
+  - Bow
+  # after:
+  # - burgle start
+
+# eva parry shield
+stance_override: 100 2 100
+
+weapon_training:
+  Twohanded Edged: war sword
+  Large Edged: war sword
+  Staves: nightstick
+  Twohanded Blunt: bar mace
+  Large Blunt: sledgehammer
+  Small Blunt: cudgel
+  Bow: cypress bow
+  Slings: staff sling
+dance_skill: Large Edged
+
+aiming_trainables:
+- Staves
+- Small Blunt
+training_abilities:

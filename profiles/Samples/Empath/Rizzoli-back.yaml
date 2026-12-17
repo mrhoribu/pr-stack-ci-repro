@@ -1,0 +1,56 @@
+---
+hunting_info:
+- :zone:
+  - mountain_giants
+  - dragon_priests
+  args:
+  - d0
+  - construct
+  :duration: 30
+  stop_on_low:
+  #- Empathy
+  - Targeted Magic
+  - Athletics
+
+buff_spells:
+  Heal:
+    recast: 2
+    mana: 15
+    cambrinth:
+    - 15
+    - 15
+  Iron Constitution:
+    mana: 30
+    cambrinth:
+    - 25
+    - 25
+  Refresh:
+    mana: 30
+    cambrinth:
+    - 25
+    - 25
+  Aggressive Stance:
+    mana: 30
+    cambrinth:
+    - 25
+    - 25
+  Tranquility:
+    mana: 30
+    cambrinth:
+    - 30
+  Mental Focus:
+    mana: 30
+    cambrinth:
+    - 25
+    - 25
+offensive_spells:
+
+cycle_armors:
+  Brigandine:
+  - scale sleeves
+  Plate Armor:
+  - light sleeves
+  Chain Armor:
+  - ring sleeves
+  # Light Armor:
+  # - padded sleeves

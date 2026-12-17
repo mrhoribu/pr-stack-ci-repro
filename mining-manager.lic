@@ -1,0 +1,14 @@
+=begin
+  Documentation: https://elanthipedia.play.net/Lich_script_repository#mining-manager
+=end
+
+class MiningManager
+  def initialize
+    loop do
+      DRC.wait_for_script_to_complete('mining-buddy')
+      DRC.wait_for_script_to_complete('sell-loot')
+    end
+  end
+end
+
+MiningManager.new

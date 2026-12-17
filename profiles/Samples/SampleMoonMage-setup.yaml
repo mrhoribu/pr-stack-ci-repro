@@ -1,0 +1,164 @@
+---
+# https://elanthipedia.play.net/Moon_mage#Circle_Requirements
+# 4 Magics: Augmentation, Attunement, Arcana, Targeted Magic/Debilitation (Does not include Lunar Magic or Astrology)
+# 4 Survivals: Perception, Athletics, Evasion, Skinning (Does not include Thievery)
+# 3 Lores: Appraisal, Tactics, Mechanical Lore (Does not include Scholarship)
+# 2 Additional: Astrology, Scholarship
+
+# High-level example YAMLS:
+#  - Crannach
+#  - Jardani
+
+# TUTORIAL
+# https://github.com/elanthia-online/dr-scripts/wiki/Moon-Mage-Tutorials
+
+# It is recommended to get a target or debilitation spell for your second circle. (e.g. Dinazen Olkar or Calm)
+# Please see the 'offensive_spells:' setting below for a commented (unused) example. Uncomment to begin usage (remove #'s).
+
+# Eventually you will need to train 3 more Magics to circle (for a total of 7)
+# Eventually you will need to train 1 more Survival to circle (for a total of 5)
+
+# Hunting settings
+training_manager_hunting_priority: true
+training_manager_priority_skills:
+- Heavy Thrown
+- Shield Usage
+hunting_info:
+- :zone: rats
+  stop_on:
+  - Heavy Thrown
+  - Shield Usage
+  - Evasion
+  - Skinning
+  - Tactics
+
+# Gear settings
+gear:
+# - :adjective: example
+#   :name: gear
+#   :hinders_lockpicking: false
+#   :is_worn: true
+- :adjective: rugged
+  :name: gloves
+  :hinders_lockpicking: true
+  :is_worn: true
+- :adjective: rugged
+  :name: leathers
+  :hinders_lockpicking: false
+  :is_worn: true
+- :adjective: rugged
+  :name: cowl
+  :hinders_lockpicking: true
+  :is_worn: true
+- :adjective: target
+  :name: shield
+  :hinders_lockpicking: true
+  :is_worn: true
+- :adjective: parry
+  :name: stick
+  :hinders_lockpicking: false
+  :is_worn: true
+- :adjective: brass
+  :name: knuckles
+  :hinders_lockpicking: true
+  :is_worn: true
+- :adjective: elbow
+  :name: spikes
+  :hinders_lockpicking: false
+  :is_worn: true
+- :adjective: pine-handled
+  :name: sledgehammer
+  :hinders_lockpicking: false
+  :is_worn: false
+gear_sets:
+  standard:
+  - rugged leathers
+  - rugged cowl
+  - rugged gloves
+  - target shield
+  - parry stick
+  - brass knuckles
+  - elbow spikes
+
+# Combat settings
+
+# Uncomment (remove #'s) to train Targeted Magic/Debilitation with the listed spells (or change to use different spells).
+offensive_spells:
+#  - skill: Targeted Magic
+#    name: Dinazen Olkar
+#    abbrev: do
+#    cast_only_to_train: true
+#    mana: 2
+#  - skill: Debilitation
+#    name: Calm
+#    abbrev: calm
+#    mana: 1
+#    harmless: true
+
+buff_spells:
+  Shadows:
+    abbrev: shadows
+    recast: 1
+    mana: 1
+    cambrinth:
+    - 1
+
+dance_skill: Large Blunt
+training_abilities:
+  Stealth: 60
+  Tactics: 20
+  PercMana: 240
+  Hunt: 80
+
+weapon_training:
+  Brawling: ''
+  Heavy Thrown: pine-handled sledgehammer
+  Large Blunt: pine-handled sledgehammer
+priority_weapons:
+  - Brawling
+  - Heavy Thrown
+use_stealth_attacks: true
+
+skinning:
+  skin: true
+  arrange_all: false
+  arrange_count: 0
+  tie_bundle: true
+
+# Non-combat settings
+exp_timers:
+  Astrology: 200
+  Attunement: 130
+
+crossing_training:
+- Astrology
+- Augmentation
+- Scholarship
+- Attunement
+- Appraisal
+- Athletics
+- Perception
+- Mechanical Lore
+
+# Astrology settings
+# divination_bones_storage:
+#   container: forging kit
+#   tied: false
+# astrology_training:
+# - observe
+# - rtr
+# astral_plane_training:
+#   train_destination: Shard
+#   train_source: Crossing
+# astrology_use_full_pools: false # Helps maximize tool bonding rate when using max pools
+have_telescope: false
+
+safe_room: 19162
+
+training_spells:
+  Augmentation:
+    abbrev: shadows
+cambrinth: cambrinth ring
+cambrinth_cap: 5
+favor_god: Meraud
+favor_goal: 10

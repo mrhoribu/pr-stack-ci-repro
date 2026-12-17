@@ -1,0 +1,39 @@
+=begin
+  Prays to Chadatru at the hometown altar, once per hour.
+
+  Paladins only. Walks to the chadatru_altar room for your hometown, kneels and
+  prays. Exits with a message if the hometown has no altar in base-theurgy.yaml.
+=end
+
+class PrayChadatru
+  def initialize
+    hometown = get_settings.hometown
+    cooldown = 3600 # every hour
+    last = UserVars.chadatru_prayer_last ||= Time.now
+    altar = get_data('theurgy')[hometown]['chadatru_altar']['id']
+
+    check_chadatru(hometown, cooldown, last, altar)
+  end
+
+  def check_chadatru(hometown, cooldown, last, altar)
+    return unless DRStats.paladin?
+    return unless (Time.now - last) > cooldown
+
+    if altar.nil?
+      DRC.message "***CHADATRU PRAYER SUPPORT NOT YET IMPLEMENTED IN #{hometown}, REMOVING CHADATRU PRAYER***"
+      exit
+    end
+
+    DRCT.walk_to(altar)
+
+    DRC.bput('kneel', 'You kneel', 'You are already', 'You rise')
+    case DRC.bput('pray chadatru', 'As you kneel', 'decide it would be inappropriate')
+    when 'As you kneel'
+      waitfor('soothing sensation washes over your soul')
+    end
+
+    UserVars.chadatru_prayer_last = Time.now
+  end
+end
+
+PrayChadatru.new

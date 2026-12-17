@@ -1,0 +1,94 @@
+=begin
+  Documentation: https://elanthipedia.play.net/Lich_script_repository#avtalia
+=end
+
+no_kill_all
+no_pause_all
+
+### Avtalia defines an UserVars listing items in your avtalia_array.
+### Each cambrinth has a value representing how much mana is available
+### as well as how fresh the reading is.  It can be used by other scripts as-needed
+
+class Avtalia
+  def initialize
+    arg_definitions = [
+      [
+        { name: 'window', regex: /window/i, optional: true, description: 'Toggle a window for Avtalia updates. (Alternatively, set avtalia_window: true in your YAML.)' },
+      ]
+    ]
+
+    @args = parse_args(arg_definitions)
+    @settings = get_settings
+    @avtalia_array = @settings.avtalia_array
+    @window = @args.window || @settings.avtalia_window
+    exit if @avtalia_array.empty?
+    if @window
+      if $frontend == 'genie' # fix genie bullshit
+        _respond("<streamWindow id='avtaliaWindow' title='avtaliaWindow' location='center' save='true' />")
+        echo('Be sure to open the avtaliaWindow window if not already open.')
+      else
+        _respond("<streamWindow id='avtaliaWindow' title='Avtalia' location='center' save='true' />")
+      end
+      _respond("<exposeStream id='avtaliaWindow'/>")
+      @window_cache = nil
+    end
+    add_avtalia_flags
+    execute
+  end
+
+  def execute
+    loop do
+      pause 10
+      process_avtalia
+    end
+  end
+
+  def add_avtalia_flags
+    UserVars.avtalia = {}
+
+    @settings.avtalia_array.each do |camb|
+      first = camb['name'].split.first
+      second = camb['name'].split.last
+      short_reg = first == second ? /\b#{first}/i : /#{first}.*\b#{second}/i
+      Flags.add("avtalia-full-#{camb['name']}", /^Your.* #{short_reg} pulses brightly with Lunar energy/)
+      Flags.add("avtalia-focus-#{camb['name']}", /A.* #{short_reg}.* pulses? .+ (?<mana>\d+)/)
+      UserVars.avtalia[camb['name']] = { 'mana' => 0, 'cap' => camb['cap'], 'time_seen' => Time.now }
+    end
+  end
+
+  def process_avtalia
+    return if @avtalia_array.empty?
+
+    @avtalia_array.each do |camb|
+      if Flags["avtalia-focus-#{camb['name']}"]
+        UserVars.avtalia[camb['name']]['mana'] = Flags["avtalia-focus-#{camb['name']}"][:mana].to_i
+        UserVars.avtalia[camb['name']]['time_seen'] = Time.now
+      end
+      if Flags["avtalia-full-#{camb['name']}"]
+        UserVars.avtalia[camb['name']]['mana'] = camb['cap']
+        UserVars.avtalia[camb['name']]['time_seen'] = Time.now
+      end
+
+      Flags.reset("avtalia-full-#{camb['name']}")
+      Flags.reset("avtalia-focus-#{camb['name']}")
+    end
+
+    if @window
+      new_message = UserVars.avtalia.map { |item, stats| "#{item}: #{stats['mana']}/#{stats['cap']}" }.join("\r\n")
+      return if @window_cache == new_message
+      @window_cache = new_message
+      _respond("<clearStream id=\"avtaliaWindow\"/>\r\n")
+      _respond("<pushStream id=\"avtaliaWindow\"/>#{new_message}\r\n<popStream/>\r\n")
+    end
+  end
+end
+
+before_dying do
+  UserVars.avtalia = {}
+  get_settings.avtalia_array.each do |camb|
+    Flags.delete("avtalia-full-#{camb['name']}")
+    Flags.delete("avtalia-focus-#{camb['name']}")
+  end
+end
+
+Avtalia.new

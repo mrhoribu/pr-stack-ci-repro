@@ -1,0 +1,473 @@
+slack_username: sarvatt
+safe_room: &safe_room 12345
+repair_withdrawal_amount: 3000
+skip_last_kill: true
+use_weak_attacks: true
+health_threshold: 35
+
+use_harness_when_arcana_locked: true
+cambrinth_invoke_exact_amount: true
+
+# Hunting settings
+training_manager_hunting_priority: true
+training_manager_priority_skills:
+- Small Edged
+- Light Armor
+hunting_info:
+- :zone:
+  - warklin
+  - warklin
+  args:
+  - d1
+  stop_on:
+  - Small Edged
+  - Light Armor
+  :duration: 65
+  before:
+  - athletics
+  - pay-debt
+  - levelup
+  - go2 12345
+  - sorcery
+  - mech-lore
+  - buff om
+  - sorcery
+# Gear settings
+gear:
+# - :adjective: example
+#   :name: gear
+#   :hinders_lockpicking: false
+#   :is_worn: true
+- :adjective: rugged
+  :name: leather
+  :hinders_lockpicking: false
+  :is_worn: true
+- :adjective: scale
+  :name: helm
+  :hinders_lockpicking: true
+  :is_worn: true
+- :adjective: ring
+  :name: gloves
+  :hinders_lockpicking: true
+  :is_worn: true
+- :adjective: plate
+  :name: mask
+  :hinders_lockpicking: true
+  :is_worn: true
+- :adjective:
+  :name: sipar
+  :hinders_lockpicking: true
+  :is_worn: true
+- :adjective: parry
+  :name: stick
+  :hinders_lockpicking: false
+  :is_worn: true
+- :adjective: triple-weighted
+  :name: bola
+  :hinders_lockpicking: false
+  :is_worn: false
+- :adjective: basket-hilt
+  :name: cutlass
+  :hinders_lockpicking: false
+  :is_worn: false
+  :wield: true
+- :adjective: forest
+  :name: crossbow
+  :hinders_lockpicking: false
+  :is_worn: false
+  :tie_to: pink backpack
+- :adjective: bastard
+  :name: sword
+  :hinders_lockpicking: false
+  :is_worn: false
+  :swappable: true
+  :wield: true
+- :adjective: bar
+  :name: mace
+  :hinders_lockpicking: false
+  :is_worn: false
+  :swappable: true
+  :wield: true
+- :adjective: knitting
+  :name: needles
+  :tie_to: out belt
+gear_sets:
+  standard:
+  - rugged leather
+  - scale helm
+  - ring gloves
+  - plate mask
+  - sipar
+  - parry stick
+#  - forest crossbow
+  naked: []
+  stealing:
+#  - forest crossbow
+  - parry stick
+  swimming:
+#  - forest crossbow
+  - parry stick
+  - sipar
+
+# Combat settings
+buff_spells: &buffs
+  Minor Physical Protection:
+    abbrev: mpp
+    recast: 1
+    mana: 20
+    cambrinth:
+    - 20
+    - 20
+    - 20
+#  Ease Burden:
+#    abbrev: EASE
+#    recast: 1
+#    mana: 4
+#  Manifest Force:
+#    abbrev: maf
+#    recast: 1
+#    mana: 2
+  Major Physical Protection:
+    abbrev: mapp
+    recast: 1
+    mana: 20
+    cambrinth:
+    - 20
+    - 20
+    - 10
+  Benediction:
+    abbrev: benediction
+    recast: 1
+    mana: 20
+    cambrinth:
+    - 20
+    - 15
+  Centering:
+    abbrev: centering
+    recast: 1
+    mana: 20
+    cambrinth:
+    - 20
+    - 20
+    - 20
+#  Bless:
+#    abbrev: bless
+#    recast: 1
+#    mana: 23
+#    cambrinth:
+#    - 20
+#    - 12
+offensive_spells:
+- skill: Debilitation
+  name: Hydra Hex
+  abbrev: hyh
+  recast: 0
+  mana: 13
+  cyclic: true
+  cast: cast malediction offense
+  expire: The deadening murk around you subsides
+  harmless: true
+- skill: Debilitation
+  name: Soul Sickness
+  abbrev: sick
+  mana: 12
+  harmless: true
+  cast_only_to_train: true
+  expire: The spiritual weight lifts off
+- skill: Targeted Magic
+  name: Fire of Ushnish
+  abbrev: fou
+  mana: 50
+  min_threshold: 3
+  harmless: false
+  cast: cast creature
+- skill: Targeted Magic
+  name: Fists of Faenella
+  abbrev: ff
+  mana: 24
+  max_threshold: 2
+  cast_only_to_train: true
+
+training_abilities:
+#  Stealth: 30
+#  Tactics: 60
+  Hunt: 90
+  Perc: 60
+  App Quick: 80
+  Meraud: 3900
+#  Collect: 220
+  Pray: 610
+  PrayerMat: 612
+weapon_training:
+  Small Edged: basket-hilt cutlass
+  Brawling: ''
+#  Crossbow: forest crossbow
+  Light Thrown: triple-weighted bola
+  Small Blunt: triple-weighted bola
+  Large Blunt: bar mace
+  Twohanded Blunt: bar mace
+  Large Edged: bastard sword
+  Twohanded Edged: bastard sword 
+dance_skill: Small Edged
+dance_actions:
+- circle
+- bob
+- feint
+- weave
+- gouge
+- analyze
+skinning:
+  skin: true
+  arrange_all: false
+  arrange_count: 0
+  tie_bundle: true
+
+#boxes_on_hand: 2
+box_loot_limit: 1
+
+hunting_buddies:
+- Ciendrech
+- Anshelm
+- Haruhiko
+- Skraath
+- Glinganklee
+- Banner
+- Msaia
+- Barder
+- Missah
+- Gabellia
+- Thorn
+- Embrace
+
+waggle_sets:
+  default:
+    << : *buffs
+#  prehunt_buffs:
+#    << : *buffs
+  town-training:
+    Ghost Shroud:
+      abbrev: GHS
+      cyclic: true
+      mana: 17
+#  fuckinghand:
+#    Protection from Evil:
+#      abbrev: pfe
+#      mana: 20
+  om:
+    Persistence of Mana:
+      abbrev: POM
+      recast: -1
+      cast: touch orb
+      mana: 500
+      ritual: true
+      focus: gold armband
+      worn_focus: true
+    Glythtide's Gift:
+      abbrev: gg
+      recast: -1
+      mana: 45
+      cambrinth:
+      - 20
+      - 20
+      cast: touch orb
+    Murrula's Flames:
+      abbrev: mf
+      recast: -1
+      cast: touch orb
+      mana: 430
+      ritual: true
+      focus: gold armband
+      worn_focus: true
+    Shield of Light:
+      abbrev: sol
+      recast: -1
+      mana: 30
+      cambrinth:
+      - 20
+      - 20
+      cast: touch orb
+  rezz:
+    Resurrection:
+      abbrev: rezz
+      mana: 30
+    Rejuvenation:
+      abbrev: rejuv
+      mana: 10
+      prep_time: 10
+      cambrinth:
+      - 15
+      - 15
+
+crossing_training:
+- Theurgy
+- Sorcery
+#- Augmentation - symb harness covers it
+- Attunement
+- Warding
+- Perception
+- Utility
+- Outdoorsmanship
+- Athletics
+#- Scholarship
+#- Appraisal
+- Mechanical Lore
+- First Aid
+#- Outfitting
+#- Thievery
+#- Locksmithing
+
+training_spells:
+  Utility:
+    abbrev: dr
+    symbiosis: true
+  Warding:
+    abbrev: mpp
+    symbiosis: true
+combat_spell_training:
+#  Augmentation:
+#    abbrev: mapp
+#    use_auto_mana: true
+#    symbiosis: true
+  Warding:
+    abbrev: mpp
+    symbiosis: true
+    use_auto_mana: true
+  Utility:
+    abbrev: dr
+    symbiosis: true
+    use_auto_mana: true
+loot_additions:
+- witch ball
+- license
+- map
+- writ
+- permit
+- pass
+- profile
+- crossbow bolt
+- crossbow bolts
+loot_subtractions:
+- arrow
+- arrows
+- rock
+- rocks
+- shard
+- shards
+- bolt
+- bolts
+
+
+cambrinth: crows
+cambrinth_cap: 50
+favor_goal: 50
+favor_god: Tamsine
+last_rites: true
+osrel_no_harness: true
+osrel_amount: 15
+water_holder: chalice
+flint_lighter: cutlass
+theurgy_supply_container: satchel
+appraisal_training:
+- gear
+- art
+
+storage_containers:
+- backpack
+- satchel
+- sheath
+- quiver
+sell_loot_pouch: true
+sell_loot_bundle: true
+full_pouch_container: backpack
+spare_gem_pouch_container: satchel
+gem_pouch_adjective: black
+
+empty_hunting_room_messages:
+- Anyone?
+
+safe_room_empaths:
+- name: Bob
+  id: 9999
+- name: Dick
+  id: 8888
+- name: Harry
+  id: 7777
+saferoom_health_threshold: 10
+status_monitor_no_window: true
+quit_on_status_warning: false
+listen: true
+repair_every: 6
+repair_timer:
+prep_scaling_factor: 0.80
+prehunt_buffing_room: *safe_room
+
+lockpick_room_id: 12347
+picking_box_source: satchel
+picking_pet_box_source: backpack
+stop_pick_on_mindlock: true
+use_lockpick_ring: false
+always_pick_blind: false
+skip_lockpick_ring_refill: true
+lockpick_type: stout
+harvest_traps: false
+
+#use_stealth_attacks: true
+dont_stalk: true
+
+textbook: true
+textbook_type: cookbook
+
+dump_junk: true
+
+ignored_npcs:
+- wolf
+- raccoon
+- owl
+- goat
+- Brokk
+- watchsoul
+
+crossing_training_sorcery_room: *safe_room
+
+outfitting_tools:
+- knitting needles
+outfitting_belt:
+  name: outfitter's belt
+  items:
+    - knitting needles
+
+restock:
+  bolt:
+    quantity: 30
+#  wine:
+#    name: red wine
+#    size: 1
+#    stackable: false
+#    room: 19073
+#    price: 250
+#    quantity: 2
+
+prayer_mat: prayer mat
+
+crossing_training_sorcery:
+  symbiosis: true
+  abbrev: pg
+  mana: 15
+
+immortal_aspect: wolf
+crafting_container: satchel
+
+status_monitor_respond: false
+status_monitor_no_window: true
+
+cambrinth_num_charges: 3
+
+crafting_training_spells:
+  Utility:
+    abbrev: dr
+    symbiosis: true
+    mana: 15
+  Warding:
+    abbrev: mpp
+    symbiosis: true
+    mana: 15

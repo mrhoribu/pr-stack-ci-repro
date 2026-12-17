@@ -1,0 +1,139 @@
+=begin
+  Documentation: https://elanthipedia.play.net/Lich_script_repository#empathylink
+=end
+
+class Empathylink
+  def initialize
+    if UserVars.empathylink.nil?
+      UserVars.empathylink = Hash.new
+    end
+    settings = get_settings
+    @buddies = settings.hunting_buddies
+    @use_hodierna = settings.has_hodierna
+    noheal = settings.noheal_empathylink
+    populate_noheal_list(noheal)
+    in_room = DRRoom.pcs
+    while true
+      in_room.each do |target|
+        if should_heal?(target)
+          touch(target)
+        end
+      end
+      pause 0.5
+      in_room = DRRoom.pcs
+    end
+  end
+
+  def populate_noheal_list(noheal)
+    ### This setting is to never heal the people listed here even if on
+    ### hunting_buddies list.
+    noheal.each do |no_heal|
+      UserVars.empathylink[no_heal] = 2496928411
+    end
+  end
+
+  def should_heal?(target)
+    now = Time.now.to_i
+    heal_time = UserVars.empathylink[target]
+    if heal_time.nil? or now > heal_time and Script.running?('combat-trainer')
+      pause 5
+      if DRRoom.pcs.include?(target) and @buddies.include?(target)
+        # echo "Should heal #{target}"
+        return true
+      end
+    end
+    # echo "Shouldn't heal #{target}"
+    return false
+  end
+
+  def touch(target)
+    # Pause other scripts through the shared safe-pause lock ($safe_pause_lock)
+    # so a combat script cannot pause us mid-heal while we have it paused. The
+    # old approach called pause_script('combat-trainer') directly, outside that
+    # lock: if combat-trainer's own safe_pause_list paused empathylink between
+    # p_script and u_script, each ended up pausing the other and neither could
+    # unpause, deadlocking every script and freezing the character. safe_pause_list
+    # makes the two pause requests mutually exclusive, and the ensure guarantees
+    # the unpause (and lock release) even if a heal command raises.
+    until (scripts_to_unpause = DRC.safe_pause_list)
+      echo('Cannot pause, trying again in 5 seconds.')
+      pause 5
+    end
+
+    begin
+      waitrt?
+      case DRC.bput("touch #{target}",
+                    "You touch",
+                    "You lay your hand on",
+                    "Touch what",
+                    "I could not find",
+                    "You rest your hand on")
+      when 'You touch', 'You lay your hand on', 'You rest your hand on'
+        if @use_hodierna == true
+          hodierna_heal_patient(target)
+        else
+          heal_patient(target)
+        end
+      when 'Touch what', 'I could not find'
+        DRC.message("Failed to establish link with #{target}")
+        UserVars.empathylink[target] = Time.now.to_i + 1800 # Put them on hold for 30m
+      end
+    ensure
+      DRC.safe_unpause_list(scripts_to_unpause)
+    end
+  end
+
+  def hodierna_heal_patient(target)
+    DRC.message("In hodierna healing patient")
+    case DRC.bput("link #{target} persistent",
+                  'gradually strengthening the fragile diagnostic link',
+                  'I could not find',
+                  'You have not established an empathic link',
+                  'You already have a persistent empathic link')
+    when 'gradually strengthening the fragile diagnostic link', 'You already have a persistent empathic link'
+      DRC.message("Empathically linked to #{target}.")
+      case DRC.bput("link #{target} hodierna",
+                    'begins to seep through the connection',
+                    'I could not find',
+                    'You have not established an empathic link',
+                    'the diagnostic link is too fragile',
+                    'your empathy is not sufficient to sustain another manifestation',
+                    'You sense that you already have such a connection')
+      when 'begins to seep through the connection', 'You sense that you already have such a connection'
+        DRC.message("Established link of Hodierna with #{target}")
+        UserVars.empathylink[target] = Time.now.to_i + 1800 # Put them on hold for 30m
+      when 'your empathy is not sufficient to sustain another manifestation'
+        DRC.message("Not enough empathy to sustain another link of Hodierna, skipping #{target} for now")
+        UserVars.empathylink[target] = Time.now.to_i + 300 # Put them on hold for 5m
+      else
+        DRC.message("Failed to establish link Hodierna with #{target}")
+        UserVars.empathylink[target] = Time.now.to_i + 300 # Put them on hold for 5m
+      end
+    else
+      DRC.message("Failing to establish Link Persistent with #{target}")
+      UserVars.empathylink[target] = Time.now.to_i + 300 # Put them on hold for 5m
+    end
+  end
+
+  def heal_patient(target)
+    DRC.message("In healing patient")
+    case DRC.bput("transfer #{target} all",
+                  'You feel the transfer beginning',
+                  'What do you want to get',
+                  'You have not established an empathic link',
+                  'You already have',
+                  'You sense that you already have such a connection',
+                  'is not wounded in that location')
+    when 'You feel the transfer beginning'
+      DRC.message("Established healing with #{target}")
+      UserVars.empathylink[target] = Time.now.to_i + 300 # Put them on hold for 5m
+    when 'is not wounded in that location'
+      DRC.message("No wounds on #{target}")
+      UserVars.empathylink[target] = Time.now.to_i + 300 # Put them on hold for 5m
+    else
+      DRC.message("Failed to establish healing with #{target}")
+      UserVars.empathylink[target] = Time.now.to_i + 1800 # Put them on hold for 30m
+    end
+  end
+end
+Empathylink.new

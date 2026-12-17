@@ -1,0 +1,679 @@
+---
+hometown: Shard
+repair_town: Hibarnhvidar
+slack_username: Name
+quit_on_status_warning: false
+status_monitor_no_window: true
+favor_god: Hav'roth
+favor_goal: 20 
+saferoom_health_threshold: 15
+depart_on_death: false  
+health_threshold: 65
+repair_withdrawal_amount: 30000
+repair_timer: 21600 # Repair once every 6 hours
+repair_every: .inf # Infinity
+dump_junk: true
+
+default_stance: 100 0 88
+
+###############
+# Safe Room
+###############
+safe_room: &safe_room #####
+braid_item: grass
+listen: true
+listen_observe: true
+
+###############
+# T2
+###############
+training_list:
+# private training script
+- skill:
+  - Empathy
+  - Targeted Magic
+  - Debilitation
+  - Evasion
+  - Stealth
+  start: 34
+  scripts:
+  - go2 ####
+  - buff boxes
+  - buff prebuff
+  - buff abs
+  - hunting-buddy boxes
+  - go2 ####
+  - buff prebuff
+  - hunting-buddy main
+  - rem gol
+  - go2 ####
+  - buff abs
+  - hunting-buddy weapons
+  - rem abs
+  - athletics wyvern
+  - go2 ####
+  - first-aid
+  - first-aid
+  - go2 ####
+  - mech-lore
+  - bitchin-pick # private locksmithing script
+  - steal
+  - sloot shard # private selling script
+
+###############
+# Magic
+###############
+ic: &ic
+  Iron Constitution:
+    mana: 20
+    cambrinth:
+    - 20
+    - 20
+    - 20
+    - 20
+ags: &ags
+  Aggressive Stance:
+    mana: 20
+    cambrinth:
+    - 20
+    - 20
+    - 20
+    - 20
+em: &em
+  Earth Meld:
+    recast: 2
+    mana: 20
+    cambrinth:
+    - 20
+    - 20
+    - 20
+    - 20
+mef: &mef
+  Mental Focus:
+    mana: 20
+    cambrinth:
+    - 20
+    - 20
+    - 20
+    - 20
+vig: &vig
+  Vigor:
+    mana: 20
+    cambrinth:
+    - 20
+    - 20
+    - 20
+    - 20
+vigpet: &vigpet
+  Vigor:
+    pet_type: warrior
+    recast_every: 2100 # 35 minutes
+    cast: cast warrior
+    mana: 20
+    cambrinth:
+    - 20
+    - 20
+    - 20
+    - 20
+tranq: &tranq
+  Tranquility:
+    mana: 20
+    cambrinth:
+    - 20
+    - 20
+    - 20
+    - 20
+gol: &gol
+  Gift of Life:
+    mana: 20
+    cambrinth:
+    - 20
+    - 20
+    - 20
+    - 20
+ref: &ref
+  Refresh: 
+    mana: 20
+    cambrinth:
+    - 20
+    - 20
+    - 20
+    - 20
+maf: &maf
+  Manifest Force:
+    prep_time: 8
+    mana: 10
+    cambrinth:
+    - 20
+    prep_time: 3
+lw: &lw
+  Lay Ward: 
+    mana: 20
+    cambrinth:
+    - 20
+    - 20
+    - 20
+    - 20
+heal: &heal
+  Heal:
+    abbrev: heal
+    recast: 2
+    mana: 20
+    cambrinth:
+    - 20
+    - 20
+    - 20
+    - 20
+abs: &abs
+  Absolution:
+    recast: 5
+    mana: 600
+    focus: tree statuette
+    worn_focus: false
+pop: &pop
+  Perseverance of Peri'el:
+    recast: 5
+    mana: 600
+    focus: tree statuette
+    worn_focus: false
+cos: &cos
+  Circle of Sympathy:
+    recast: 99
+    mana: 600
+    focus: tree statuette
+    worn_focus: false
+gs: &gs
+  Guardian Spirit:
+    abbrev: gs
+    mana: 10
+    recast: 0
+    cyclic: true
+    cast: cast #custom
+    command: warrior to behavior aggressive
+    expire: appears suddenly less real
+reg: &reg
+  Regnerate:
+    mana: 15
+inn: &inn
+  Innocence:
+    abbrev: inno
+    recast: 0
+    mana: 20
+    cambrinth:
+    - 20
+    - 20
+    - 20
+    - 20
+awk: &awk
+  Awaken:
+    abbrev: awaken
+    recast: -1
+    mana: 20
+    cambrinth:
+    - 20
+    - 20
+    - 20
+    - 20
+sub: &sub
+  Substratum:
+    abbrev: my tattoo
+    prep: invoke
+    recast: 1
+    cambrinth:
+    - 20
+    - 20
+    - 20
+    - 20
+    - 15
+fp: &fp
+  Flush Poison:
+    abbrev: fp
+    mana: 20
+    cambrinth:
+    - 20
+    - 20
+    - 20
+    - 20
+
+# Combat settings
+offensive_spells:
+- skill: Targeted Magic
+  name: Paralysis
+  cast_only_to_train: true
+  use_stealth: true
+  harmless: true
+  mana: 15
+  cambrinth:
+  - 15
+- skill: Debilitation
+  name: Lethargy
+  max_threshold: 2
+  cast_only_to_train: true
+  use_stealth: true
+  harmless: true
+  mana: 15
+  cambrinth:
+  - 15
+- skill: Debilitation
+  name: Nissa's Binding
+  cast_only_to_train: true
+  use_stealth: true
+  min_threshold: 3
+  cast: cast creature
+  harmless: true
+  mana: 20
+- skill: Sorcery
+  name: Tingle
+  cast_only_to_train: true
+  harmless: true
+  mana: 23
+
+buffs: &buffs
+  << : *em
+  << : *ic
+  << : *ags
+  << : *pop
+  << : *fp
+  << : *vig
+  << : *tranq
+  << : *heal
+  << : *sub
+  
+buff_spells: &buff_spells
+  << : *gs
+  << : *vigpet
+  << : *buffs
+
+waggle_sets:
+  default:
+    << : *buffs
+  prebuff:
+    << : *buffs
+  boxes:
+    << : *ic
+    << : *ags
+    << : *heal
+  gol:
+    << : *gol
+  weapons:
+    << : *ref
+    << : *abs
+    << : *heal
+  healing:
+    << : *mef
+    << : *gol
+  heal:
+    << : *heal
+  abs:
+    << : *abs
+  cos:
+    << : *cos
+  pop:
+    << : *pop
+  maf:
+    << : *maf
+  lw:
+    << : *lw
+  sub:
+    << : *sub
+  awk:
+    << : *awk
+  bpet:
+    << : *vigpet
+  pvp:
+    << : *em
+    << : *ic
+    << : *ags
+    << : *vig
+    << : *tranq
+    << : *heal
+    << : *maf
+    << : *mef
+    << : *pop
+    << : *awk
+    << : *sub
+
+combat_spell_training: &cst
+  Warding:
+    abbrev: maf
+    symbiosis: true
+    cast: cast
+    mana: 15
+    cambrinth:
+    - 15
+    - 15
+  Utility:
+    abbrev: hw
+    symbiosis: true
+    cast: cast chest
+    mana: 15
+    cambrinth:
+    - 15
+    - 15
+  #Augmentation:
+    #abbrev: refresh
+    #symbiosis: true
+    #cast: cast
+    #mana: 15
+    #cambrinth:
+    #- 15
+    #- 15
+
+use_harness_when_arcana_locked: true
+dedicated_camb_use: spell
+waggle_force_cambrinth: false
+buff_spells_force_cambrinth: false
+train_with_spells: true
+use_research: false
+cambrinth: prism
+stored_cambrinth: false
+prep_scaling_factor: 0.85
+cambrinth_cap: 108
+
+###############
+# Combat Trainer
+###############
+buff_nonspells:
+  support warrior: 30 # private ct edit
+
+training_abilities:
+  App Quick: 60
+  Perc: 60
+  Hunt: 120
+  Locks: 60
+  Analyze: 120
+  Perc Health: 120
+  Collect: 120
+  Recall: 1800
+
+dance_actions:
+- circle
+- bob
+- weave
+- shove
+
+###############
+# Empath
+###############
+manipulate_only_to_train: true
+manipulate_threshold: 2
+heal_spell_mana_threshold: 30
+empath_healing:
+  VH:
+  - 10
+  - 10
+  - 10
+  - 10
+
+###############
+# Weapons
+###############
+combat_trainer_target_increment: 3
+combat_trainer_action_count: 10
+priority_defense: Evasion
+use_stealth_attacks: false
+use_weak_attacks: true
+dont_stalk: true
+weapon_training:
+  Brawling: ''
+  Light Thrown: bola
+  Heavy Thrown: light spear
+  Small Edged: scimitar
+  Large Edged: sword
+  Twohanded Edged: sword
+  Small Blunt: bola
+  Large Blunt: mace
+  Twohanded Blunt: mace
+  Polearms: light spear
+  Staves: nightstick
+  Offhand Weapon: bola
+dance_skill: Brawling
+priority_weapons:
+- Light Thrown
+- Heavy Thrown
+###############
+# Looting
+###############
+storage_containers:
+- backpack
+- bag
+- haversack
+
+loot_subtractions:
+- arrow
+- arrows
+- rock
+- rocks
+loot_additions:
+- tooth
+loot_specials:
+- name: jadeite stones
+  bag: backpack
+- name: kyanite stones
+  bag: backpack
+- name: cigar
+  bag: backpack
+- name: cigarillo
+  bag: backpack
+skinning:
+  skin: true
+  arrange_all: false
+  arrange_count: 0
+  tie_bundle: true
+
+###############
+# Hunting Buddy
+###############
+ignored_npcs:
+- Brokk
+- warrior
+- zombie
+
+###############
+# Script Gear
+###############
+footwear: sandals
+textbook: true
+textbook_type: self book
+
+###############
+# Athletics
+###############
+athletics_outdoorsmanship_rooms: 
+- #####
+- #####
+- #####
+- #####
+- #####
+- #####
+- #####
+
+###############
+# Selling
+###############
+gem_pouch_adjective: suede
+spare_gem_pouch_container: backpack
+full_pouch_container: haversack
+sell_loot_pouch: false
+storage_containers:
+- backpack
+- satchel
+- haversack
+
+###############
+# Stealing
+###############
+hide_to_steal: true
+bin_stolen: false
+stealing_bag: carryall
+stealing_towns:
+- Crossing
+- Arthe Dale
+- Tiger Clan
+- Dirge
+- Knife Clan
+- Shard
+- Horse Clan
+- Leth Deriel
+
+###############
+# Locksmithing
+###############
+box_loot_limit: 10
+box_hunt_minimum: 1
+picking_pet_boxes_on_hand: 8 # Private script
+lockpick_room_id: *safe_room
+use_lockpick_ring: true
+skip_lockpick_ring_refill: false
+lockpick_ignore_diffi1culty: false
+stop_pick_on_mindlock: true
+harvest_traps: false
+picking_pet_box_source: bag
+picking_box_source: backpack
+picking_box_storage: backpack
+lockpick_type: stout iron
+lockpick_dismantle:
+lockpick_buffs:
+
+###############
+# Crafting
+###############
+outfitting_room: *safe_room
+engineering_room: *safe_room
+train_workorders:
+- Tailoring
+- Shaping
+- Blacksmithing
+crafting_container: bag
+forging_belt:
+  name: forger belt
+  items:
+    - ball-peen hammer
+    - box-jaw tongs
+    - bellows
+    - wide shovel
+    - stirring rod
+forging_tools:
+- ball-peen hammer
+- box-jaw tongs
+- bellows
+- wide shovel
+- stirring rod
+outfitting_tools:
+- knitting needle
+shaping_tools:
+- carving knife
+- shaper
+- drawknife
+- rasp
+
+###############
+# Gear
+###############
+gear_sets:
+  standard:
+  - small shield
+  - padded hood
+  - padded mask
+  - padded gloves
+  - padded hauberk
+  - parry stick
+  - knuckles
+  - spikes
+  stealing:
+  - parry stick
+  naked: []
+ 
+gear:
+# ARMOR
+- :adjective: small
+  :name: shield
+  :is_worn: true
+- :adjective: padded
+  :name: hood
+  :hinders_lockpicking: true
+  :is_worn: true
+- :adjective: padded
+  :name: mask
+  :hinders_lockpicking: true
+  :is_worn: true
+- :adjective: padded
+  :name: gloves
+  :hinders_lockpicking: true
+  :is_worn: true
+- :adjective: padded
+  :name: hauberk
+  :hinders_lockpicking: true
+  :is_worn: true
+- :name: sallet
+  :hinders_lockpicking: true
+  :is_worn: true
+- :adjective: scale
+  :name: vambraces
+  :hinders_lockpicking: true
+  :is_worn: true
+- :adjective: scale
+  :name: gloves
+  :hinders_lockpicking: true
+  :is_worn: true
+- :adjective: ring
+  :name: robe
+  :hinders_lockpicking: true
+  :is_worn: true
+#BRAWLING
+- :adjective: parry
+  :name: stick
+  :hinders_lockpicking: true
+  :is_worn: true
+- :name: knuckles
+  :hinders_lockpicking: true
+  :is_worn: true
+- :name: spikes
+  :hinders_lockpicking: true
+  :is_worn: true
+#WEAPONS
+- :name: sword
+  :wield: true
+  :swappable: true
+- :name: mace
+  :wield: true
+  :lodges: true
+  :swappable: true
+- :adjective: throwing
+  :name: spike
+  :wield: true
+  :lodges: true
+  :swappable: true
+- :name: bola
+  :wield: true
+  :lodges: false
+- :adjective: light
+  :name: spear
+  :wield: true
+  :lodges: true
+- :name: nightstick
+  :wield: true
+
+###############
+# Scrolls
+###############
+scroll_stackers:
+- tome
+- folio
+- booklet
+- notebook
+- scroll.case
+- binder
+- papers
+discard_scrolls:
+- Burden
+- Dispel
+- Ease Burden
+- Gauge Flow
+- Imbue
+- Lay Ward
+- Manifest Force
+- Seal Cambrinth
+- Strange Arrow
+- Rite of Contrition
+- Rite of Grace

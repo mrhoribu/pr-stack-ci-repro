@@ -1,0 +1,102 @@
+=begin
+Elanthipedia: https://elanthipedia.play.net/Lich_script_repository#faskinner
+
+# trainer noun should match exactly
+fa_skinning_trainer: crocodile
+
+# Options:  First Aid, Skinning, Both or leave blank for whichever happens first
+fa_skinning_priority: Skinning
+=end
+
+class FaSkinner
+  def initialize
+    @settings = get_settings
+    @training_spells = @settings.crafting_training_spells
+    @priority = @settings.fa_skinning_priority
+    @trainer = @settings.fa_skinning_trainer
+    @trainer_container = @settings.fa_skinning_trainer_container
+    @knife = @settings.fa_skinning_knife
+    @knife_container = @settings.fa_skinning_knife_container
+    @target_mindstate = @settings.fa_skinning_mindstate_target
+
+    EquipmentManager.new.empty_hands
+
+    get_item(@trainer, @trainer_container) if @trainer
+    get_item(@knife, @knife_container) if @knife
+
+    if @priority == 'First Aid' && DRSkill.getxp('First Aid') < @target_mindstate
+      until DRSkill.getxp('First Aid') >= @target_mindstate
+        train_skills
+      end
+      echo("Exiting because First Aid locked!")
+    elsif @priority == 'Skinning' && DRSkill.getxp('Skinning') < @target_mindstate
+      until DRSkill.getxp('Skinning') >= @target_mindstate
+        train_skills
+      end
+      echo("Exiting because Skinning target reached!")
+    elsif @priority == 'Both' || @priority == 'both'
+      until DRSkill.getxp('First Aid') >= @target_mindstate && DRSkill.getxp('Skinning') >= @target_mindstate
+        train_skills
+      end
+      echo("Exiting because First Aid AND Skinning target reached!")
+    else
+      until DRSkill.getxp('First Aid') >= @target_mindstate || DRSkill.getxp('Skinning') >= @target_mindstate
+        train_skills
+      end
+      echo("Exiting because First Aid OR Skinning target reached!")
+    end
+
+    do_exit
+  end
+
+  def do_exit
+    DRCI.put_away_item?(@trainer, @trainer_container) if @trainer
+    DRCI.put_away_item?(@knife, @knife_container) if @knife
+    magic_cleanup
+    exit
+  end
+
+  def train_skills
+    DRCA.crafting_magic_routine(@settings)
+    case DRC.bput("skin my #{@trainer}", 'You skillfully', 'A small blue-belly crocodile with prominently', 'You must be holding', 'The leather looks frayed', 'A small fuzzy caracal with tufted ears', 'need to have a bladed instrument')
+    when /You must be holding/
+      get_item(@trainer, @trainer_container)
+    when /The leather looks frayed/
+      DRC.message("No Charges!  Try again later.")
+      do_exit
+    when /need to have a bladed instrument/
+      DRC.message("You need to either wear a skinning knife or hold a bladed weapon")
+      do_exit
+    end
+
+    DRCA.crafting_magic_routine(@settings)
+    case DRC.bput("repair my #{@trainer}", 'With some needle and thread', 'A small blue-belly crocodile with prominently', 'You must be holding', 'The leather looks frayed', 'A small fuzzy caracal with tufted ears')
+    when /You must be holding/
+      get_item(@trainer, @trainer_container)
+    when /The leather looks frayed/
+      DRC.message("No Charges!  Try again later.")
+      do_exit
+    end
+  end
+
+  def magic_cleanup
+    return if @training_spells.empty?
+
+    DRC.bput('release spell', 'You let your concentration lapse', "You aren't preparing a spell")
+    DRC.bput('release mana', 'You release all', "You aren't harnessing any mana")
+    # Do not release symbiosis as it may release the symbiosis research instead of a prepared symbioisis cast.
+  end
+
+  def get_item(item, container = nil)
+    unless DRCI.get_item_if_not_held?(item, container)
+      DRC.message("Could not get '#{item}'!")
+      do_exit
+    end
+  end
+end
+
+before_dying do
+  EquipmentManager.new.empty_hands
+end
+
+FaSkinner.new

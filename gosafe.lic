@@ -1,0 +1,14 @@
+=begin
+  walks to safe_room:
+  Usage: Put in before / after sections of yaml settings where anchors do not seem to work.
+=end
+
+class GoSafe
+  def initialize
+    settings = get_settings
+    EquipmentManager.new.empty_hands
+    fput('stow feet')
+    DRCT.walk_to settings.safe_room
+  end
+end
+GoSafe.new

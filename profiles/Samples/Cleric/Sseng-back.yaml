@@ -1,0 +1,29 @@
+---
+hunting_info:
+- :zone:
+  - intercessor
+  - fuligin_moths_velatohr
+  - cabalist
+  args:
+  - d0
+  - back
+  :duration: 60
+  stop_on:
+  - Small Edged
+  stop_on_low:
+  - Theurgy
+  - Athletics
+
+offensive_spells:
+# - name: Harm Horde
+#   harmless: true
+#   min_threshold: 2
+# - name: Harm Evil
+#   harmless: true
+#   max_threshold: 1
+#   mana: 5
+# - name: Fire of Ushnish
+#   mana: 31
+#   cast_only_to_train: true
+#   harmless: true
+#   cast: cast creatures

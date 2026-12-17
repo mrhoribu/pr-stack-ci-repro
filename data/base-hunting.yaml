@@ -1,0 +1,3760 @@
+---
+###################################################################################################
+#                                                                                                 #
+# When adding new Hunting Zones, they should be:                                                  #
+#   1. Added to the correct Province: Zoluren, Ilithi, Therengia, Forfedhdar, and Qi'Reshalia     #
+#   2. Ordered descending by min rank                                                             #
+# If a Zone already exists in another Province, name it with a prefix denoting this by either     #
+#  an adjective such as "goblins_shaman" instead of "goblins"; if not possible, the abbreviated   #
+#  province in which they are located, i.e., forf_goblins.                                        #
+#   * More detail is better. Grandfathered names are being kept.                                  #
+#                                                                                                 #
+# Each Hunting Zone should use the following commented format:                                    #
+#   - epedia URL followed by a rank range (If unknown, use a ?)                                   #
+#     * i.e., https://elanthipedia.play.net/Grave_worm   90-130?                                  #
+#     * The rank range should be right aligned to 80 characters (just follow suit)                #
+#   - Additional Info                                                                             #
+#     * This is info that is needed such as adding 'tooth' to your loot_additions because black_  #
+#        apes drop teeth which sell like gems. Another example is adding to Xala_3 "Tactics       #
+#        attacks which steal eyes, give bleeders.", etc.                                          #
+#     * Try to keep these short, break up longer explanations with multiple lines.                #
+#   - Escort Zones should list a province                                                         #
+#                                                                                                 #
+###################################################################################################
+
+escort_zones:
+  # https://elanthipedia.play.net/Grave_worm                              90-130
+  # Mixed with lower-level wolves. Great swarm.
+  # Zoluren
+  grave_worms:
+    base: 2317
+    area: oshu_manor
+    enter: worms
+  # https://elanthipedia.play.net/Blue-belly_crocodile                   100-140
+  # Spawn is hit or miss, often busy.
+  # Zoluren
+  blue_crocs:
+    base: 1358
+    area: crocs
+    enter: enter
+  # https://elanthipedia.play.net/Golden_scaled_atik%27et                120-170
+  # https://elanthipedia.play.net/Grey_and_tan_mottled_westanuryn
+  # mixed in with lower-level Young Firecats
+  # Zoluren
+  golden_atiket:
+    base: 1784
+    area: gate_of_souls
+    enter: blasted
+  # https://elanthipedia.play.net/Giant_black_leucro                     160-215
+  # Requires at least 130 Perception to access
+  # Zoluren
+  leucro1:
+    base: 7958
+    area: wilds
+    enter: leucro1
+  # https://elanthipedia.play.net/Giant_black_leucro                    160-215?
+  # Requires at least 130 Perception to access, smidgen
+  #  higher than leucro1, better spawns
+  # Zoluren
+  leucro2:
+    base: 7958
+    area: wilds
+    enter: leucro2
+  # https://elanthipedia.play.net/Seordhevor_kartais                     180-250
+  # Undead, great swarm, corporeal
+  # Zoluren
+  kartais:
+    base: 2317
+    area: oshu_manor
+    enter: kartais
+  # https://elanthipedia.play.net/Mottled_westanuryn                     180-290
+  # May have a wandering velaka_slaver
+  # Muspar'i
+  velaka_westanuryn:
+    base: 247
+    area: velaka
+    enter: westanuryn
+  # https://elanthipedia.play.net/Velakan_slaver                         225-360
+  # May have a wandering velaka_westanuryn
+  # Muspar'i
+  velaka_slavers:
+    base: 247
+    area: velaka
+    enter: slavers
+  # https://elanthipedia.play.net/Red-Gold_scaled_atik%27et_(2)          250-350
+  # https://elanthipedia.play.net/Mottled_westanuryn
+  # Zoluren
+  red-gold_atiket:
+    base: 1784
+    area: gate_of_souls
+    enter: temple
+  # https://elanthipedia.play.net/Forest_geni                            250-350
+  # Good spawn but spread out, you may need to move around
+  # Requires very high perception, known to get stuck with 250-300+
+  # Zoluren
+  geni:
+    base: 7958
+    area: wilds
+    enter: geni
+  # https://elanthipedia.play.net/Supple_firecat                         310-450
+  # https://elanthipedia.play.net/Muscular_firecat
+  # The weaker Muscular firecats are mixed in with Supple firecats
+  # Zoluren
+  supple_firecat:
+    base: 1784
+    area: gate_of_souls
+    enter: fangs
+  # https://elanthipedia.play.net/Poloh%27izh                            500-700
+  # Qi'Reshalia
+  polohizh_hara:
+    base: 11416
+    area: hara_polo
+    enter: hunt
+  # https://elanthipedia.play.net/Juvenile_desert_armadillo              600-740
+  # Blinds, escort traverses a maze, pretty empty, good swarm
+  # Qi'Reshalia
+  desert_juvenile_armadillos:
+    base: 6760
+    area: desert
+    enter: juvenile
+  # https://elanthipedia.play.net/Adult_desert_armadillo                725-1000
+  # Blinds, escort traverses a maze, pretty empty, good swarm
+  # Qi'Reshalia
+  adult_armadillos:
+    base: 6760
+    area: desert
+    enter: adult
+  # https://elanthipedia.play.net/Adult_elder_armadillo                 725-1100
+  # Blinds, escort traverses a maze, pretty empty, good swarm
+  # Qi'Reshalia
+  elder_armadillos:
+    base: 6760
+    area: desert
+    enter: elder
+hunting_areas_by_town:
+  Theren:
+  # https://elanthipedia.play.net/Wild_boar                                18-42
+  # https://elanthipedia.play.net/Kelpie                                   35-50
+  # https://elanthipedia.play.net/Cougar                                   30-51
+  # https://elanthipedia.play.net/Wood_Troll_(1)                           36-53
+    - wood_trolls_theren
+  # https://elanthipedia.play.net/Blood_wolf_(2)                           75-90
+    - blood_wolves
+  # https://elanthipedia.play.net/Young_red_brocket_deer                  90-110
+  # high swarm
+    - brocket_young
+  # https://elanthipedia.play.net/Gypsy_marauder                         100-125
+  # Good spawn
+    - marauders
+  # https://elanthipedia.play.net/Red_brocket_deer                       135-180
+  # high swarm
+    - brocket_mid
+  # - 11006 Issue with day/night descriptions
+  # https://elanthipedia.play.net/Elder_red_brocket_deer                 200-260
+  # high swarm
+    - brocket_elder
+  # https://elanthipedia.play.net/Sky_giant                              500-700
+  # Good for boxes, lightning/wind magic
+    - sky_giants
+  Langenfirth:
+  # https://elanthipedia.play.net/Grey_clay_soldier                      175-250
+    - clay_soldier
+  # https://elanthipedia.play.net/Grey_clay_mage                         175-250
+    - clay_mage
+  # https://elanthipedia.play.net/Grey_clay_archer                       180-240
+    - clay_archer
+  # https://elanthipedia.play.net/Small_Peccary                          175-250
+  # https://elanthipedia.play.net/Swamp_Troll_(2)                        140-235
+  # Great swarm
+    - small_peccary_and_swamp_trolls
+  Muspari:
+  # https://elanthipedia.play.net/Sand_spider                             80-100
+    - sand_spider
+  # https://elanthipedia.play.net/Miserly_Moneygrubber                   100-150
+    - money_grubbers
+  # https://elanthipedia.play.net/Shifty-eyed_skinflint                  100-150
+    - shifty_eyed_skinflints
+  # https://elanthipedia.play.net/Mottled_westanuryn                     180-290
+    - velaka_westanuryn
+  # https://elanthipedia.play.net/Velakan_slaver                         225-360
+    - velaka_slavers
+  # https://elanthipedia.play.net/Zombie_nomad                           260-410
+    - zombie_nomads
+  # https://elanthipedia.play.net/Gam_chaga                              300-450
+    - gam_chaga
+  # https://elanthipedia.play.net/Isundjen_conjurer                      360-500
+    - isundjen_conjurers
+  # https://elanthipedia.play.net/Ashu_hhinvi                            500-700
+  # needs a quick remap, nothing crazy.
+    - ashu_hhinvi
+  Riverhaven:
+  # https://elanthipedia.play.net/Heggarangi_frog                          00-26
+    - heggarangi_frog_riverhaven
+  # https://elanthipedia.play.net/Zombie_goblin                            05-35
+    - zombie_goblin_riverhaven
+  # https://elanthipedia.play.net/Scarlet_crayfish                         15-38
+  # On the map, but didn't see any spawn.
+    - scarlet_crayfish_riverhaven
+  # https://elanthipedia.play.net/Wildland_goblin                          17-42
+    - wildland_goblin_riverhaven
+  # https://elanthipedia.play.net/Grass_eel                                25-50
+  # https://elanthipedia.play.net/Goblin_shaman                            20-50
+    - grass_eels_riverhaven
+  # https://elanthipedia.play.net/Black_bear                               45-59
+  # https://elanthipedia.play.net/Meadow_ram                               45-70
+  # https://elanthipedia.play.net/Arbelog                                  50-85
+  # Swarmy
+    - arbelog_ram_bear_riverhaven
+  # https://elanthipedia.play.net/Wild_boar                                18-42
+  # https://elanthipedia.play.net/Boobrie                                  50-75
+    - boar_boobrie_riverhaven
+  # https://elanthipedia.play.net/Dusk_Ogre                                60-75
+    - dusk_ogres
+  # https://elanthipedia.play.net/Young_Ogre                              80-120
+    - young_ogres_riverhaven
+  # https://elanthipedia.play.net/Giant_thicket_viper                     125-165
+  # https://elanthipedia.play.net/Piruati_serpent                          80-150
+  #Vipers spit poison, so you need a shield. Both critters in area.
+    - vipers_and_serpents
+  # https://elanthipedia.play.net/Lesser_sluagh_(2)                      100-160
+  # https://elanthipedia.play.net/Swamp_troll_(1)                        120-160
+    - swamp_troll_riverhaven
+  # https://elanthipedia.play.net/Orc_scout                              160-220?
+  # https://elanthipedia.play.net/Vicious_Warcat
+  # warcats calm, need 35 disc
+  # 19097 - Unmappable room
+  # Hit or miss spawns, boxes and skins
+    - orc_scouts
+  # https://elanthipedia.play.net/Hulking_black_barghest                 210-290
+    - hulking_black_barghest_riverhaven
+  # https://elanthipedia.play.net/Orc_Bandit                             180-317
+  # warcats calm, need 35 disc
+  # Hit or miss spawn, boxes and skins
+    - orc_bandits
+  # https://elanthipedia.play.net/Baby_forest_gryphon                    250-350
+  # Crazy swarm throughout, heavily farmed
+    - gryphons0
+  # first two tier gryphons in Rossman's Landing                         250-450
+    - gryphons1
+  # FLY IN THE AIR
+    - gryphons3
+  # FLY IN THE AIR
+    - gryphons4
+  # https://elanthipedia.play.net/Lesser_Dusky-Scaled_Basilisk           270-460
+  # Occasional wandering Maelshyvean_shadow_beast
+    - dusky_basilisk
+  # https://elanthipedia.play.net/Orc_reiver                             280-350
+  # warcats calm, need 35 disc
+  # Great swarm, boxes and skins
+    - orc_reivers
+  # https://elanthipedia.play.net/Bristle-backed_peccary                 280-405
+  # Great swarm, in town with justice
+    - bristle_peccs
+  # https://elanthipedia.play.net/Greater_sluagh                         280-?
+  # https://elanthipedia.play.net/Greater_shadow_hound                   270-380
+  # Must have PFE active at all times or HIGH Risk of Death
+  # Undead, Heavy Swarm, use caution at all times here
+    - greater_sluagh
+  # https://elanthipedia.play.net/Maelshyvean_shadow_beast               320-650
+    - shadow_beasts
+  # https://elanthipedia.play.net/Orc_raider                             365-450
+  # lower end raiders downstairs mixed with reivers
+    - orc_raiders
+  # higher end raiders upstairs raiders, highly rare chief
+    - orc_raiders_upstairs
+  # https://elanthipedia.play.net/Orc_clan-chief                         400-500
+  # further upstairs, raiders with high spawn of clan chiefs
+  # Barb warhorn = tons of chiefs
+    - orc_chiefs
+  # https://elanthipedia.play.net/Maelshyvean_cinder_beast               450-600
+    - cinder_beasts
+  Throne_City:
+  # https://elanthipedia.play.net/River_caiman                            75-125
+    - river_caiman
+  # https://elanthipedia.play.net/Blue-belly_crocodile                   100-140
+    - throne_bluebelly_crocs
+  # https://elanthipedia.play.net/Alley_thug                             140-230
+    - alley_thug
+  # https://elanthipedia.play.net/Heggarangi_boar                        150-200
+    - heggarangi_boar
+  # https://elanthipedia.play.net/Angiswaerd_hatchling                   180-250
+    - angiswaerd_hatchling
+  # https://elanthipedia.play.net/River_boa                              275-350
+    - river_boa
+  # https://elanthipedia.play.net/Marbled_angiswaerd                     300-400
+    - marbled_angiswaerd
+  Ratha:
+  # https://elanthipedia.play.net/Sand_sprite                              50-73
+  # Decent boxes
+    - sandsprites
+  # https://elanthipedia.play.net/Silver_leucro                           95-110
+    - silver_leucros_ratha
+  # https://elanthipedia.play.net/Adult_razortusk_boar                   100-130
+    - razortusk_boars
+  # https://elanthipedia.play.net/Merrows                                120-150
+    - crimson_merrows
+  # https://elanthipedia.play.net/Bawdy_swain                            120-150
+    - bawdy_swain
+  # https://elanthipedia.play.net/Kra%27hei_hatchling                    130-210
+    - kra_hei_hatchlings
+  # https://elanthipedia.play.net/Ochre_la%27heke                        150-240
+    - ochre_la_heke
+  # https://elanthipedia.play.net/Gaunt_shadow_master                      220-?
+  # Good safe room: 9994
+    - shadow_master
+  # https://elanthipedia.play.net/Spectral_pirate                        250-325
+    - spectral_pirate
+  # https://elanthipedia.play.net/Retan_dolomar                          260-410
+    - retan_dolomar
+  # https://elanthipedia.play.net/Asaren_Celpeze                         400-620
+  # add ambergris to loot_additions, which sells like a gem
+    - asaren_celpeze_1
+
+hunting_zones:
+################################################################################
+##########                                                            ##########
+##########                          ZOLUREN                           ##########
+##########                                                            ##########
+################################################################################
+
+  # https://elanthipedia.play.net/Rat                                       0-30
+  rats:
+  - 6049
+  - 6048
+  - 6047
+  - 6046
+  - 6050
+  - 6053
+  - 6054
+  # https://elanthipedia.play.net/Rat                                       0-30
+  # same rats, out ne gate
+  black_rats:
+  - 14106
+  - 14107
+  - 14108
+  - 14109
+  - 14110
+  # https://elanthipedia.play.net/Rat                                       0-30
+  # premie only rooms - in shipyard
+  rats_lumber:
+  - 13171
+  - 13172
+  - 13173
+  - 13174
+  # https://elanthipedia.play.net/Rat                                       0-30
+  # premie only rooms - out ne gate
+  rats_brewery:
+  - 8485
+  - 8488
+  - 8489
+  - 8490
+  # https://elanthipedia.play.net/Sleazy_Lout                               0-35
+  louts:
+  - 686
+  - 687
+  - 688
+  - 689
+  - 690
+  - 695
+  - 696
+  - 685
+  - 684
+  - 13100
+  - 671
+  - 669
+  - 668
+  - 667
+  - 666
+  - 665
+  # https://elanthipedia.play.net/Giant_mechanical_mouse                  0-2000
+  # Flex creatures, require special weapon material to hit
+  # 51715, 51716, and 132 are outdoors, rest are indoors.
+  mechanical_mice:
+  - 134
+  - 13468
+  - 136
+  - 137
+  - 138
+  - 139
+  - 140
+  - 6873
+  - 132
+  - 133
+  - 51716
+  - 51715
+  # https://elanthipedia.play.net/Musk_Hog                                 10-35
+  hogs:
+  - 1438
+  - 1439
+  - 1440
+  - 1441
+  - 1442
+  - 1443
+  - 1444
+  - 1445
+  - 1446
+  - 1447
+  - 1448
+  silverfish:
+  # https://elanthipedia.play.net/Silverfish                              10-32
+  # Do Not Use 6079.  Duplicate mapdb room will cause hangups.
+  # When first entering the sewers, normal (~4 relative level) silverfish spawn
+  - 6075
+  - 6076
+  - 6077
+  - 6078
+  - 6080
+  hardened_silverfish:
+  # Do Not Use 6079.  Duplicate mapdb room will cause hangups.
+  # Beyond the narrow opening, hardened silverfish (~9 relative level) will spawn
+  - 6081
+  - 6082
+  - 6083
+  - 6088
+  - 6090
+  - 6089
+  - 6087
+  elder_silverfish:
+  # Beyond the jagged opening elder hardened silverfish (~14 relative level) spawn.
+  # Premie Only
+  - 6086
+  - 6085
+  - 6084
+  # https://elanthipedia.play.net/Fell_hog                                 10-40
+  fell_hogs:
+  - 1502
+  - 1503
+  - 1504
+  - 1505
+  - 1506
+  # https://elanthipedia.play.net/Pale_grey_death_squirrel                 10-35
+  pale_grey_death_squirrels:
+  - 1117
+  - 1118
+  - 1119
+  - 1120
+  - 1121
+  - 1122
+  - 1116
+  - 1115
+  - 1114
+  - 1113
+  # https://elanthipedia.play.net/Forager_goblin                           12-34
+  # https://elanthipedia.play.net/Field_Goblin                             17-42
+  # https://elanthipedia.play.net/Scavenger_goblin                         18-36
+  goblins:
+  - 1473
+  - 1479
+  - 1483
+  - 1480
+  - 1481
+  - 1486
+  - 1482
+  # https://elanthipedia.play.net/Goblin_shaman                            20-50
+  goblin_shaman_crossing:
+  - 8980
+  - 8978
+  - 13048
+  - 10038
+  - 13049
+  - 8976
+  - 8992
+  - 8982
+  # https://elanthipedia.play.net/Striped_badger                           19-42
+  badgers:
+  - 1673
+  - 1674
+  - 1675
+  - 1676
+  - 1677
+  - 1678
+  # https://elanthipedia.play.net/Striped_badger                           19-42
+  # same badgers, premie only rooms
+  badgers_trail:
+  - 1686
+  - 1685
+  - 1684
+  - 1687
+  # https://elanthipedia.play.net/Origami_Creature                         20-55
+  origami:
+  - 8433
+  - 8434
+  - 8430
+  - 8431
+  - 8429
+  - 8428
+  - 8427
+  - 8426
+  # https://elanthipedia.play.net/Croff_pothanit                           22-39
+  pothanit:
+  - 1689
+  - 1690
+  - 1691
+  - 1700
+  - 1701
+  # https://elanthipedia.play.net/Croff_pothanit                           22-39
+  # same pothanit, premie only rooms
+  pothanit_tree:
+  - 1705
+  - 1704
+  - 1703
+  # https://elanthipedia.play.net/Blood_dryad                              25-40
+  # There are Blood Dryads and Blood Nyads in this area.
+  blood_dryad:
+  - 9358
+  - 9359
+  - 9360
+  - 9361
+  - 9362
+  - 9363
+  - 9364
+  - 19202
+  # https://elanthipedia.play.net/Cougar                                   30-49
+  cougars_forest_of_night:
+  - 9352
+  - 9353
+  - 9354
+  - 9355
+  - 9356
+  - 9357
+  # https://elanthipedia.play.net/Grass_eel                                25-50
+  grass_eels:
+  - 1492
+  - 1495
+  - 1491
+  - 1490
+  - 1493
+  - 1494
+  # https://elanthipedia.play.net/Grass_eel                                25-50
+  # same eels, premie only rooms
+  grass_eels_incline:
+  - 16126
+  - 16127
+  - 16128
+  - 16129
+  # https://elanthipedia.play.net/Glutinous_lipopod                        32-50
+  # https://elanthipedia.play.net/Water_sprite                             28-45
+  # There are Water Sprites and Glutinous Lipopods in this area.
+  # Very heavy RT on the way in and out of the area.
+  water_sprites_and_lipopods:
+  - 9042
+  - 13052
+  - 9043
+  - 9044
+  - 13053
+  - 13054
+  - 14031
+  # https://elanthipedia.play.net/Cougar                                   30-49
+  cougars:
+  - 1518
+  - 1519
+  - 1512
+  - 1515
+  - 1513
+  # https://elanthipedia.play.net/Trollkin                                 33-40
+  trollkin:
+  - 1707
+  - 1706
+  - 1699
+  - 1698
+  # https://elanthipedia.play.net/Trollkin                                 33-40
+  # Same trollkin, premie only rooms
+  trollkin_slope:
+  - 1695
+  - 1696
+  - 1694
+  - 1697
+  # https://elanthipedia.play.net/S%27lai_Scout                            36-49
+  scouts:
+  - 7292
+  - 7293
+  - 7294
+  - 7295
+  - 7296
+  - 7297
+  - 7298
+  - 7299
+  # https://elanthipedia.play.net/Musk_Hog                                 10-35
+  # https://elanthipedia.play.net/Wild_boar                                18-42
+  # Newly separated to hogs/boars only
+  hogs_vineyard:
+  - 1750
+  - 1751
+  - 1752
+  - 1753
+  - 1754
+  # https://elanthipedia.play.net/Cougar                                   30-49
+  # https://elanthipedia.play.net/Small_grendel                            35-50
+  # Newly separated to only cougars and grendals(nocturnal)
+  cougars_vineyard:
+  - 1755
+  - 1756
+  - 1757
+  - 1758
+  - 1759
+  - 1760
+  - 1761
+  - 1762
+  - 1763
+  # https://elanthipedia.play.net/Wood_Troll_(1)                            36-53
+  # Newly separated to wood trolls only
+  wood_trolls_vineyard:
+  - 1765
+  - 1766
+  - 1767
+  - 1768
+  # new mob - critter level 7-9                                            40-65
+  # Premie Only Rooms
+  animated_items:
+  - 8484
+  - 8485
+  - 8486
+  - 8487
+  - 8488
+  - 8489
+  # smaller version of the Therengia mobs                                  60-80
+  # critter level  10-14 - snakes by day, spiders by night
+  tree_snakes_spiders_baearholt:
+  - 8467
+  - 8468
+  - 8469
+  - 8470
+  - 8471
+  - 8472
+  - 8473
+  - 8474
+  - 8475
+  - 8476
+  - 8477
+  # https://elanthipedia.play.net/Ichorous_ossein_amalgam			70-90
+  ossein_amalgams:
+  - 10041
+  - 10042
+  - 10043
+  - 10044
+  - 10045
+  - 10046
+  # new mob - critter level 18-22                                          85-130
+  greater_water_sprites:
+  - 8465
+  - 8464
+  - 8462
+  - 8463
+  - 8460
+  - 8461
+  - 8458
+  - 8459
+  # https://elanthipedia.play.net/Putrid_tree_snake                       100-130
+  putrid_tree_snakes:
+  - 9366
+  - 9367
+  - 10054
+  - 10055
+  - 10056
+  - 10057
+  - 19201
+  # new mob - critter level 23-27                                          120-160
+  # You'll need to remove gerbil's from the ignored_npcs: list otherwise it
+  # just sit there not hunting.  
+  undead_gerbils:
+  - 8439
+  - 8440
+  - 8442
+  - 8444
+  - 8443
+  - 8441
+  # new mob - critter level 28-32                                         130-200
+  # You'll need to remove geese (goose) from the ignored_npcs: list otherwise it
+  # just sit there not hunting.
+  storm_geese:
+  - 8451
+  - 8452
+  - 8453
+  - 8454
+  - 8455
+  - 8456
+  # new mob - critter level 35                                            160-210
+  razor_zombie_boars:
+  - 8445
+  - 8446
+  - 8447
+  - 8448
+  - 8449
+  - 8450
+  # https://elanthipedia.play.net/Revenant_conscript                       40-60
+  revenant_conscripts:
+  - 706
+  - 707
+  - 708
+  - 709
+  - 710
+  # https://elanthipedia.play.net/Bobcat                                   45-65
+  # https://elanthipedia.play.net/Jackal_(creature)                        36-50
+  # https://elanthipedia.play.net/Cougar                                   30-49
+  # beware duplicate room numbers towards the back of the zone.
+  bobcats:
+  - 1427
+  - 1428
+  - 1429
+  - 1430
+  - 1431
+  - 1432
+  # https://elanthipedia.play.net/Cave_bear                                45-65
+  # beware people mining and leaving "rocks" behind that may be very heavy and autolooted
+  cave_bears:
+  - 7235
+  - 7236
+  - 7237
+  - 7238
+  # https://elanthipedia.play.net/Wind_Hound                               45-73
+  # https://elanthipedia.play.net/Faenrae_reaver                           35-55
+  # Caution: hounds are live and reavers are undead
+  reavers:
+  - 1850
+  - 1851
+  - 1852
+  - 1856
+  - 1848
+  - 1849
+  # https://elanthipedia.play.net/Bone_wolf                                45-73
+  # https://elanthipedia.play.net/Revenant_zombie                          45-59
+  bone_wolves:
+  - 2109
+  - 2108
+  - 2107
+  - 2106
+  - 2105
+  - 2104
+  # https://elanthipedia.play.net/Beisswurm                                50-63
+  beisswurms:
+  - 7263
+  - 7264
+  - 7265
+  - 7266
+  - 7267
+  # https://elanthipedia.play.net/Malodorous_bucca                         50-65
+  buccas:
+  - 19214
+  - 12943
+  - 12944
+  - 19215
+  - 19219
+  - 19220
+  # https://elanthipedia.play.net/Malodorous_bucca                         50-65
+  # same buccas, premie only rooms
+  buccas_premium:
+  - 16360
+  - 16361
+  - 16362
+  # https://elanthipedia.play.net/Endrus_serpent                           50-90
+  endrus_serpents:
+  - 9527
+  - 9528
+  - 9529
+  - 9530
+  - 9531
+  - 9532
+  - 9533
+  - 9534
+  - 9535
+  # https://elanthipedia.play.net/Copperhead_viper                         55-70
+  # 19228 is a Safe room, don't include in the hunting section
+  copperheads:
+  - 19221
+  - 19222
+  - 19231
+  - 14123
+  - 19225
+  - 14124
+  # https://elanthipedia.play.net/Blood_wolf_(1)                           60-75
+  crossing_blood_wolves:
+  - 1580
+  - 1584
+  - 1575
+  - 1557
+  - 1556
+  - 1554
+  - 1585
+  # https://elanthipedia.play.net/Rock_Troll_(1)                           60-73
+  rock_trolls:
+  # - 8945 # do not use due to players caught on CLIMB BARRICADE
+  # - 8955 # do not use due to enviromental ROCK that will break STOW commands
+  # - 8946 # Nothing seems to spawn in this room
+  - 8947
+  - 8954
+  - 8948
+  - 8949
+  - 8950
+  - 8951
+  - 8952
+  - 8953
+  - 8972
+  - 8970
+  - 8958
+  - 8957
+  - 8960
+  - 8962
+  - 8964
+  - 8966
+  - 8968
+  # trolls past the rockslide
+  rock_trolls_rockslide:
+  - 9059
+  - 9060
+  - 9061
+  - 9062
+  # https://elanthipedia.play.net/Fire_Sprite                             80-100
+  fire_sprites:
+  - 1770
+  - 1771
+  - 1772
+  - 1773
+  - 1774
+  - 1775
+  - 1776
+  - 1777
+  - 1778
+  # https://elanthipedia.play.net/Snowbeast                               80-105
+  # 2264 causes a loop, do not use
+  # 2256 frequently has issues with day/night descriptions
+  snowbeasts:
+  - 2255
+  - 2268
+  - 2263
+  - 2265
+  - 2266
+  - 2272
+  - 2259
+  - 2260
+  - 2262
+  - 2267
+  - 2269
+  - 2270
+  - 2261
+  # https://elanthipedia.play.net/Young_Ogre                              80-120
+  # 1593 is a Safe room, don't include in the hunting section
+  young_ogres:
+  - 1588
+  - 1591
+  - 1592
+  - 1590
+  - 1589
+  - 1587
+  # https://elanthipedia.play.net/Young_Ogre                              80-120
+  # Same young ogres, premie only rooms
+  young_ogres_hollow:
+  - 8423
+  - 8424
+  - 8425
+  # https://elanthipedia.play.net/Silver-backed_bear                      85-105
+  silverbacked_bears:
+  - 1576
+  - 1574
+  - 1561
+  - 1562
+  - 1577 # Room has mediocre spawn rates
+  # https://elanthipedia.play.net/Moss_mey                                90-135
+  moss_meys_leth:
+  - 12985
+  - 12988
+  - 12999
+  - 12991
+  - 12992
+  - 12996
+  # https://elanthipedia.play.net/Granite_gargoyle                        95 to 125
+  # premie only rooms - outside Crossing North Gate
+  # Newly separated gargoyles - no skunks or spirits
+  granite_gargoyles_monastary:
+  # - 10732 Do Not Use - room bugged for movement.
+  - 10726
+  - 10727
+  - 10731
+  - 10730
+  - 10728
+  - 10729
+  # https://elanthipedia.play.net/Crypt_fiend                            100-145
+  # Add jade apples to loot additions, sells like gems?
+  # Need light source to access area
+  crypt_fiend:
+  - 13041
+  - 13038
+  - 13040
+  # https://elanthipedia.play.net/Thug_(creature)                        110-150
+  # Rooms reworked: normal/existing (~25 relative level)
+  thugs:
+  - 6098
+  - 6097
+  #- 6111 no spawn / safe room
+  - 6112
+  - 6110
+  - 6109
+  - 6092
+  thugs_archway:
+  # https://elanthipedia.play.net/Thug_(creature)
+  # Rooms reworked: new higher level(~30 relative level)
+  - 6094
+  - 6095
+  - 6096
+  - 6100
+  - 6101
+  - 6102
+  - 6103
+  - 6104
+  thugs_mound:
+  # https://elanthipedia.play.net/Thug_(creature)
+  # Rooms reworked: new higher level(~35 relative level)
+  # Premie Only Rooms
+  - 6105
+  - 6106
+  - 6107
+  - 6108
+  # https://elanthipedia.play.net/Dire_Bear                              120-170
+  # 1555 is bugged, do not use
+  # You'll need to remove bear's from the ignored_npcs: list otherwise it
+  # just sit there not hunting.
+  dire_bears:
+  - 1563
+  - 1565
+  - 1582
+  - 1581
+  - 1566
+  # https://elanthipedia.play.net/Dire_Bear                              120-170
+  # same bears, just premie only rooms
+  # You'll need to remove bear's from the ignored_npcs: list otherwise it
+  # just sit there not hunting.
+  dire_bears_premie:
+  - 6157
+  - 8420
+  - 6156
+  # https://elanthipedia.play.net/Scout_ogre                             120-160
+  scout_ogres:
+  - 1558
+  - 1559
+  - 1573
+  - 1570
+  - 1568
+  - 1567
+  - 1555
+  # https://elanthipedia.play.net/River_Sprite                           120-175
+  river_sprites:
+  - 19754
+  - 19799
+  - 19847
+  - 19778
+  - 9055
+  # https://elanthipedia.play.net/Giant_thicket_viper                    125-165
+  thicket_vipers:
+  - 6837
+  - 6846
+  - 6845
+  - 6850
+  - 6843
+  - 6849
+  # https://elanthipedia.play.net/Giant_thicket_viper_(2)               130-180
+  # Estate Holder Only - Most difficult of the Thicket Vipers
+  thicket_vipers_gap:
+  - 6855
+  - 6856
+  - 6858
+  - 6859
+  - 6860
+  - 6861
+  - 6862
+  - 6863
+  - 6864
+  - 6865
+  - 6866
+  - 6857
+  # https://elanthipedia.play.net/Forest_bandit                         160-200
+  # rank range is estimate based on critter range - Strong Magic
+  forest_bandits:
+  - 2434
+  - 2435
+  - 2436
+  - 2437
+  - 2438
+  - 2439
+  - 2440
+  - 2441
+  - 2442
+  # https://elanthipedia.play.net/Scavenger_Troll                        170-220
+  # Caution: may steal your weapons
+  scavenger_trolls:
+  - 1275
+  - 1273
+  - 1274
+  - 1279
+  - 1280
+  - 1276
+  - 1277
+  - 1278
+  # https://elanthipedia.play.net/Dryad_priestess                        175-220
+  dryad_priestess:
+  - 9768
+  - 9769
+  - 9770
+  - 9771
+  # https://elanthipedia.play.net/Dryad_priestess                        175-220
+  # same dryads, premie only rooms
+  dryad_priestess_premium:
+  - 15795
+  - 15794
+  - 15793
+  # https://elanthipedia.play.net/Twisted_Dryad                          175-220
+  dryads:
+  - 9766
+  - 9774
+  - 9773
+  - 9772
+  - 9767
+  - 9768
+  - 9769
+  - 9770
+  - 9771
+  # https://elanthipedia.play.net/Twisted_Dryad                          175-220
+  # same dryads, premie only rooms
+  twisted_dryads_premium:
+  - 15229
+  - 15231
+  - 15230
+  # https://elanthipedia.play.net/Giant_black_leucro_(2)                 180-230
+  # Estate Holder Only - most difficult of the black leucro
+  black_leucro_mill:
+  - 6840
+  - 6841
+  - 6842
+  - 6851
+  - 6839
+  # https://elanthipedia.play.net/Pale_Grey_Death_Spirit                 200-250
+  # In the forest of night, uses silverclaw hub for day access
+  leth_death_spirits:
+  - 13302
+  - 13303
+  - 13304
+  - 13309
+  - 13305
+  - 13311
+  - 13306
+  - 13307
+  - 13310
+  - 13308
+  - 13301
+  # https://elanthipedia.play.net/Pale_Grey_Death_Spirit                 200-250
+  pale_gray_spirits:
+  - 19384
+  - 13552
+  - 19387
+  - 19390
+  - 19393
+  # https://elanthipedia.play.net/Pale_Grey_Death_Spirit                 200-250
+  # Estate Holder Only - standard outdoor rooms right outside crossing
+  pale_gray_spirits_path:
+  - 10714
+  - 10715
+  - 10716
+  - 10717
+  - 10718
+  - 16758
+  # https://elanthipedia.play.net/Rock_guardian                          200-323
+  rock_guardians:
+  - 19154
+  - 19155
+  - 9098
+  - 1386
+  - 19407
+  - 19409
+  - 19410
+  # https://elanthipedia.play.net/Rock_guardian                          200-323
+  # same guardian - slightly harder - Estate Holder Only
+  rock_guardians_path:
+  - 19412
+  - 19413
+  - 9096
+  - 9097
+  # https://elanthipedia.play.net/Cave_troll                             220-375
+  cave_trolls:
+  - 19194
+  - 19195
+  - 19196
+  - 19204
+  # - 19193 # First room, not a spawn room. Confirmed by GMs.
+  # https://elanthipedia.play.net/Giant_bear                             210-290
+  # Super high spawn
+  # You'll need to remove bear's from the ignored_npcs: list otherwise it
+  # just sit there not hunting.
+  giant_bears:
+  - 15769
+  - 15770
+  - 15771
+  - 51570
+  - 51571
+  - 51572
+  - 51573
+  - 15768    # This room is last in the list even though it's the first room in the zone because `hunt` is broken in it.  Do not move it until hunt is fixed in the room.
+  # same giant bears - premie only rooms but **you can escort in non-premie**
+  # You'll need to remove bear's from the ignored_npcs: list otherwise it
+  # just sit there not hunting.
+  giant_bears_cave:
+  - 16536
+  - 16537
+  # https://elanthipedia.play.net/Onyx_gargoyle                          320-400
+  # EMPATH SAFE - can be skinned and drops boxes, several rooms with good life mana
+  onyx_gargoyles:
+  - 15877
+  - 15878
+  - 15879
+  - 15880
+  - 15881
+  - 15882
+  - 15883
+  - 51602
+  - 51603
+  - 51604
+  - 51605
+  # same onyx gargoyles as above - premie only rooms but **you can escort in non-premie**
+  onyx_gargoyles_glade:
+  - 16523
+  - 16524
+  - 16525
+  - 16526
+  # https://elanthipedia.play.net/Treehopper_Toad                        300-370
+  # Estate Holder Only
+  toads:
+  - 50266
+  - 50267
+  # https://elanthipedia.play.net/Ember_bull                             280-400
+  # range is a guestimate based on criter level 67-69 
+  ember_bulls:
+  - 51072
+  - 51073
+  - 51074
+  - 51075
+  - 51076
+  - 51077
+  # https://elanthipedia.play.net/Ember_bull_(2)                         325-500                    
+  # range is a guestimate based on criter level 70-74
+  # Estate Holder Only
+  ember_bulls_hillside:
+  - 51078
+  - 51079
+  - 51080
+  # https://elanthipedia.play.net/Misshapen_Germish%27din                330-520
+  # Badly train stealth (they're blind), undead, and steal shields
+  #  with more than 1 person in room and throw them into adjacent rooms
+  germishdin:
+  - 2321
+  - 2323
+  - 2329
+  - 2324
+  - 2325
+  - 2326
+  - 2320
+  - 2319
+  - 2322
+  - 2331
+  - 2332
+  - 2327
+  - 2328
+  - 2334
+  - 2333
+  - 2335
+  # https://elanthipedia.play.net/Gigantic_lachmate_(1)                  350-400
+  gigantic_lachmate:
+  - 16879
+  - 16880
+  - 16881
+  - 16882
+  - 16883
+  - 16884
+  # https://elanthipedia.play.net/Snaer_hafwa                            350-500
+  # undead, incorp
+  snaer_hafwa_crossing:
+  - 13043
+  - 13042
+  - 13044
+  - 13045
+  - 13046
+  - 13047
+  - 13039
+  - 13037
+  - 13036
+  # https://elanthipedia.play.net/Wir_dinego                             360-450
+  # Coporeal undead, night time only
+  wir_dinego_crossing:
+  - 7376
+  - 7377
+  - 7378
+  - 7379
+  - 7380
+  - 7381
+  - 7382
+  - 7383
+  - 7384
+  - 7385
+  - 7386
+  - 7387
+  - 7388
+  - 7389
+  - 7390
+  - 7391
+  - 7392
+  - 7393
+  - 7394
+  - 7395
+  # https://elanthipedia.play.net/Gigantic_lachmate_(2)                  375-425
+  # premie only rooms
+  gigantic_lachmate_stairs:
+  - 16885
+  - 16886
+  - 16887
+  - 16888
+  # https://elanthipedia.play.net/Armored_warklin                        400-600
+  # https://elanthipedia.play.net/Warklin_mauler                         400-600
+  # Incredible swarm, usually packed
+  # Slice damage immune
+  warklin:
+  - 7272
+  - 7273
+  - 7274
+  - 7275
+  - 7276
+  - 7277
+  - 7278
+  - 7279
+  - 7271
+  # Same warklin - Estate Holder only rooms
+  warklin_pit:
+  - 16335
+  - 16337
+  - 16338
+  - 16334
+  - 16336
+  # https://elanthipedia.play.net/Emerald_Claw_Troll                      450-650
+  # New creature (2026), designed during SimuCon live dev panel.
+  emerald_claw_trolls:
+  - 52009
+  - 52010
+  - 52011
+  - 52012
+  - 52013
+  - 52014
+  - 52015
+  # https://elanthipedia.play.net/Crauyarin_scuttler                     515-725
+  # Added TT 126 - Special interactions with lunar magic
+  # Constructs
+  crauyarin_scuttler:
+  - 17001
+  - 17002
+  - 17003
+  - 17004
+  - 17005
+  - 17006
+  # https://elanthipedia.play.net/Storm_bull                             550-750
+  # Good swarm, lots of items for crafting off these
+  # Leeches to and from accessing them
+  storm_bulls:
+  - 2451
+  - 2452
+  - 2453
+  - 2454
+  - 2455
+  - 2456
+  - 2457
+  - 2458
+  - 2461
+  - 2462
+  - 2463
+  - 2464
+  - 2465
+  - 2450
+  # https://elanthipedia.play.net/Misenseor_resuscitant                  550-800
+  # Need light source to access area
+  resuscitant:
+  - 11280
+  - 11287
+  - 13035
+  - 11284
+  - 11281
+  # https://elanthipedia.play.net/Shadewing_harpy                        700-900
+  shadewing_harpy:
+  - 51762
+  - 51763
+  - 51764
+  - 51765
+  - 51766
+  # https://elanthipedia.play.net/Mist_nyad                             550-700
+  # https://elanthipedia.play.net/Mist_dryad                            550-700
+  # From FF 113, creature level 95 +/- 3
+  mist_dryads_nyads:
+  - 52491
+  - 52492
+  - 52493
+  - 52494
+  - 52495
+  - 52496
+  - 52497
+  # https://elanthipedia.play.net/Xala%27shar_magus                     750-1000
+  # https://elanthipedia.play.net/Xala%27shar_thrall                    750-1000
+  xalas_1:
+  - 11470
+  - 11471
+  - 11472
+  - 11473
+  - 11468
+  - 11469
+  - 11474
+  # https://elanthipedia.play.net/Xala%27shar_vanquisher                900-1100
+  # https://elanthipedia.play.net/Xala%27shar_conjurer                  900-1100
+  xalas_2:
+  - 12196
+  - 12201
+  - 12199
+  - 12200
+  - 12198
+  - 12195
+  - 12194
+  - 12197
+  # https://elanthipedia.play.net/Xala%27shar_slayer                    900-1300
+  # https://elanthipedia.play.net/Xala%27shar_archimage                 900-1350
+  # https://elanthipedia.play.net/Xala%27shar_vindicator                900-1350
+  xalas_3:
+  - 12206
+  - 12205
+  - 12204
+  - 12203
+  - 12202
+  # https://elanthipedia.play.net/Xala%27shar_archer                    900-1300
+  # https://elanthipedia.play.net/Xala%27shar_shredder                  950-1400
+  # https://elanthipedia.play.net/Xala%27shar_overseer                  950-1400
+  xalas_4:
+  - 12839
+  - 12840
+  - 12841
+  - 12842
+  # https://elanthipedia.play.net/Lava_drake                            900-1300
+  # Great swarm, throw dirt in eyes which blind and give rt
+  # buries underground to heal
+  # Incredibly packed
+  lava_drakes:
+  - 11487
+  - 11486
+  - 11488
+  - 11489
+  - 11489
+  - 11491
+  - 11490
+  - 10990
+  # https://elanthipedia.play.net/Lava_drake                            900-1300
+  # Same lava drakes, premie only rooms, past the crevice
+  lava_drakes_crevice:
+  - 13693
+  - 13694
+  - 13695
+  - 13696
+  - 13697
+  - 13698
+  # https://elanthipedia.play.net/Umbral_moth                           950-1400
+  # Great swarm, packed
+  fuligin_moths:
+  - 12041
+  - 12036
+  - 12037
+  - 12038
+  - 12039
+  - 12040
+  - 12042
+  # https://elanthipedia.play.net/Arthelun_cabalist                    1100-1400
+  # Magic casters, tons of boxes
+  cabalist:
+  - 12708
+  - 12704
+  - 12709
+  - 12707
+  - 12706
+  - 12703
+  - 12705
+  # Helpful subset of outdoor Cabalist rooms for optimal Traders and Moon Mage training
+  cabalist-outdoors:
+  - 12708
+  - 12704
+  # https://elanthipedia.play.net/Arthelun_cabalist                    1100-1400
+  # same cabalists, premie only rooms
+  cabalist_crevice:
+  - 15689
+  - 15688
+  - 15687
+  # https://elanthipedia.play.net/Void_black_umbral_moth               1450-1750
+  # Incredible swarm
+  void_moths:
+  - 12165
+  - 12171
+  - 12166
+  - 12167
+  - 12168
+  - 12169
+  - 12170
+  # https://elanthipedia.play.net/Scavenger_giant                      1450-1750
+  # strong magics, magic word suggested
+  scavenger_giants:
+  - 1710
+  - 1711
+  - 1712
+  - 1713
+  - 1714
+  - 1715
+  - 1716
+  - 1717
+  - 1718
+  - 1719
+  - 1709
+  # https://elanthipedia.play.net/Scavenger_giant                      1450-1750
+  # same giants, premie only rooms
+  scavenger_giants_track:
+  - 1729
+  - 1728
+  - 1721
+  # critter level 184 +/- 1                                            1450 to 1750
+  # GM Notes: this creature requires you be an Empath, or be supported by one.
+  avtalia_scuttlers:                                                      
+  - 50992
+  - 50993
+  - 50994
+  - 50995
+  - 50991
+################################################################################
+##########                                                            ##########
+##########                           ILITHI                           ##########
+##########                                                            ##########
+################################################################################
+  # https://elanthipedia.play.net/Kobold                                  35-50
+  shard_kobolds:
+  - 2739
+  - 2744
+  - 2742
+  - 2763
+  - 2764
+  - 2740
+  # https://elanthipedia.play.net/Lengthy_grass_eel                       45-60
+  lengthy_grass_eels:
+  - 51789
+  - 51790
+  - 51791
+  - 51792
+  - 51793
+  - 51794
+  - 51795
+  # https://elanthipedia.play.net/Snippet                                 70-100
+  # Construct
+  snippets:
+  - 16903
+  - 16904
+  - 16905
+  - 16906
+  - 16907
+  - 16908
+  # https://elanthipedia.play.net/Snowbeast                               80-105
+  # Separated from granite gargoyles on Tuesday Tidings 82
+  snowbeasts_dragonspine:
+  - 2912
+  - 2914
+  - 2915
+  - 2920
+  - 2921
+  - 2919
+  - 2923
+  - 2924
+  - 2925
+  # https://elanthipedia.play.net/Snowbeast                               80-105
+  # Estate Holder Only
+  snowbeasts_grove:
+  - 9621
+  - 9627
+  - 9622
+  - 9625
+  - 9626
+  # https://elanthipedia.play.net/Rock_troll_(2)                          80-115
+  # Shard rock trolls (outside south gate)
+  shard_rock_trolls:
+  - 9680
+  - 9681
+  - 9682
+  - 9683
+  - 9684
+  - 9685
+  - 9686
+  # https://elanthipedia.play.net/Skeletal_kobold_savage                  85-110
+  # https://elanthipedia.play.net/Skeletal_Kobold_Headhunter              85-110
+  # https://elanthipedia.play.net/Zombie_Kobold_Savage                    85-110
+  # https://elanthipedia.play.net/Zombie_Kobold_Headhunter                85-110
+  undead_kobolds:
+  - 8109
+  - 8112
+  - 8116
+  - 8114
+  - 8113
+  - 8108
+  - 8110
+  # https://elanthipedia.play.net/Granite_gargoyle                        95-125
+  # Empaths: No longer mixed with snowbeasts and are now shock-free constructs
+  granite_gargoyles:
+  - 2917
+  - 2918
+  - 2926
+  - 2927
+  - 2928
+  - 2929
+  - 2930
+  - 2933
+  - 2932
+  - 2931
+  - 2934
+  - 2935
+  - 2936
+  - 2937
+  # https://elanthipedia.play.net/Blue-belly_crocodile                   100-140
+  # Near Shard (Ilithi Province), NOT Zoluren Province
+  blue_belly_crocs_shard:
+  - 9692
+  - 9693
+  - 9694
+  # https://elanthipedia.play.net/Cadaverous_blue-belly_crocodile        100-160
+  cadaverous_crocodiles:
+  - 16683
+  - 16684
+  - 16685
+  - 16686
+  - 16687
+  - 16688
+  # https://elanthipedia.play.net/Eidolon_steed                          100-125
+  # Spawn improved by TT52 - hit hard
+  eidolon_steeds:
+  - 2691
+  - 2692
+  - 2690
+  - 2689
+  # https://elanthipedia.play.net/Eidolon_steed                          100-125
+  # Estate Holder Only - hit hard
+  eidolon_steeds_clearing:
+  - 16331
+  - 16332
+  - 16333
+  # https://elanthipedia.play.net/Sylph_(1)                              100-175
+  # Construct
+  sylphs: &sylphs
+  - 16909
+  - 16910
+  - 16911
+  - 16912
+  - 16913
+  slyphs: *sylphs # Added for backwards compatibility due to a typo
+  # https://elanthipedia.play.net/Zombie_red_leucro                      130-180
+  # undead
+  zombie_red_leucro:
+  - 16574
+  - 16576
+  - 16577
+  - 16573 # this room is considered indoors
+  - 16572 # This room doesn't train perception with Hunt
+  - 16575 #dark room - go2 will stutter but should recover.
+  # https://elanthipedia.play.net/Young_blue-dappled_prereni             120-180
+  # Crazy swarm, packed
+  young_blue_dappled_prereni:
+  - 9676
+  - 9677
+  - 9678
+  - 9679
+  # https://elanthipedia.play.net/Young_blue-dappled_prereni             130-190
+  # premie only rooms, slightly higher level than the standard ones
+  young_prereni_stones:
+  - 12276
+  - 12277
+  # https://elanthipedia.play.net/Small_tree_sloth                       150-200
+  small_tree_sloths:
+  - 51821
+  - 51822
+  - 51823
+  - 51824
+  - 51825
+  # https://elanthipedia.play.net/Windbag_(1)                            150-250
+  # https://elanthipedia.play.net/Sylph_(2)                              150-250
+  # Estate Holder Only - Construct
+  windbags_sylphs:
+  - 16923
+  - 16924
+  - 16925
+  - 16926
+  - 16927
+  - 16928
+  - 16922
+  # https://elanthipedia.play.net/Frostweaver                            180-260
+  # Estate Holder Only
+  frostweaver_den:
+  - 9630
+  - 9631
+  - 9632
+  - 9633
+  # https://elanthipedia.play.net/Frostcrone                             200-300
+  # undead
+  frostcrones:
+  - 16842
+  - 16843
+  - 16844
+  - 16845
+  - 16846
+  - 16847
+  - 16848
+  - 16849
+  # https://elanthipedia.play.net/Blue-dappled_prereni_(1)               180-225
+  # Crazy swarm, packed
+  blue_dappled_prereni:
+  - 10148
+  - 10149
+  - 10151
+  # https://elanthipedia.play.net/Blue-dappled_prereni_(2)               190-250
+  # premie only rooms, slightly higher level than the standard ones
+  blue_prereni_stones:
+  - 12278
+  - 12279
+  # https://elanthipedia.play.net/Windbag_(2)                            210-300
+  # Construct
+  windbags_upper:
+  - 16919
+  - 16920
+  - 16917
+  - 16916
+  - 16915
+  - 16914
+  - 16918
+  # https://elanthipedia.play.net/Elder_blue-dappled_prereni             250-300
+  # Crazy swarm, packed
+  elder_blue_dappled_prereni:
+  - 10150
+  - 11229
+  - 11230
+  # https://elanthipedia.play.net/Elder_blue-dappled_prereni             260-300
+  # premie only rooms, slightly higher level than the standard
+  elder_prereni_stones:
+  - 12280
+  - 12281
+  # https://elanthipedia.play.net/Beltunumshi_(2)                        225-350
+  # construct
+  beltunumshi:
+  - 6980
+  - 6979
+  - 6977
+  - 6978
+  - 6976
+  - 6974
+  - 6973
+  # - 6975 #has a trunk in the room that messes with looting
+  # https://elanthipedia.play.net/Peccary                               225-300
+  # horses & antelope sometimes also present
+  shard_peccary:
+  - 6282
+  - 6288
+  - 6289
+  - 6326
+  - 6325
+  - 6324
+  - 6315
+  - 6314
+  - 8419
+  - 11477
+  # https://elanthipedia.play.net/Peccary                               225-300
+  # these appraise slightly higher
+  shard_peccary_plus:
+  - 11479
+  - 14745
+  - 6310
+  - 11480
+  - 6312
+  - 6323
+  - 6320
+  - 6319
+  # https://elanthipedia.play.net/Beltunumshi_(2)                        225-350
+  # same beltunumshi construct, estate holder only
+  beltunumshi_thicket:
+  - 16568
+  - 16569
+  - 16570
+  - 6982
+  # https://elanthipedia.play.net/Clouded_arzumos                        230-340
+  # also antelopes
+  shard_clouded_arzumos:
+  - 6285
+  - 6286
+  - 6290
+  - 6291
+  - 6292
+  - 6293
+  - 6294
+  # https://elanthipedia.play.net/Clouded_arzumos                        230-340
+  # these appraise slightly higher
+  shard_clouded_arzumos_plus:
+  - 6295
+  - 6296
+  - 6297
+  - 6298
+  - 6299
+  - 6300
+  - 6301
+  - 6302
+  - 6303
+  # https://elanthipedia.play.net/Baby_forest_gryphon                    250-350
+  # https://elanthipedia.play.net/Young_forest_gryphon                   300-420
+  # https://elanthipedia.play.net/Fledgling_forest_gryphon_(1)           300-400
+  # Good swarm, few rooms usually full
+  shard_gryphons: #baby/fledgling
+  - 6244
+  - 6245
+  - 6246
+  - 6247
+  - 6248
+  shard_gryphons1: #fledgling/young (some water rooms!)
+  - 6240
+  - 6241
+  - 6242
+  - 6243
+  shard_gryphons2: #fledgling/young
+  - 6236
+  - 6237
+  - 6238
+  - 6239
+  # https://elanthipedia.play.net/Adan%27f_shadow_mage                   250-370
+  # https://elanthipedia.play.net/Adan%27f_blood_warrior                 250-325
+  # Spawn is hit or miss
+  # You'll need to remove warrior's from the ignored_npcs: list otherwise it
+  # just sit there not hunting.
+  adanf_warriors_and_mages:
+  - 15354
+  - 9514
+  - 9513
+  - 9512
+  - 9511
+  - 9510
+  - 9509
+  - 9505
+  - 9504
+  - 9503
+  - 9502
+  - 9501
+  - 9500
+  - 9499
+  - 15352
+  # https://elanthipedia.play.net/Red-bristled_gremlin                   280-410
+  # premie only rooms
+  red_gremlins:
+  - 11445
+  - 11449
+  - 11450
+  - 11451
+  - 11452
+  - 11453
+  # https://elanthipedia.play.net/Giant_blade_spider                     300-400
+  blade_spiders:
+  - 11508
+  - 11507
+  - 11503
+  # https://elanthipedia.play.net/Cloud_rat                              325-425
+  # Ranks estimate based on Creature Level 63-67.
+  # Room 16538 is either no spawn/low spawn, but critters still wander in
+  cloud_rats:
+  - 16540
+  - 16541
+  - 16542
+  - 16543
+  - 16539
+  - 16538
+  # https://elanthipedia.play.net/Cloud_rat                              325-425
+  # same rats - Estate Holder Only
+  cloud_rats_hollow:
+  - 16545
+  - 16546
+  - 16547
+  # https://elanthipedia.play.net/Ruby_claw_troll                      350-550
+  # New creature (2026), released in TT 346.
+  ruby_claw_trolls:
+  - 52484
+  - 52486
+  - 52485
+  - 52488
+  - 52489
+  - 52487
+  - 52490
+  # https://elanthipedia.play.net/Robed_Dragon_Priest(ess)_(1)               350-500
+  dragon_priests_1: &dragon_priests_1
+  - 6372
+  - 6373
+  - 6374
+  - 6375
+  - 6376
+  - 6377
+  # unclear which zone these should be in, pending GM confirmation /test server sync
+  # for more details see https://discord.com/channels/619301383451181075/831336521620652032/1316500142538620960
+  # - 6378
+  # - 6379
+  # - 6380
+  # - 6381
+  # - 6382
+  # - 6383
+  # - 6384
+  # - 6385
+  # - 6386
+  # - 6387
+  # - 6388
+  # - 6389
+  # - 6390
+  # - 6391
+  # - 6392
+  # https://elanthipedia.play.net/Robed_Dragon_Priest(ess)_(2)              350-500
+  # slightly higher version
+  dragon_priests_2:
+  - 6393
+  - 6394
+  - 6395
+  - 6396
+  - 6397
+  - 6398
+  - 6399
+  - 6400
+  - 6401
+  # - 8495  # water rooms left out intentionally
+  # - 8495  # water rooms left out intentionally
+  - 8497
+  - 8498
+  - 8499
+  dragon_priests: *dragon_priests_1 # Added for backward compatibility with old name
+  # https://elanthipedia.play.net/Adan%27f_spirit_dancer                 380-600
+  adanf_spirit_dancers:
+  - 10771
+  - 10102
+  - 10103
+  - 10104
+  - 10105
+  - 10119
+  - 10113
+  - 10111
+  - 10112
+  # https://elanthipedia.play.net/Vile_plague_wraith                     450-630
+  # Need good stats/skills to defend against magics
+  plague_wraiths:
+  - 11349
+  - 11350
+  - 11351
+  - 11352
+  - 11356
+  - 11357
+  - 11359
+  - 11360
+  - 11361
+  - 11364
+  - 11365
+  - 11366
+  - 11369
+  - 11370
+  - 11371
+  - 11372
+  - 11373
+  - 11374
+  - 11376
+  - 11377
+  - 11378
+  - 11379
+  - 11380
+  # https://elanthipedia.play.net/S%27sugi_malchata                      500-700
+  # Caution: casts a strong fireball
+  ssugi_malchata: &ssugi_malchata
+  - 11018
+  - 11017
+  - 12176
+  - 10998
+  - 11001
+  ssgui_malchata: *ssugi_malchata # Added for backward compatibility due to previous typo
+  # https://elanthipedia.play.net/Storm_bull_(2)                         550-750
+  # Slightly stronger than the Leth version - creature level 107 - 111
+  bulls_plateau:
+  - 16344
+  - 16345
+  - 16346
+  - 16347
+  - 16348
+  - 16349
+  - 51827
+  - 51828
+  - 51829
+  # https://elanthipedia.play.net/Storm_bull_(3)                         600-750
+  # Strongest of the Storm Bulls - creature level 111 - 115
+  # Estate Holder only BUT Can bring non-esate holder hunting buddies in a group!!
+  bulls_vale:
+  - 16350
+  - 16351
+  - 16352
+  - 51830
+  # https://elanthipedia.play.net/Young_wyvern                           600-900
+  # Incredible swarm, usually busy
+  # Need high reflex to avoid poison stinger
+  young_wyverns:
+  - 9029
+  - 9028
+  - 9030
+  - 9033
+  - 9032
+  - 9031
+  - 9034
+  - 9035
+  - 19181
+  - 9036
+  # https://elanthipedia.play.net/Young_wyvern                           600-900
+  # same wyverns, premie only rooms
+  young_wyverns_track:
+  - 15216
+  - 15217
+  - 15218
+  - 15219
+  - 15220
+  - 15221
+  # https://elanthipedia.play.net/Juvenile_wyvern                       700-1100
+  # Good swarm usually, need high reflex to avoid
+  # fire breath. You'll need to repair more often
+  juvenile_wyverns:
+  - 19168
+  - 19170
+  - 19169
+  - 19184
+  - 19186
+  - 19167
+  - 19165
+  - 19183
+  - 19163
+  - 19164
+  - 19171
+  - 19174
+  - 19172
+  # https://elanthipedia.play.net/Juvenile_wyvern                       700-1100
+  # same juvie wyverns, premie only rooms
+  juvenile_wyverns_valley:
+  - 15930
+  - 15931
+  - 15932
+  - 15933
+  - 15934
+  # https://elanthipedia.play.net/Telga_orek                            900-1300
+  telga_orek:
+  - 12572
+  - 12573
+  - 12574
+  - 12575
+  - 12576
+  - 12577
+  - 12578
+  # https://elanthipedia.play.net/Adult_wyvern                         1000-1300
+  adult_wyverns:
+  - 9038
+  - 9039
+  - 9040
+  - 9674
+  - 9675
+  - 19175
+  - 19178
+  - 19179
+  - 19182
+  # https://elanthipedia.play.net/Ice_archon                            1200-1650
+  # Good boxes, toughest in game.
+  # Stomping maneuver which will break legs.
+  archons:
+  - 13127
+  - 13128
+  - 13129
+  - 13130
+  - 13131
+  - 13132
+  # https://elanthipedia.play.net/Ice_archon                            1200-1650
+  # Good boxes, toughest in game.
+  # Stomping maneuver which will break legs.
+  # Exact same archons, these are the cliff rooms, which break Hunt, and
+  # generally act "weird"
+  archons_cliffs:
+  - 13554
+  - 13555
+  - 13556
+  - 13557
+  - 14010
+  - 14011
+  # https://elanthipedia.play.net/Elder_Adan%27f_blademaster           1500-1750
+  adanf_blademasters:
+  - 15353
+  - 9473
+  - 9474
+  - 9475
+  - 9476
+  - 9477
+  - 9478
+  - 9479
+  - 9480
+  - 9481
+  - 9482
+  - 9483
+  - 9484
+  # https://elanthipedia.play.net/Elder_Adan%27f_sorcerer              1500-1750
+  adanf_sorcerers:
+  - 9485
+  - 9486
+  - 9487
+  - 9488
+  - 9489
+  - 9490
+  - 9491
+  - 9492
+  - 9493
+  - 9494
+  - 9495
+  - 9496
+  - 15351
+  # https://elanthipedia.play.net/Bone_wyvern                          1500-1750
+  # Toughest critter in DR. These are absolutely no joke!
+  # Very powerful necromantic magic, hunt here at your own risk
+  #  - You will need extensive shield skill to avoid bloodburst
+  #  - You will need magic blocking abilities to avoid siphon vit
+  # Can pick you up and drop you, massive bleders, broken legs
+  #  - Use wings to help assist in avoiding this
+  bone_wyverns:
+  - 13120
+  - 13121
+  - 13119
+  - 13118
+  - 13123
+  - 13124
+  - 13125
+  #- 13126
+################################################################################
+##########                                                            ##########
+##########                          THERENGIA                         ##########
+##########                                                            ##########
+################################################################################
+  # https://elanthipedia.play.net/Heggarangi_frog                          00-26
+  heggarangi_frog_riverhaven:
+  - 488
+  - 487
+  - 490
+  - 489
+  # https://elanthipedia.play.net/Zombie_goblin                            05-35
+  zombie_goblin_riverhaven:
+  - 332
+  - 333
+  - 334
+  - 335
+  - 336
+  # https://elanthipedia.play.net/Scarlet_crayfish                         15-38
+  # On the map, but didn't see any spawn.
+  scarlet_crayfish_riverhaven:
+  - 8622
+  - 8619
+  - 8621
+  - 8620
+  # https://elanthipedia.play.net/Wildland_goblin                          17-42
+  wildland_goblin_riverhaven:
+  - 323
+  - 327
+  - 326
+  - 325
+  - 324
+  - 322
+  - 328
+  - 329
+  - 330
+  # https://elanthipedia.play.net/Tortured_soul_(1)                        16-45
+  # incorporeal
+  tortured_souls_riverhaven:
+  - 7822
+  - 7823
+  - 7824
+  - 7825
+  - 7826
+  - 7827
+  - 7828
+  # https://elanthipedia.play.net/Wood_Troll_(1)                           36-53
+  # https://elanthipedia.play.net/Kelpie                                   35-50
+  # https://elanthipedia.play.net/Cougar                                   30-51
+  # https://elanthipedia.play.net/Wild_boar                                18-42
+  wood_trolls_theren:
+  - 3316
+  - 3317
+  - 3318
+  - 3319
+  - 3320
+  - 3321
+  - 3322
+  - 3323
+  - 3324
+  - 3325
+  # https://elanthipedia.play.net/Grass_eel                                25-50
+  # https://elanthipedia.play.net/Goblin_shaman                            20-50
+  grass_eels_riverhaven:
+  - 594
+  - 593
+  - 601
+  - 602
+  - 592
+  - 598
+  - 595
+  - 597
+  - 596
+  - 599
+  - 600
+  - 591
+  # https://elanthipedia.play.net/Black_bear                               45-59
+  # https://elanthipedia.play.net/Meadow_ram                               45-70
+  # https://elanthipedia.play.net/Arbelog                                  50-85
+  # Swarmy
+  arbelog_ram_bear_riverhaven:
+  - 8589
+  - 8590
+  - 8592
+  - 8594
+  - 8597
+  - 8598
+  - 8595
+  - 8593
+  # https://elanthipedia.play.net/Moltspun_boggle                          55-80
+  moltspun_boggles:
+  - 51606
+  - 51607
+  - 51608
+  - 51609
+  # https://elanthipedia.play.net/Wild_boar                                18-42
+  # https://elanthipedia.play.net/Boobrie                                  50-75
+  boar_boobrie_riverhaven:
+  - 8526
+  - 8518
+  - 8519
+  - 8520
+  - 8521
+  # https://elanthipedia.play.net/Dusk_Ogre                                60-75
+  dusk_ogres:
+  - 8580
+  - 8582
+  - 8583
+  - 8584
+  - 8577
+  - 8576
+  # https://elanthipedia.play.net/Dark_fiend                               70-90
+  # incorp undead, not very swarmy
+  dark_fiends:
+  - 7830
+  - 7831
+  - 7832
+  - 7833
+  - 7834
+  - 7835
+  - 7836
+  - 7837
+  - 7838
+  # https://elanthipedia.play.net/Giant_wolf_spider                        70-98
+  # under Theren keep
+  wolf_spider:
+  - 7010
+  - 7011
+  - 7012
+  - 7013
+  - 7014
+  - 7015
+  - 7016
+  - 7017
+  - 7018
+  - 7019
+  - 7020
+  # https://elanthipedia.play.net/Morah_vine                               70-120
+  # https://elanthipedia.play.net/Morah_creeper                            70-140
+  # good swarm but long RT to get in here
+  morah_vines:
+  - 3634
+  - 3635
+  - 3636
+  - 3637
+  - 3638
+  - 3639
+  - 3640
+  - 3641
+  - 3632
+  # https://elanthipedia.play.net/Blood_wolf_(2)                           75-90
+  blood_wolves:
+  - 8675
+  - 8671
+  - 8678
+  - 8672
+  - 8676
+  - 8679
+  - 8669
+  - 8667
+  - 8673
+  - 8677
+  - 8678
+  # https://elanthipedia.play.net/River_caiman                            75-125
+  river_caiman:
+  - 3090
+  - 3091
+  - 3092
+  - 3094
+  - 3095
+  - 3096
+  - 3097
+  - 3098
+  # https://elanthipedia.play.net/Sand_spider                             80-100
+  sand_spider:
+  - 259
+  - 260
+  - 261
+  - 262
+  - 263
+  - 264
+  - 265
+  - 266
+  # https://elanthipedia.play.net/Young_Ogre                              80-120
+  young_ogres_riverhaven:
+  - 8600
+  - 8601
+  - 8602
+  - 8603
+  - 8604
+  - 8605
+  - 8606
+  - 8607
+  - 8608
+  # https://elanthipedia.play.net/Young_red_brocket_deer                  90-110
+  # High swarm. Reached via go2 (climb log fence from 3462); formerly an escort zone.
+  brocket_young:
+  - 3477
+  - 3478
+  - 52275
+  - 3479
+  # https://elanthipedia.play.net/Red_brocket_deer                       135-180
+  # High swarm. Up the gentle hill from the young meadow; formerly an escort zone.
+  brocket_mid:
+  - 52276
+  - 52277
+  - 52278
+  - 52279
+  # https://elanthipedia.play.net/Elder_red_brocket_deer                 200-260
+  # High swarm. Up the rolling hill from the mid meadow; formerly an escort zone.
+  brocket_elder:
+  - 52280
+  - 52281
+  - 52282
+  - 52283
+  # https://elanthipedia.play.net/Gypsy_marauder                         100-125
+  # Good spawn
+  marauders:
+  - 3648
+  - 3649
+  - 3650
+  - 3651
+  - 3652
+  - 3653
+  - 3654
+  # https://elanthipedia.play.net/Piruati_serpent                        100-150
+  # premie only rooms, spawn only serpents, not vipers
+  piruati_serpent:
+  - 15504
+  - 15507
+  - 15505
+  - 15506
+  # https://elanthipedia.play.net/Blue-belly_crocodile                   100-140
+  throne_bluebelly_crocs:
+  - 12917
+  - 12919
+  - 12918
+  - 12920
+  # https://elanthipedia.play.net/Miserly_Moneygrubber                   100-150
+  # https://elanthipedia.play.net/Troublesome_tightwad
+  money_grubbers:
+  - 141
+  - 144
+  - 145
+  - 146
+  - 149
+  - 148
+  - 147
+  - 13068
+  - 13069
+  - 150
+  - 152
+  - 151
+  - 256
+  # https://elanthipedia.play.net/Shifty-eyed_skinflint                  100-150
+  # https://elanthipedia.play.net/Pugnacious_pinchfist
+  shifty_eyed_skinflints:
+  - 158
+  - 153
+  - 154
+  - 157
+  - 156
+  # https://elanthipedia.play.net/Lesser_sluagh_(2)                      100-160
+  # https://elanthipedia.play.net/Swamp_troll_(1)                        120-160
+  swamp_troll_riverhaven:
+  - 9108
+  # https://elanthipedia.play.net/Dark_spirit                            130-170
+  # just this one room does not need a lightsource - venture further at your own risk
+  dark_spirits_theren:
+  - 13956
+  # https://elanthipedia.play.net/Alley_thug                             140-230
+  alley_thug:
+  - 3067
+  - 3067
+  - 3074
+  - 3073
+  - 3072
+  - 3070
+  # https://elanthipedia.play.net/Giant_thicket_viper                    125-165
+  # https://elanthipedia.play.net/Piruati_serpent                         80-150
+  # Vipers spit poison, so you need a shield. Both critters in area.
+  vipers_and_serpents:
+  - 498
+  - 499
+  - 500
+  - 501
+  # https://elanthipedia.play.net/Heggarangi_boar                        150-200
+  heggarangi_boar:
+  - 12124
+  - 12126
+  - 12125
+  - 3086
+  - 3087
+  # https://elanthipedia.play.net/Grey_clay_soldier                      175-250
+  clay_soldier:
+  - 13902
+  - 13903
+  - 13904
+  - 13905
+  - 13906
+  - 13907
+  # https://elanthipedia.play.net/Grey_clay_mage                         175-250
+  clay_mage:
+  - 13908
+  - 13909
+  - 13910
+  - 13911
+  - 13912
+  # https://elanthipedia.play.net/Grey_clay_archer                       180-240
+  clay_archer:
+  - 13913
+  - 13914
+  - 13915
+  - 13916
+  - 13917
+  - 13918
+  # https://elanthipedia.play.net/Orc_scout                              160-220
+  # https://elanthipedia.play.net/Vicious_Warcat
+  # warcats calm, need 35 disc
+  # 19097 - Unmappable room
+  # Hit or miss spawns, boxes and skins
+  orc_scouts:
+  - 19188
+  - 19101
+  - 19099
+  - 19100
+  - 19191
+  - 19192
+  # https://elanthipedia.play.net/Hulking_black_barghest                 210-290
+  # Ceceline's Meadow (Riverhaven); barghests roam the whole meadow (579-590),
+  # including the road that runs through it.
+  hulking_black_barghest_riverhaven:
+  - 579
+  - 580
+  - 581
+  - 582
+  - 583
+  - 584
+  - 585
+  - 586
+  - 587
+  - 588
+  - 589
+  - 590
+  # https://elanthipedia.play.net/Small_Peccary                          175-250
+  # https://elanthipedia.play.net/Swamp_Troll_(2)                        140-235
+  # Great swarm
+  small_peccary_and_swamp_trolls:
+  - 3565
+  - 3566
+  - 3567
+  - 3568
+  - 3569
+  - 3570
+  - 3571
+  - 3572
+  - 3573
+  - 3574
+  - 3575
+  - 3576
+  - 3577
+  - 3578
+  # https://elanthipedia.play.net/Angiswaerd_hatchling                   180-250
+  angiswaerd_hatchling:
+  - 3036
+  - 3037
+  - 3038
+  - 3040
+  - 3044
+  - 3046
+  - 3043
+  # https://elanthipedia.play.net/Orc_Bandit                             180-317
+  # warcats calm, need 35 disc
+  # Hit or miss spawn, boxes and skins
+  orc_bandits:
+  - 8634
+  - 8635
+  - 8641
+  - 8642
+  - 8733
+  - 8638
+  - 8640
+  - 8648
+  - 8645
+  - 8647
+  - 8646
+  - 8644
+  - 8639
+  # https://elanthipedia.play.net/Dark_sprite_(1)
+  # premie only rooms
+  dark_sprites:
+  - 14840
+  - 14841
+  - 14842
+  - 14843
+  - 14844
+  - 14845
+  - 14846
+  - 15569
+  - 15670
+  - 15671
+  - 15672
+  - 15673
+  - 15674
+  - 15675
+  - 15676
+  - 15677
+  - 15678
+  - 15679
+  # https://elanthipedia.play.net/Baby_forest_gryphon                    250-350
+  # Crazy swarm throughout, heavily farmed
+  gryphons0:
+  - 8628
+  - 8629
+  - 8630
+  # first two tier gryphons in Rossman's Landing                         250-450
+  gryphons1:
+  - 8627
+  - 8626
+  - 8624
+  - 8625
+  - 8628
+  - 8629
+  - 8630
+  # FLY IN THE AIR
+  gryphons3:
+  - 8632
+  - 8631
+  - 8682
+  - 8684
+  - 8685
+  - 8687
+  - 8689
+  - 8683
+  - 8686
+  - 8690
+  - 8688
+  - 8691
+  # FLY IN THE AIR
+  gryphons4:
+  - 8728
+  - 8727
+  - 8729
+  - 8730
+  - 8731
+  - 8732
+  - 8723
+  - 8726
+  - 8725
+  - 8724
+  # https://elanthipedia.play.net/Lesser_Dusky-Scaled_Basilisk           270-460
+  # Occasional wandering Maelshyvean_shadow_beast
+  dusky_basilisk:
+  - 19435
+  - 19436
+  - 19437
+  - 19438
+  # https://elanthipedia.play.net/River_boa                              275-350
+  river_boa:
+  - 12121
+  - 12122
+  # https://elanthipedia.play.net/Orc_reiver                             280-350
+  # warcats calm, need 35 disc
+  # Great swarm, boxes and skins
+  orc_reivers:
+  - 8694
+  - 8695
+  - 8696
+  - 8697
+  - 8699
+  - 8700
+  - 8701
+  - 8702
+  - 8703
+  # https://elanthipedia.play.net/Zombie_nomad                           260-410
+  # Muspari, through the velaka bescort zone
+  zombie_nomads:
+  - 15052
+  - 15053
+  - 15057
+  - 15058
+  - 15059
+  - 15060
+  - 15061
+  # https://elanthipedia.play.net/Bristle-backed_peccary                 280-405
+  # Great swarm, in town with justice
+  bristle_peccs:
+  - 7707
+  - 7716
+  - 7713
+  - 7706
+  - 7719
+  # https://elanthipedia.play.net/Greater_sluagh                         280-?
+  # https://elanthipedia.play.net/Greater_shadow_hound                   270-380
+  # Must have Protection from Evil active at all times or HIGH Risk of Death
+  # Undead, Heavy Swarm, use caution at all times here
+  greater_sluagh:
+  - 19418
+  - 19419
+  - 19421
+  - 19422
+  - 19423
+  - 19424
+  # https://elanthipedia.play.net/Marbled_angiswaerd                     300-400
+  marbled_angiswaerd:
+  - 3057
+  - 3059
+  - 3058
+  - 3057
+  - 3061
+  - 3064
+  # https://elanthipedia.play.net/Birdcatcher_Spider                     300-400
+  # https://elanthipedia.play.net/Tree_Snake                             300-400
+  # Snakes by day, Spiders by night - good swarm, puncture resist, poisonous
+  tree_snakes_spiders:
+  - 9018
+  - 9008
+  - 9009
+  - 9011
+  - 9012
+  - 9013
+  - 9014
+  - 9015
+  - 9016
+  - 9017
+  - 9018
+  # https://elanthipedia.play.net/Gam_chaga                              300-450
+  gam_chaga:
+  - 209
+  - 227
+  - 226
+  - 223
+  - 224
+  - 208
+  # https://elanthipedia.play.net/Maelshyvean_shadow_beast               320-650
+  shadow_beasts:
+  - 19453
+  - 19447
+  - 19446
+  - 10791
+  - 10786
+  - 10787
+  - 10778
+  # https://elanthipedia.play.net/Orc_raider                             365-450
+  # lower end raiders downstairs mixed with reivers
+  orc_raiders:
+  - 8704
+  - 8705
+  - 8706
+  - 8707
+  - 8708
+  - 8709
+  # https://elanthipedia.play.net/Isundjen_conjurer                      360-500
+  isundjen_conjurers:
+  - 211
+  - 15063
+  - 15064
+  - 15065
+  - 15066
+  # https://elanthipedia.play.net/Orc_raider                             380-450
+  # higher end raiders upstairs raiders, highly rare chief
+  orc_raiders_upstairs:
+  - 8710
+  - 8711
+  - 8712
+  - 8713
+  - 8714
+  - 8715
+  # https://elanthipedia.play.net/Orc_clan-chief                         400-500
+  # further upstairs, raiders with high spawn of clan chiefs
+  # Barb warhorn = tons of chiefs
+  orc_chiefs:
+  - 8716
+  - 8717
+  - 8718
+  # https://elanthipedia.play.net/Lesser_voltaic_custodian               450-625
+  voltaic_custodian:
+  - 16451
+  - 16452
+  - 16453
+  - 16454
+  - 16455
+  - 16456
+  # https://elanthipedia.play.net/Maelshyvean_cinder_beast               450-600
+  cinder_beasts:
+  - 19455
+  - 10792
+  - 10793
+  - 10794
+  - 10795
+  - 10796
+  - 10797
+  - 10798
+  - 10799
+  - 10800
+  - 10801
+  - 10802
+  - 10803
+  - 10804
+  - 10805
+  - 10806
+  - 10807
+  - 10808
+  - 10809
+  - 10810
+  - 10811
+  - 10812
+  # - 11006 Issue with day/night descriptions
+  # https://elanthipedia.play.net/Dryanoxie                              450-630 (lvl 85 +/- 2)
+  dryanoxie:
+  - 51837
+  - 51838
+  - 51839
+  - 51840
+  # https://elanthipedia.play.net/Sky_giant                              500-700
+  # Good for boxes, lightning/wind magic
+  sky_giants:
+  - 10072
+  - 10067
+  - 10071
+  - 10075
+  - 10074
+  - 10070
+  - 10067
+  - 10066
+  - 10065
+  - 10064
+  # https://elanthipedia.play.net/Snarlvine_fox                         550-700
+  # snarlvine vixen spawn too, same mob different noun
+  snarlvine_fox:
+  - 51876
+  - 51877
+  - 51878
+  - 51879
+  # https://elanthipedia.play.net/Bronze_leucro                        575?-800?
+  bronze_leucro:
+  - 15946
+  - 15947
+  - 15948
+  - 15949
+  - 15950
+  - 15951
+  # https://elanthipedia.play.net/Ashu_hhinvi                            500-700
+  ashu_hhinvi:
+  - 167
+  - 165
+  - 166
+  - 162
+  - 169
+  - 170
+  # https://elanthipedia.play.net/Fibrous_clay_slayer                    515-725
+  clay_slayer_fibrous:
+  - 17122
+  - 17123
+  - 17124
+  - 17125
+  # https://elanthipedia.play.net/Clay_slayer_(creature)                 625-925
+  clay_slayer:
+  - 50960
+  - 50961
+  - 50962
+  - 50963
+  # https://elanthipedia.play.net/Glazed_clay_slayer                 750-1200
+  clay_slayer_glazed:
+  - 17128
+  - 17129
+  - 17130
+  - 17131
+  # https://elanthipedia.play.net/Forager_ghoul                          600-800
+  # New as of 5/12/21! Undead, knows warstomp, throws leeches
+  forager_ghoul:
+  - 16424
+  - 16425
+  - 16426
+  - 16427
+  - 16428
+  - 16429
+  - 16430
+  - 16432
+  - 16433
+  - 16434
+  - 16435
+  - 16436
+  - 16437
+  - 16423
+  # https://elanthipedia.play.net/Forager_wight                           750-1000
+  forager_wights:
+  - 16528
+  - 16529
+  - 16530
+  - 16531
+  - 16532
+  - 16533
+  - 16534
+  - 16535
+  # https://elanthipedia.play.net/Thornkin                              1400-1750
+  thornkin:
+  - 51597
+  - 51598
+  - 51599
+  - 51600
+  - 51601
+################################################################################
+##########                                                            ##########
+##########                           FORFEDHDAR                       ##########
+##########                                                            ##########
+################################################################################
+  # https://elanthipedia.play.net/Writhing_maiden%27s_tress               125-210
+  # Spawn increased TT 127 - 7/26/22
+  maidens_tress:
+  - 4221
+  - 4222
+  - 4223
+  - 4224
+  - 4225
+  - 4226
+  - 4227
+  # https://elanthipedia.play.net/Matron%27s_tress                        175-250
+  matron_tress:
+  - 4228
+  - 4229
+  - 4230
+  - 4231
+  - 4232
+  - 4233
+  - 4234  
+  # https://elanthipedia.play.net/Young_cave_troll                        75-170
+  # Skill range may be old - can confirm worked fantastic 100-135
+  young_cave_trolls:
+  - 10121
+  - 10122
+  # https://elanthipedia.play.net/Vela%27tohr_bloodvine                  120-195
+  bloodvines_hib:
+  - 4212
+  - 4213
+  - 4214
+  - 4215
+  - 4216
+  - 4217
+  - 4218
+  - 14439
+  - 14440
+  - 14441
+  - 14442
+  - 14443
+  # https://elanthipedia.play.net/Mutant_togball                         130-175
+  mutant_togball:
+  - 7112
+  - 7113
+  - 7114
+  - 7115
+  - 7116
+  - 7117
+  - 7118
+  - 7119
+  # https://elanthipedia.play.net/Sickly_blightwater_nyad                160-245
+  sickly_blightwater_nyads:
+  - 4240
+  - 4241
+  - 4242
+  - 4243
+  - 4244
+  - 4245
+  - 4246
+  - 4247
+  - 4248
+  - 4249
+  - 4250
+  - 4251
+  - 4252
+  - 4253
+  - 4254
+  # https://elanthipedia.play.net/Decaying_blightwater_nyad              170-250
+  decaying_blightwater_nyads:
+  - 4257
+  - 4250
+  - 4248
+  - 4249
+  - 4259
+  - 4260
+  - 4258
+  - 4261
+# - 4263 #no spawn seen
+  # https://elanthipedia.play.net/Frostweyr_bear                         175-225
+  # Knockback attack to prone, stunned, and another room
+  # You'll need to remove bear's from the ignored_npcs: list otherwise it
+  # just sit there not hunting.
+  frostweyr_bears:
+  - 6981
+  - 6983
+  - 6984
+  - 6985
+  - 6986
+  - 6987
+  - 6990
+  - 6989
+  - 6988
+  # https://elanthipedia.play.net/Stumpy_blight_ogre                     170-240
+  # Reasonable step up from young_blue_dappled_prereni
+  # Use shield shield/weapon so harder to hit at level
+  blight_ogre_stumpy:
+  - 4294
+  - 4290
+  - 4293
+  - 4291
+  # https://elanthipedia.play.net/Giant_blight_ogre                      180-270
+  blight_ogre_giant:
+  - 4303
+  - 4340
+  - 4304
+  # https://elanthipedia.play.net/Sinuous_ice_adder                      200-300
+  ice_adders:
+  - 50227
+  - 50225
+  - 50215
+  - 50213
+  - 50212
+  - 50221
+  # https://elanthipedia.play.net/Icy_blue_ghast                         280-430
+  # 4 tiers, each 'slightly' tougher than the first
+  blue_ghasts_1:
+  - 46815
+  - 46813
+  - 46811
+  - 46810
+  - 46819
+  - 46821
+  blue_ghasts_2:
+  - 46852
+  - 46854
+  - 46855
+  - 46857
+  - 46858
+  - 46847
+  - 46845
+  - 46841
+  - 46839
+  - 46817
+  blue_ghasts_3:
+  - 46867
+  - 46865
+  - 46863
+  - 46861
+  - 46860
+  blue_ghasts_4:
+  - 46891
+  - 46889
+  - 46887
+  - 46885
+  - 46884
+  # https://elanthipedia.play.net/Frost_angiswaerd
+  # Warning, area is icy, and you will slip and hurt yourself if you move too fast!
+  frost_angiswaerd:
+  - 11202
+  - 11199
+  - 11200
+  - 11201
+  # https://elanthipedia.play.net/Armored_shalswar                       300-400
+  # https://elanthipedia.play.net/Dragon_Priest_sentinel                 300-460
+  # https://elanthipedia.play.net/Dragon_Priest_zealot                   400-520
+  # Zealots (and possibly Sentinels) fire sleep arrows which cause
+  # problems for combat trainer. recommended to add "wake: 10" to buff_nonspells
+  shalswar:
+  - 6226
+  - 6222
+  - 6220
+  - 6227
+  - 6229
+  - 6224
+  - 6223
+  # https://elanthipedia.play.net/Dragon_Priest_juggernaut               400-500
+  # Add disarm orb: 60 (or less) to buff_nonspells:
+  juggernauts:
+  - 4548
+  - 4550
+  - 4551
+  - 4552
+  # https://elanthipedia.play.net/Black_marble_gargoyle                  300-440
+  # Train some skills way higher than 440
+  black_marble_gargoyles:
+  - 31500
+  - 31502
+  - 31504
+  # 31506- - bugged with rock formations
+  - 31508
+  - 31512
+  - 31514
+  - 31519
+  - 31521
+  - 31523
+  - 31524
+  # https://elanthipedia.play.net/Mountain_Giant                         375-550
+  # Boxes and skins, decent swarm, often packed
+  mountain_giants:
+  - 4393
+  - 4391
+  - 4389
+  - 4381
+  - 4378
+  - 4379
+  - 4380
+  - 4382
+  - 4383
+  - 4384
+  - 4385
+  - 4386
+  - 4387
+  # https://elanthipedia.play.net/Dragon_Priest_zealot                   400-520
+  # Zealots fire sleep arrows which cause problems for combat trainer.
+  # recommended to add "wake: 10" to buff_nonspells
+  dragon_priest_zealots:
+  - 4556
+  - 4555
+  - 4554
+  - 4553
+  # https://elanthipedia.play.net/Zombie_stomper                         460-625
+  # Enraged tusky's NO LONGER come by and ruin your day
+  zombie_stompers:
+  - 7124
+  - 7123
+  - 7125
+  - 7122
+  - 9536
+  - 7121
+  # https://elanthipedia.play.net/Black_goblin                           460-720
+  # Need 520+ shield & evasion to avoid thrown axes which lodge
+  black_goblins:
+  - 4167
+  - 4168
+  - 4170
+  - 4169
+  - 4157
+  - 4158
+  - 4143
+  # https://elanthipedia.play.net/Black_ape                              490-750
+  # Swarms well most of the time
+  # Add 'tooth' to loot_additions, can be sold like gems
+  black_apes:
+  - 8753
+  - 8756
+  - 8759
+  - 6117
+  - 6118
+  - 8738
+  - 8739
+  - 8740
+  - 8741
+  - 8742
+  - 8743
+  - 8744
+  - 8745
+  - 8746
+  - 8747
+  - 8748
+  - 8749
+  - 8750
+  - 8751
+  - 8752
+  # https://elanthipedia.play.net/Zombie_mauler                          500-670
+  zombie_maulers:
+  - 9537
+  - 9538
+  - 9539
+  - 9540
+  - 9542
+  - 9541
+  # https://elanthipedia.play.net/Enraged_tusky                          490-800
+  # Large critter range 104-114 - approach with care
+  # Now spawn only in the new tusky pens - Undead
+  tusky:
+  - 17008
+  - 17009
+  - 17010
+  - 17011
+  - 17012
+  - 17013
+  # https://elanthipedia.play.net/Misty_black_zephyr                     525-760
+  # New creature, undead and incorp
+  misty_black_zephyr:
+  - 4280
+  - 4286
+  - 4281
+  - 4282
+  - 4283
+  - 4284
+  - 4285
+  - 4287
+  - 4278
+  # https://elanthipedia.play.net/Zombie_head-splitter                   600-725
+  # Crazy box droppers, crazy swarm
+  zombie_headsplitters:
+  - 9543
+  - 9544
+  - 9545
+  - 9546
+  - 9547
+  - 9548
+  - 9549
+  - 9550
+  - 9551
+  rotvein_thornkin:
+  # https://elanthipedia.play.net/Rot-vein_thornkin                     650-900 
+  - 52498
+  - 52499
+  - 52500
+  - 52501
+  - 52502
+  - 52503
+  - 52504
+  # https://elanthipedia.play.net/Bony_wind_wretch                      700-1000?
+  # https://elanthipedia.play.net/Ragged_wind_hag                       700-1000?
+  wretch_and_hag:
+  - 34371
+  - 34372
+  - 34374
+  - 34376
+  - 34378
+  - 34382
+  - 34383
+  - 34385
+  - 34386
+  - 34389
+  - 34388
+  - 34380
+  # https://elanthipedia.play.net/Dragon_Priest_assassin                750-1100
+  # Fire crossbows which lodge bolts
+  assassins:
+  - 4577
+  - 4578
+  - 4581
+  - 4579
+  - 4580
+  - 4582
+  - 4580
+  - 4578
+  - 4580
+  - 4549
+  - 4581
+  #same assassins, premie rooms
+  assassins_rack:
+  - 16388
+  - 16389
+  - 16390
+  # https://elanthipedia.play.net/Dinnsehencha                           800-1300
+  dinnsehencha:
+  - 16514
+  - 16515
+  - 16516
+  - 16517
+  - 16518
+  - 16519
+  #same dinn, premie only rooms
+  dinnsehencha_grotto:
+  - 16520
+  - 16521
+  - 16522
+  # https://elanthipedia.play.net/Lesser_North_Wind_banshee              900-1300
+  banshees:
+  - 34402
+  - 34400
+  - 34398
+  - 34394
+  - 34391
+  - 34392
+  - 34396
+  # https://elanthipedia.play.net/Dragon_Priest_intercessor             950-1300
+  # Tactical hamstring manuever
+  intercessor:
+  - 12146
+  - 12142
+  - 12143
+  - 12144
+  - 12145
+  - 12147
+  - 12148
+  - 12149
+  - 12151
+  # https://elanthipedia.play.net/Vicious_Dragon_Priest_intercessor     1100-1600
+  # premie only rooms, higher level than the standard ones
+  vicious_intercessor:
+  - 15356
+  - 15357
+  - 17015
+  - 17016
+  - 17017
+  # https://elanthipedia.play.net/Jeol_moradu                           1400-1700
+  jeol_moradu:
+  - 15078
+  - 15079
+  - 15080
+  - 15081
+  - 15082
+  - 15083
+  - 15084
+  - 15085
+  # https://elanthipedia.play.net/Umbral_moth                           950-1400
+  # Great swarm - tiny bit longer range than crossing fulgin
+  fuligin_moths_velatohr:
+  - 15225
+  - 15223
+  - 15222
+  - 15224
+  - 15226
+  - 15227
+  # https://elanthipedia.play.net/Void_black_umbral_moth               1450-1750
+  # Incredible swarm
+  void_moths_kaal:
+  - 15247
+  - 15248
+  - 15249
+  - 15250
+  - 15251
+  - 15252
+  # https://elanthipedia.play.net/Shadowfrost_moth                     1450-1750
+  shadowfrost_moths:
+  - 15707
+  - 15708
+  - 15709
+  - 15710
+  - 15711
+  - 15712
+################################################################################
+##########                                                            ##########
+##########                         QI'RESHALIA                        ##########
+##########                                                            ##########
+################################################################################
+  # https://elanthipedia.play.net/Sand_sprite                              50-73
+  # Decent boxes
+  sandsprites:
+  - 5220
+  - 5221
+  - 5215
+  - 5217
+  - 5214
+  - 5216
+  - 5222
+  - 5223
+  - 5224
+  - 5225
+  - 5226
+  - 5227
+  - 5228
+  # https://elanthipedia.play.net/Blood_wolf_(2)                           75-90
+  # https://elanthipedia.play.net/bobcat                                   45-65
+  qi_blood_wolves:
+  - 5643
+  - 5649
+  - 5651
+  - 5644
+  - 5645
+  - 5650
+  - 5652
+  # https://elanthipedia.play.net/Moss_mey                                90-135
+  moss_meys:
+  - 5581
+  - 5583
+  - 5582
+  - 5584
+  - 5585
+  # https://elanthipedia.play.net/Silver_leucro                           95-110
+  silver_leucros_ratha:
+  - 5182
+  - 5183
+  - 5179
+  - 5174
+  - 5175
+  - 5176
+  # https://elanthipedia.play.net/Adult_razortusk_boar                   100-130
+  razortusk_boars:
+  - 5139
+  - 5140
+  - 5141
+  - 5142
+  - 5143
+  - 5144
+  - 5145
+  - 5146
+  # https://elanthipedia.play.net/nightweaver_unyun                      100-188
+  nightweaver_unyun:
+  - 5642
+  - 12472
+  - 12473
+  - 12474
+  - 12475
+  - 12476
+  - 12477
+  - 12478
+  - 12475
+  - 12507
+  - 12508
+  - 12509
+  - 12480
+  - 12481
+  - 12501
+  - 12507
+  - 12506
+  - 12500
+  # https://elanthipedia.play.net/snow_goblin_(1)                        110-140
+  # Good box droppers, good swarm
+  snow_goblins_1:
+  - 51186
+  - 5683
+  - 51187
+  - 51188
+  - 51189
+  - 51190
+  snow_goblins_2:
+  - 51191
+  - 51192
+  - 51193
+  - 51194
+  - 51195
+  - 51196
+  - 51198
+  - 51197
+  - 51199
+  - 51200
+  - 51201
+  snow_goblins_3:
+  - 51202
+  - 51203
+  - 51204
+  - 51206
+  - 51205
+  # https://elanthipedia.play.net/Merrows                                120-150
+  crimson_merrows:
+  - 12345
+  - 12344
+  - 12342
+  - 12350
+  # https://elanthipedia.play.net/Bawdy_swain                            120-150
+  bawdy_swain:
+  #- 4850
+  - 4851
+  - 4852
+  - 4853
+  - 4854
+  - 4667
+  - 4666
+  # https://elanthipedia.play.net/ghoul_crow                             130-175
+  # You'll need to remove crow's from the ignored_npcs: list otherwise it
+  # just sit there not hunting.
+  ghoul_crow:
+  - 5519
+  - 5520
+  - 5521
+  - 5522
+  # https://elanthipedia.play.net/Kra%27hei_hatchling                    130-210
+  kra_hei_hatchlings:
+  - 4890
+  - 4892
+  - 4898
+  - 4899
+  - 4900
+  - 4912
+  - 4902
+  - 4903
+  - 4905
+  - 4908
+  - 4907
+  - 4906
+  - 4919
+  - 4920
+  - 4922
+  - 4921
+  # https://elanthipedia.play.net/Yvhh_la%27tami                         160-200
+  yvhh:
+  - 12457
+  - 12458
+  - 12459
+  - 12460
+  - 12461
+  - 12462
+  - 12463
+  - 12464
+  - 12465
+  - 12466
+  - 12467
+  - 12468
+  - 12469
+  - 12470
+  # https://elanthipedia.play.net/nightreaver_unyn                       180-225
+  nightreaver_unyn:
+  - 12491
+  - 12503
+  - 12504
+  - 12505
+  - 12536
+  - 12522
+  - 12517
+  - 12514
+  - 12513
+  - 12512
+  - 12515
+  - 12516
+  # https://elanthipedia.play.net/Ochre_la%27heke                        150-240
+  ochre_la_heke:
+  - 12952
+  - 12956
+  - 11119
+  - 12945
+  - 12946
+  - 12947
+  - 12953
+  - 12954
+  - 12955
+  # https://elanthipedia.play.net/frostweaver                            180-260
+  frostweaver:
+  - 5664
+  - 5665
+  - 5667
+  - 5668
+  - 5669
+  - 5661
+  - 5666
+  - 5662
+  - 5660
+  # https://elanthipedia.play.net/Gaunt_shadow_master                      220-?
+  # Good safe room: 9994
+  shadow_master:
+  - 9991
+  - 9992
+  - 9993
+  # https://elanthipedia.play.net/Peccary                                225-300
+  peccary:
+  - 8841
+  - 8842
+  - 8843
+  - 8844
+  - 8845
+  - 8846
+  - 8847
+  - 8848
+  - 8849
+  - 8850
+  - 8851
+  - 8852
+  # https://elanthipedia.play.net/Caracal                                225-345
+  caracals:
+  - 8872
+  - 8875
+  - 8876
+  - 8873
+  - 8874
+  # https://elanthipedia.play.net/nipoh_oshu                             240-350
+  # 3 different areas here, needs to be broken up eventually
+  nipoh_oshu:
+  - 12482
+  - 12493
+  - 12497
+  - 12498
+  - 12499
+  - 12494
+  - 12496
+  - 12495
+  - 12483
+  - 12487
+  - 12937
+  - 12936
+  - 12484
+  - 12937
+  - 12936
+  - 12488
+  - 12489
+  - 12490
+  # https://elanthipedia.play.net/Spectral_pirate                        250-325
+  spectral_pirate:
+  - 12958
+  - 7447
+  - 7448
+  - 7449
+  # https://elanthipedia.play.net/Emaciated_umbramagus                   250-340
+  umbramagus:
+  - 9989
+  - 9978
+  - 9977
+  - 9979
+  - 9980
+  - 9981
+  - 9985
+  # https://elanthipedia.play.net/Retan_dolomar                          260-410
+  retan_dolomar:
+  - 12667
+  - 12664
+  - 12665
+  - 5309
+  - 5310
+  - 5311
+  - 5312
+  - 12662
+  # https://elanthipedia.play.net/graverobber_(2)                        270-380
+  # https://elanthipedia.play.net/ghoul_raven                            260-400
+  graverobbers_and_ghoul_ravens:
+  - 5531
+  - 5532
+  - 5525
+  - 5527
+  - 5528
+  - 5529
+  - 5530
+  # https://elanthipedia.play.net/Bristle-backed_peccary                 280-405
+  bristle_back_peccary_mriss:
+  - 6819
+  - 6829
+  - 6824
+  - 6818
+  - 6825
+  - 6826
+  - 6827
+  - 6828
+  # https://elanthipedia.play.net/Wir_dinego                             300-400
+  wir_dinego:
+  - 5543
+  - 5537
+  - 5540
+  - 5541
+  - 5542
+  - 5544
+  - 5545
+  # https://elanthipedia.play.net/Dobek_moruryn                       300 to 450
+  # underground, long stun on entry (no danger), poison stingers, Ratha
+  # many duplicate rooms and maze rooms - please do not add rooms or edit mapdb
+  dobek:
+  - 11105
+  - 11106
+  - 11117
+  - 11111
+  - 11112
+  - 11113
+  # https://elanthipedia.play.net/snaer_hafwa                            350-500
+  snaer_hafwa:
+  - 12927
+  - 12928
+  - 12929
+  - 12926
+  - 12930
+  # https://elanthipedia.play.net/Spiny_bloodfish_(1)                      360-?
+  spiny_bloodfish:
+  - 11844
+  - 11855
+  - 13014
+  - 13015
+  - 13016
+  - 13020
+  # https://elanthipedia.play.net/Lun%27Shele_trekhalo                   370-530
+  lun_shele:
+  - 6805
+  - 6803
+  - 6814
+  - 6815
+  - 6813
+  - 6811
+  - 6810
+  # https://elanthipedia.play.net/Asaren_Celpeze                         400-620
+  # add ambergris to loot_additions
+  asaren_celpeze_1:
+  - 4871
+  - 4872
+  - 4870
+  - 4873
+  - 4874
+  - 4875
+  - 4878
+  - 4877
+  - 4876
+  - 4880
+  - 4881
+  # https://elanthipedia.play.net/Asaren_celpeze_(2)                     450-620
+  # add ambergris to loot_additions
+  asaren_celpeze_southern:
+  - 6633
+  - 6632
+  - 6634
+  - 6635
+  - 6636
+  - 6637
+  - 6638
+  # https://elanthipedia.play.net/Asaren_celpeze_(3)                     550-800
+  # add ambergris to loot_additions
+  asaren_celpeze_northern:
+  - 6616
+  - 6617
+  - 6618
+  - 6619
+  - 6620
+  - 6621
+  - 6609
+  - 6610
+  - 6611
+  - 6612
+  - 6613
+  # https://elanthipedia.play.net/Juvenile_desert_armadillo              600-740
+  juvenile_armadillos:
+  - 19142
+  - 12800
+  - 12579
+  - 12580
+  - 12581
+  # https://elanthipedia.play.net/Juvenile_desert_armadillo              600-740
+  # same armadillos, premie only rooms
+  juvie_armadillos_tavayon:
+  - 15690
+  - 15691
+  - 15692
+  - 15693
+  - 15694
+  - 15695
+  - 15696
+  # https://elanthipedia.play.net/Adult_desert_armadillo                725-1000
+  # premie only rooms
+  adult_armadillos_tavayon:
+  - 15697
+  - 15698
+  - 15699
+  - 15700
+  # https://elanthipedia.play.net/Elder_desert_armadillo                700-1100
+  # premie only rooms
+  elder_armadillos_tavayon:
+  - 15701
+  - 15702
+  - 15703
+  - 15704
+  - 15705
+  # https://elanthipedia.play.net/Gale_drake                            950-1300
+  # strong elemental magic, outside Ratha
+  gale_drakes:
+  - 16855
+  - 16856
+  - 16857
+  - 16858
+  - 16859
+  - 16860
+  # https://elanthipedia.play.net/Hurricane_drake                       1200-1600
+  # Heavy magics, uses war stomp, outside Ratha
+  hurricane_drakes:
+  - 16930
+  - 16931
+  - 16932
+  - 16933
+  - 16934
+  - 16935
+  # https://elanthipedia.play.net/Cinderwing_harpy                      1450-1750
+  cinderwing_harpy:
+  - 51231
+  - 51234
+  - 51233
+  - 51232
+  - 51235
+  - 51236
+  cinderwing_harpy_premie:
+  - 51237
+  - 51238
+  - 51239
+  - 51240
+############################# Hara'jaal   ######################################
+# Technically Qi but at the end of the universe so by itself for convenience.
+################################################################################
+  # https://elanthipedia.play.net/Bawdy_swain                            120-150
+  bawdy_swain_hara:
+  - 15273
+  - 15275
+  - 15276
+  - 15277
+  # https://elanthipedia.play.net/Clouded_arzumos                        230-340
+  clouded_arzumos_hara:
+  - 15317
+  - 15318
+  - 15319
+  - 15320
+  - 15321
+  - 15322
+  # https://elanthipedia.play.net/Corsair                                  ? - ?
+  # in town - interesting mechanics - make sure to read Wiki
+  # guestimated around same size as bawdy_swains - approach with caution
+  corsair_hara:
+  - 15267
+  - 15268
+  - 15269
+  - 15270
+  - 15257
+  # https://elanthipedia.play.net/Heggarangi_boar                        150-200
+  heggarangi_boar_hara:
+  - 15330
+  - 15331
+  - 15332
+  - 11415
+  - 11414
+  # https://elanthipedia.play.net/Lachmate                               150-250
+  #Strong currents in these rooms - need ~200 athletics for easy movement
+  lachmate_hara:
+  - 15340
+  - 15341
+  - 15342
+  - 15343
+  # https://elanthipedia.play.net/Sleek_hele%27la                        250-360
+  helela_hara:
+  - 15424
+  - 15425
+  - 15427
+  - 15423
+  - 15421
+  # https://elanthipedia.play.net/Piranha                                275-420
+  piranha_hara:
+  - 15432
+  - 15433
+  - 15435
+  - 15436
+  - 15437
+  # https://elanthipedia.play.net/Retan_dolomar                          260-410
+  # heavy webs in the area can proc RT between rooms
+  retan_hara:
+  - 11399
+  - 11398
+  - 11397
+  - 11396
+  # https://elanthipedia.play.net/River_boa                              275-350
+  river_boa_hara:
+  - 15415
+  - 15417
+  - 15416
+  - 15418
+  - 15419
+  - 15414
+  # https://elanthipedia.play.net/Sailfin_lizard                         300-500
+  sailfin_hara:
+  - 15442
+  - 15443
+  - 15444
+  - 15445
+  - 15448
+  # https://elanthipedia.play.net/Spider_crab                            300-450
+  spider_crab_hara:
+  - 15429
+  - 15430
+  - 15439
+  - 15440
+  # https://elanthipedia.play.net/Telga_moradu                           360-400
+  # need ~120 athletics to enter area
+  telga_moradu_hara:
+  - 15406
+  - 15407
+  - 15408
+  - 15409
+  - 15410
+  # https://elanthipedia.play.net/Scaly_seordmaor                        400-530
+  # swarmy, immune to electricity, have strong magics
+  scaly_seordmaor_fornsted: &scaly_seordmaor_fornsted
+  - 3685
+  - 3677
+  - 3682
+  - 3684
+  - 3686
+  scaly_seordmoar_fornsted: *scaly_seordmaor_fornsted # Backwards compatibility for typo
+  scaly_seordmaor_hara:
+  - 11405
+  - 11406
+  - 11408
+  - 11409
+  - 11410
+################################################################################
+##########                                                            ##########
+##########                          FANG COVE                         ##########
+##########                                                            ##########
+################################################################################
+  # https://elanthipedia.play.net/Rat                                       0-30
+  rats_fang:
+  - 14708
+  - 14709
+  - 14707
+  # https://elanthipedia.play.net/Salt_crab                                25-42
+  salt_crabs_fang:
+  # - 8312 # rock in the room interferes with stowing rock ammo
+  - 8313
+  - 8316
+  - 8315
+  - 8317
+  # https://elanthipedia.play.net/Spotted_bobcat                           65-80
+  bobcats_fang:
+  - 8321
+  - 8322
+  - 8323
+  - 8324
+  - 8325
+  # https://elanthipedia.play.net/Suw_bizar                                70-90
+  suw_bizar:
+# - 8355 # because room has "stones" in the description
+  - 8364
+  - 8362
+  - 8360
+  - 8363
+  - 8356
+  - 8365
+  - 8366
+  - 8357
+  # https://elanthipedia.play.net/Spotted_kashika_serpent                100-160
+  kashika_serpents:
+  - 8326
+  - 8327
+  - 8328
+  - 8329
+  - 8330
+  # https://elanthipedia.play.net/Quartz_gargoyle                        135-190
+  # premie only rooms
+  quartz_gargs:
+  - 8290
+  - 8291
+  - 8289
+  - 8287
+  - 8288
+  - 8298
+  - 8297
+  - 8296
+  - 8295
+  - 8294
+  - 8293
+  # https://elanthipedia.play.net/Sovamedo_cub                           220-320
+  sovamedo_cubs:
+  - 51812
+  - 51809
+  - 51810
+  - 51811
+  # https://elanthipedia.play.net/Yellow_bristled_gremlin                280-410
+  yellow_gremlins:
+  - 8410
+  - 8408
+  - 8409
+  # https://elanthipedia.play.net/Adult_sovamedo                         600-800
+  sovamedo_adult:
+  - 52003
+  - 52006
+  - 52004
+  - 52005

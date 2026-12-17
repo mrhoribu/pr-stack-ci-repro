@@ -1,0 +1,1522 @@
+=begin
+  Documentation: https://elanthipedia.play.net/Lich_script_repository#validate
+
+  Checks your character yaml profiles for common configuration errors.
+
+  Verifies file extensions and locations, that every profile parses as YAML, and
+  runs a set of assertions against your setup file. Pass "verbose" to print each
+  assertion as it runs.
+=end
+
+class DRYamlValidator
+  # Top-level keys the profile loader reads itself, not any script.
+  LOADER_KEYS = %w[include union_keys].freeze
+
+  # How code reads a top-level setting: settings.key, settings['key'],
+  # settings[:key], settings.dig('key' / :key, or get_settings(...).key. The
+  # receiver only has to end in "settings" (@settings, get_settings(...)).
+  # A setting read only by a computed name (clerk-tools reaches
+  # blacksmithing_tools through its TOOLSETS symbol table) isn't seen here;
+  # declare it, value-less, in base.yaml instead.
+  SETTING_REFERENCE = /settings(?:\([^()]*\))?(?:\.dig\(\s*['":]|\[\s*['":]|\.)([A-Za-z_]\w*)/
+
+  # Settings no script reads any more, with what replaced them (#7303, the
+  # pick.lic rewrite). A spelling suggestion would point at an unrelated live
+  # key instead (always_pick_blind at pick_blind).
+  RETIRED_KEYS = {
+    'always_pick_blind'   => 'pick: pick_quick_threshold: 16',
+    'never_pick_blind'    => 'pick: pick_quick_threshold: 0',
+    'picking_box_storage' => 'pick: too_hard_container and/or pick: blacklist_container'
+  }.freeze
+
+  # List settings whose every reader copes with a single string (include? or
+  # Array()), so one written as a string is a warning, not an error:
+  # backstab and priority_weapons in combat-trainer; hunting_buddies in
+  # hunting-buddy, droughtmans and empathylink. Check every reader before
+  # adding a key; a missing key only means an error where a warning would do.
+  SINGLE_ENTRY_LIST_SETTINGS = %w[backstab hunting_buddies priority_weapons].freeze
+
+  # Shapes of the list/hash settings the checks read that have no entry in
+  # base-empty.yaml's empty_values. These default to nil, and scripts test for
+  # nil, so they can't be given an empty default there.
+  EXTRA_SETTING_SHAPES = {
+    'backstab'                            => Array,
+    'crossing_training_requires_movement' => Array,
+    'cycle_armors'                        => Hash,
+    'cycle_armors_regalia'                => Array,
+    'cyclic_cycle_skills'                 => Array,
+    'mines_to_mine'                       => Array
+  }.freeze
+
+  def initialize
+    arg_definitions = [[
+      { name: 'verbose', regex: /verbose/i, optional: true }
+    ]]
+
+    args = parse_args(arg_definitions, true)
+
+    @warning_count = 0
+    @error_count = 0
+
+    settings = get_settings(args.flex)
+    assertions = DRYamlValidator.instance_methods.select { |x| x.to_s =~ /^assert_that_/ && DRYamlValidator.instance_method(x).arity == 1 }
+    profiles = Dir[File.join(SCRIPT_DIR, 'profiles/*.*')]
+
+    setup_data
+
+    respond("")
+    respond("  CHECKING: That yaml file extensions are .yaml and not .yml")
+
+    if !profiles.grep(/yml/).empty?
+      echo "**WARNING**: You have yaml files with a .yml file extension. Lich requires the extension to be .yaml."
+      echo "Please change the extension to .yaml for the following profiles:"
+      profiles.each do |profile|
+        respond("   #{profile}") if profile =~ /yml/
+      end
+    else
+      respond("   PASSED")
+    end
+
+    respond("")
+    respond("  CHECKING: That #{checkname}-setup.yaml exists in the proper folder.")
+    if profiles.grep(/#{checkname}-setup/).empty?
+      echo "**WARNING**: No #{checkname}-setup.yaml file found in #{File.join(SCRIPT_DIR, 'profiles')}."
+      echo "This file is required. Check that the file exists and is in the correct folder."
+      echo "ENDING REMAINING CHECKS DUE TO MISSING SETUP FILE"
+      exit
+    else
+      respond("   PASSED")
+    end
+
+    respond("")
+    respond("  CHECKING: That character yaml files contain valid YAML.")
+    Dir.glob(File.join(SCRIPT_DIR, "profiles/#{checkname}-*.yaml")) { |file|
+      begin
+        YAML.parse(File.open(file))
+        respond("   #{File.basename(file)} PASSED - Modified: #{File.mtime(file)}")
+      rescue
+        DRC.message("   #{File.basename(file)} FAILED - Modified: #{File.mtime(file)}")
+      end
+    }
+
+    warn_custom_scripts
+    warn_unknown_keys
+
+    respond("")
+    respond("  CHECKING: #{assertions.size} different potential errors in [#{checkname}-setup.yaml]")
+    settings = run_assertions(assertions, settings, args.verbose)
+
+    if !settings.hunting_file_list.empty?
+      respond("")
+      respond("  You have specified files via yaml setting hunting_file_list.")
+      respond("  Validating settings for #{settings.hunting_file_list.size} settings files. Note: yaml errors from #{checkname}-setup.yaml may be duplicated below.")
+      respond("")
+      settings.hunting_file_list
+              .reject { |file| file.to_s == "setup" } # We already check this file by default. Don't duplicate.
+              .each do |file|
+        if !File.exist?(File.join(SCRIPT_DIR, "profiles/#{checkname}-#{file}.yaml"))
+          respond("  NO FILE EXISTS: You've identifed #{checkname}-#{file}.yaml in hunting_file_list, but file does not exist.")
+          respond("")
+          next
+        end
+        respond("  CHECKING: #{assertions.size} different potential errors in file [#{checkname}-#{file}.yaml]")
+        settings_set = file == 'setup' ? get_settings : get_settings([file])
+        run_assertions(assertions, settings_set, args.verbose)
+        respond("")
+      end
+    end
+
+    respond("  WARNINGS:#{@warning_count} ERRORS:#{@error_count}")
+    respond('  All done!')
+    respond("")
+  end
+
+  def assert_that_root_keys_exist(settings)
+    %w[weapon_training crossing_training hunting_info gear gear_sets]
+      .select { |key| settings[key].nil? }
+      .each { |key| warn("You are missing a setting that is probably needed: #{key}") }
+  end
+
+  def assert_that_weapon_training_has_skills(settings)
+    return unless settings.weapon_training && settings.weapon_training.empty?
+
+    warn('You have no weapons configured in weapon_training: this will likely cause problems.')
+  end
+
+  def assert_that_dual_load_and_charged_maneuvers_bows_do_not_coexist(settings)
+    return unless settings.dual_load && settings.charged_maneuvers.has_key?('Bow')
+
+    error('dual_load: true is not compatible with using charged_maneuvers with Bows!  Set dual_load to false or configure charged_maneuvers without Bows')
+  end
+
+  def assert_that_cyclic_no_release_spell_is_invalid_unless_listed_in_base_spells(settings)
+    return if !settings.cyclic_no_release
+
+    spell_data = get_data('spells').spell_data
+
+    settings.cyclic_no_release
+            .reject { |spell_name| spell_data.include?(spell_name) }
+            .each { |spell_name| error("#{spell_name} in cyclic_no_release is not a valid spell name.") }
+  end
+
+  def assert_that_holy_weapon_charging_has_valid_hometown_unless_using_icon(settings)
+    return unless DRStats.paladin?
+    return unless settings.holy_weapon['weapon_name']
+    return if settings.hometown.include? 'Crossing'
+    return if settings.hometown.include? 'Shard'
+    return if settings.holy_weapon['icon_name']
+
+    error('Only Crossing and Shard Chadatru altars are valid for charging a holy weapon without an icon.')
+  end
+
+  def assert_that_appraisal_training_settings_are_valid(settings)
+    return if settings.appraisal_training.empty?
+
+    valid_settings = %w[pouches kit_pouches zills art gear bundle]
+    bad_settings = settings.appraisal_training - valid_settings
+    return if bad_settings.nil? || bad_settings.empty?
+
+    warn("You have the following invalid appraisal_training settings: #{bad_settings}\nValid appraisal_training settings are: #{valid_settings}")
+  end
+
+  def assert_that_low_value_gem_pouch_settings_are_valid(settings)
+    return unless settings.gem_pouch_low_value && (settings.low_value_gem_pouch_container.nil? || settings.low_value_gem_pouch_container.empty?)
+
+    error("gem_pouch_low_value defined, but no low_value_gem_pouch_container for low value pouches to go into")
+  end
+
+  def assert_that_gear_has_deprecated_is_leather_entry(settings)
+    warn_gear_entries = []
+    settings.gear.each { |key| warn_gear_entries << key if key[:is_leather] }
+
+    unless warn_gear_entries.none?
+      warn_gear_entries.each do |entry|
+        warn("Gear entry #{entry} has is_leather set. is_leather is ignored: every repairer repairs every item, so you can remove the is_leather line.")
+      end
+    end
+  end
+
+  def assert_that_gear_has_incorrect_worn_entry(settings)
+    error_gear_entries = []
+    settings.gear.each { |key| error_gear_entries << key if key[:worn] }
+
+    unless error_gear_entries.none?
+      error_gear_entries.each do |entry|
+        error("Gear entry #{entry} has incorrect worn setting. The correct setting name is is_worn.")
+      end
+    end
+  end
+
+  def assert_that_sorcery_is_dangerous(settings)
+    return unless settings.crafting_training_spells_enable_sorcery
+    return if settings.crafting_training_spells_enable_sorcery_squelch_warning
+
+    warn('You have Sorcery casting whilst crafting, check JUSTICE in your crafting room')
+    warn('Set crafting_training_spells_enable_sorcery_squelch_warning: true to make this message go away')
+  end
+
+  def assert_that_pouch_appraisal_has_defined_container(settings)
+    return unless settings.appraisal_training.include?('pouches')
+    return if settings.full_pouch_container
+
+    warn('Must have full_pouch_container defined if training appraisal with pouches')
+  end
+
+  def assert_that_empty_pouch_container_is_different_than_full_pouch_container(settings)
+    return unless settings.full_pouch_container
+    return unless settings.full_pouch_container == settings.spare_gem_pouch_container
+
+    warn('Full pouch container cannot be the same as the spare pouch container')
+  end
+
+  def assert_that_aspects_are_neutral_if_not_using_altars(settings)
+    return if settings.use_favor_altars
+    return if @neutral_aspects.include?(settings.favor_god.capitalize)
+
+    error("The favor_god: #{settings.favor_god} you have set requires use_favor_altars: true, only neutral aspects can use the puzzle for orbs")
+  end
+
+  def assert_that_theurgy_prayer_mat_room_should_be_an_int_and_warn_about_deprecation(settings)
+    return if settings.theurgy_prayer_mat_room.is_a?(Integer) || !settings.theurgy_use_prayer_mat
+
+    if settings.theurgy_prayer_mat_room.is_a?(Hash) && settings.theurgy_prayer_mat_room.has_key?('id')
+      warn("theurgy_prayer_mat_room is set as a key value pair id: #{settings.theurgy_prayer_mat_room['id']} this is deprecated. It should be set as a room number \"theurgy_prayer_mat_room: #{settings.theurgy_prayer_mat_room['id']}\" ")
+    else
+      warn("theurgy_prayer_mat_room does not contain valid settings. A valid setting looks like \"theurgy_prayer_mat_room: 1900\"")
+    end
+  end
+
+  def assert_that_hometown_has_altar_if_using_altars(settings)
+    return if !settings.use_favor_altars
+    return if settings.favor_goal == 0
+
+    # Resolve the effective favor town the same way favor.lic/checkfavors.lic do,
+    # so a Fang Cove character using fang_cove_override_town (or favor_town) is
+    # validated against the town they actually gather favors in.
+    favor_town = settings.favor_town || settings.fang_cove_override_town || settings.hometown
+    town_altars = (get_data('theurgy')[favor_town] || {})['favor_altars']
+    valid_hometown_altars = town_altars ? town_altars.keys : []
+    return if valid_hometown_altars.include?(settings.favor_god.capitalize)
+
+    warn("The favor_god: #{settings.favor_god} you have set does not have a favor altar in your favor town: #{favor_town}.  You will not be able to get favors if you fall below your favor_goal. Consider setting a favor_town where #{settings.favor_god} does have an altar.")
+  end
+
+  def assert_that_water_holder_is_set_when_using_altars(settings)
+    return unless settings.use_favor_altars
+    return if settings.water_holder
+
+    error('water_holder: must be defined in your yaml to use favor_altars. ex: water_holder: chalice')
+  end
+
+  def assert_that_almanac_skills_are_skills(settings)
+    return unless settings.almanac_skills
+
+    settings.almanac_skills
+            .reject { |skill_name| @all_skills.include?(skill_name) }
+            .each { |skill_name| error("Invalid almanac_skills: skill name '#{skill_name}'. Valid skills are '#{@all_skills}'") }
+  end
+
+  def assert_that_weapon_training_are_skills(settings)
+    return unless settings.weapon_training
+
+    settings.weapon_training
+            .keys
+            .reject { |skill_name| @valid_weapon_skills.include?(skill_name) }
+            .each { |skill_name| error("Invalid weapon_training: skill name '#{skill_name}'. Valid skills are '#{@valid_weapon_skills}'") }
+  end
+
+  def assert_that_dance_skill_is_skill(settings)
+    return unless settings.dance_skill
+
+    error("dance_skill: skill name '#{settings.dance_skill}' is not valid. Valid skills are '#{@valid_melee_skills}'") unless @valid_melee_skills.include?(settings.dance_skill)
+  end
+
+  def assert_that_priority_weapons_are_skills(settings)
+    return unless settings.priority_weapons
+
+    settings.priority_weapons
+            .reject { |skill_name| @valid_weapon_skills.include?(skill_name) }
+            .each { |skill_name| error("Invalid priority_weapons: skill name '#{skill_name}'. Valid skills are '#{@valid_weapon_skills}'") }
+  end
+
+  def assert_that_combat_spell_training_spells_are_skills(settings)
+    return unless settings.combat_spell_training
+
+    valid_combat_spell_training_skills = ['Augmentation', 'Sorcery', 'Utility', 'Warding', 'Debilitation', 'Targeted Magic']
+
+    settings.combat_spell_training
+            .keys
+            .reject { |skill_name| valid_combat_spell_training_skills.include?(skill_name) }
+            .each { |skill_name| error("Invalid combat_spell_training: skill name '#{skill_name}'. Valid skill names are '#{valid_combat_spell_training_skills}'") }
+  end
+
+  def assert_that_crafting_training_spells_are_skills(settings)
+    return unless settings.crafting_training_spells
+
+    valid_crafting_training_spells_skills = %w[Augmentation Utility Warding]
+    valid_crafting_training_spells_skills.append("Sorcery") if settings.crafting_training_spells_enable_sorcery
+
+    settings.crafting_training_spells
+            .keys
+            .reject { |skill_name| valid_crafting_training_spells_skills.include?(skill_name) }
+            .each { |skill_name| error("Invalid crafting_training_spells: skill name '#{skill_name}'. Valid skill names are '#{valid_crafting_training_spells_skills}'") }
+    if (settings.crafting_training_spells.include?('Sorcery') && !settings.crafting_training_spells_enable_sorcery)
+      warn("To remove this error, remove Sorcery from crafting_training_spells, or set crafting_training_spells_enable_sorcery: true")
+    end
+  end
+
+  def assert_that_crafting_training_spells_have_no_cambrinth(settings)
+    return unless settings.crafting_training_spells
+
+    settings.crafting_training_spells.select { |_spell, data| data['cambrinth'] }
+            .each_key { |spell| warn("#{spell} in crafting_training_spells uses cambrinth which increases crafting time, you may want to remove it.") }
+  end
+
+  def assert_that_cycle_armors_are_skills(settings)
+    return unless settings.cycle_armors
+
+    settings.cycle_armors
+            .reject { |skill| ['Light Armor', 'Chain Armor', 'Brigandine', 'Plate Armor'].include?(skill) }
+            .each_key { |skill| error("Skill name in cycle_armors is not valid: #{skill}") }
+  end
+
+  def assert_that_slivers_includes_tk_ammo(settings)
+    return unless settings.offensive_spells.select { |spell_info| spell_info['slivers'] }.any?
+    return if settings.tk_ammo
+
+    warn("You are using slivers for Telekenetic spells but have no backup tk_ammo! If there are no moons, you will not cast the spell!")
+  end
+
+  def assert_that_tk_spells_have_ammo_source(settings)
+    tk_spells = settings.offensive_spells.select { |spell| spell['abbrev'] =~ /tkt|tks/i }
+    return if tk_spells.empty?
+    return if settings.tk_ammo
+    return if tk_spells.any? { |spell| spell['slivers'] }
+
+    warn("You have TKT/TKS configured but neither slivers: true nor tk_ammo is set. The spell will have no ammo and fail every cast.")
+  end
+
+  def assert_that_summoned_weapons_are_skills(settings)
+    return unless settings.summoned_weapons
+
+    settings.summoned_weapons
+            .reject { |info| @valid_summon_skills.include?(info['name']) }
+            .each { |info| error("Invalid summoned_weapons: skill name '#{info['name']}'") }
+  end
+
+  def assert_that_summoned_weapons_are_in_weapon_training(settings)
+    return unless settings.summoned_weapons
+    return unless settings.weapon_training
+
+    settings.summoned_weapons
+            .reject { |info| settings.weapon_training.keys.include?(info['name']) }
+            .each { |info| warn("A summoned_weapons: skill name '#{info['name']}' is not in weapon_training:") }
+  end
+
+  def assert_that_stop_on_skills_are_valid(settings)
+    return unless settings.hunting_info
+
+    settings.hunting_info
+            .reject { |info| info['stop_on'].nil? }
+            .reject { |info| (info['stop_on'] - @all_skills).empty? }
+            .each { |info| error("stop_on: skills not recognized as valid skills '#{(info['stop_on'] - @all_skills)}'") }
+  end
+
+  def assert_that_stop_on_weapon_skills_are_in_weapon_training(settings)
+    return unless settings.hunting_info
+    return unless settings.weapon_training
+
+    settings.hunting_info
+            .reject { |info| info['stop_on'].nil? }
+            .map { |info| info['stop_on'] }
+            .flatten
+            .uniq
+            .reject { |skill| settings.weapon_training.keys.include?(skill) }
+            .select { |skill| @valid_weapon_skills.include?(skill) }
+            .reject { |skill| skill == "Targeted Magic" }
+            .each { |skill| error("stop_on: weapon skill #{skill} not in weapon_training: setting") }
+  end
+
+  # hunting-buddy's stop_on check uses stop_on_high_threshold when it is set and
+  # only falls back to the per-skillset *_exp_training_max_threshold settings
+  # when it is blank, so a per-skillset value that differs from it is ignored
+  # for stop_on. Only skillsets that some hunt's stop_on skills belong to are
+  # checked: magic_exp_training_max_threshold, for example, is commonly set
+  # for combat-trainer alone.
+  def assert_that_stop_on_high_threshold_does_not_hide_skillset_thresholds(settings)
+    return unless settings.stop_on_high_threshold
+    return unless settings.hunting_info
+
+    skillsets = Lich::DragonRealms::DR_SKILLS_DATA[:skillsets]
+    settings.hunting_info
+            .flat_map { |info| Array(info['stop_on']).flatten }
+            .filter_map { |skill| skillsets.find { |_skillset, skills| skills.include?(skill) }&.first }
+            .uniq
+            .map { |skillset| "#{skillset.downcase}_exp_training_max_threshold" }
+            .reject { |name| settings[name].nil? || settings[name] == settings.stop_on_high_threshold }
+            .each do |name|
+              warn("stop_on_high_threshold (#{settings.stop_on_high_threshold}) overrides #{name} (#{settings[name]}) for hunting-buddy's stop_on. Leave stop_on_high_threshold blank to use the per-skillset thresholds.")
+            end
+  end
+
+  def assert_that_hunting_info_has_duration_or_stop_on(settings)
+    return unless settings.hunting_info
+
+    settings.hunting_info
+            .select { |info| info[:duration].nil? }
+            .select { |info| info['stop_on'].nil? }
+            .select { |info| info['stop_on_low'].nil? }
+            .each { |info| error("Must have at least one of :duration or stop_on or stop_on_low for hunting_info '#{info[:zone]}'") }
+  end
+
+  def assert_that_priority_skills_exists_if_hunting_priority(settings)
+    return unless settings.training_manager_hunting_priority
+    return unless settings.training_manager_priority_skills.empty?
+
+    error('training_manager_hunting_priority is true, but no training_manager_priority_skills were set')
+  end
+
+  def assert_that_priority_skills_skills_are_valid(settings)
+    return unless settings.hunting_info
+    return unless settings.training_manager_priority_skills
+
+    settings.training_manager_priority_skills
+            .reject { |skill| @all_skills.include?(skill) }
+            .each { |skill| error("Invalid training_manager_priority_skills: skill name '#{skill}'") }
+  end
+
+  def assert_that_priority_defense_skill_is_valid(settings)
+    return unless settings.priority_defense
+
+    error("Invalid priority_defense skill: skill name '#{settings.priority_defense}'") unless @valid_defensive_skills.include?(settings.priority_defense)
+  end
+
+  def assert_that_hunting_info_has_zones(settings)
+    return unless settings.hunting_info
+
+    settings.hunting_info
+            .reject { |info| info[:zone] }
+            .each_with_index { |_info, index| error("Hunting info at index '#{index}' had no zone.") }
+  end
+
+  def assert_that_hunting_info_zones_are_in_hunting_or_escort_zones(settings)
+    return unless settings.hunting_info
+
+    hunting_zones = get_data('hunting').hunting_zones
+    escort_zones = get_data('hunting').escort_zones
+
+    zone_names = []
+    settings.hunting_info
+            .select { |info| info[:zone] }
+            .each { |name| zone_names.push(*name[:zone]) }
+    zone_names
+      .reject { |name| !hunting_zones.nil? && hunting_zones.include?(name) }
+      .reject { |name| !escort_zones.nil? && escort_zones.include?(name) }
+      .reject { |name| !settings.custom_hunting_zones.nil? && settings.custom_hunting_zones.include?(name) }
+      .each { |name| error("Hunting zone not found in hunting_zones, escort_zones, or custom-defined zones. '#{name}'") }
+  end
+
+  # hunting-buddy enters an escort zone listed first and never uses the rest of
+  # the :zone: list; otherwise only the first escort zone listed is used, as
+  # the fallback when no room is found.
+  def assert_that_hunting_info_escort_zones_are_reachable(settings)
+    return unless settings.hunting_info
+
+    escort_zones = get_data('hunting').escort_zones || {}
+    custom_zones = settings.custom_hunting_zones || {}
+    settings.hunting_info.each do |info|
+      zones = [info[:zone]].flatten.compact.map(&:to_s)
+      escorts = zones.select { |zone| escort_zones.include?(zone) && !custom_zones[zone] }
+      next if escorts.empty?
+
+      if escorts.first == zones.first && zones.size > 1
+        warn("hunting_info :zone: #{zones.join(', ')}: #{zones.first} is an escort zone listed first, so hunting-buddy always goes there and never uses #{zones.drop(1).join(', ')}.")
+      elsif escorts.size > 1
+        warn("hunting_info :zone: #{zones.join(', ')}: only the first escort zone (#{escorts.first}) is used, as the fallback; #{escorts.drop(1).join(', ')} never will be.")
+      end
+    end
+  end
+
+  def assert_that_gear_sets_not_nil(settings)
+    return unless settings.gear_sets
+
+    settings.gear_sets
+            .select { |_name, items| items.nil? }
+            .each_key { |name| error("gear_set: '#{name}' is nil, an empty gear set should be #{name}: []") }
+  end
+
+  def assert_that_gear_sets_has_standard(settings)
+    return unless settings.gear_sets
+    return if settings.gear_sets['standard']
+
+    warn('a \'standard\' gear_set: entry is required for combat-trainer to function.')
+  end
+
+  def assert_that_gear_sets_has_stealing_if_training_thievery(settings)
+    return unless settings.gear_sets
+    return unless settings.crossing_training && settings.crossing_training.include?('Thievery')
+    return if settings.gear_sets['stealing']
+
+    warn('a \'stealing\' gear_set: entry is required when training Thievery.')
+  end
+
+  def assert_that_crafting_magic_exist_if_crafting_and_caster(settings)
+    return if settings.crafting_training_spells
+    return unless settings.crossing_training
+    return if DRStats.thief? || DRStats.barbarian?
+
+    settings.crossing_training
+            .select { |skill| %w[Outfitting Forging Alchemy Engineering].include?(skill) }
+            .each { |skill| warn("You are a magic user and have #{skill} in crossing_training but do not have crafting_training_spells set up. You may want to consider adding it.") }
+  end
+
+  def assert_that_not_feinting_with_offhand(settings)
+    return unless settings.dance_skill == 'Offhand Weapon'
+    return unless settings.dance_actions.grep(/feint/i) || settings.dance_actions_stealth.grep(/feint/i)
+
+    error('Feint in your actions list will cause an error when Offhand Weapon is your dance skill')
+  end
+
+  def assert_that_no_research_only_skills_if_research_is_off(settings)
+    return if settings.use_research
+    return unless settings.crossing_training
+
+    settings.crossing_training
+            .select { |skill| ['Life Magic', 'Holy Magic', 'Lunar Magic', 'Elemental Magic', 'Arcane Magic'].include?(skill) }
+            .each { |skill| error("You have a research only skill '#{skill}' listed in crossing_training but research is disabled") }
+  end
+
+  def assert_that_all_research_skills_are_in_crossing_training(settings)
+    return unless settings.use_research
+    return unless settings.crossing_training
+    return unless settings.research_skills
+
+    settings.research_skills
+            .reject { |skill| settings.crossing_training.include?(skill) }
+            .each { |skill| error("Skill in research_skills could not be found in crossing_training. '#{skill}'") }
+  end
+
+  def assert_that_all_research_skills_are_valid(settings)
+    return unless settings.use_research
+    return unless settings.crossing_training
+    return unless settings.research_skills
+
+    settings.research_skills
+            .reject { |skill| @valid_research_skills.include?(skill) }
+            .each { |skill| error("Skill in research_skills was not a valid research skill. '#{skill}'") }
+  end
+
+  def assert_that_crossing_training_skills_are_valid(settings)
+    return unless settings.crossing_training
+
+    settings.crossing_training
+            .reject { |skill| @all_skills.include?(skill) }
+            .each { |skill| error("Invalid crossing_training: skill name '#{skill}'") }
+  end
+
+  def assert_that_crossing_training_requires_movement_skills_are_valid(settings)
+    return unless settings.crossing_training_requires_movement
+
+    settings.crossing_training_requires_movement
+            .reject { |skill| @all_skills.include?(skill) }
+            .each { |skill| error("Invalid crossing_training_requires_movement: skill name '#{skill}'") }
+  end
+
+  def assert_that_train_workorders_are_valid(settings)
+    return unless settings.train_workorders
+
+    settings.train_workorders
+            .reject { |discipline| %w[Blacksmithing Weaponsmithing Tailoring Carving Shaping Remedies Artificing].include?(discipline) }
+            .each { |discipline| error("Invalid train_workorders: discipline name '#{discipline}'") }
+  end
+
+  def assert_that_mines_to_mine_are_in_mining_buddy_rooms(settings)
+    return unless settings.mines_to_mine
+
+    mining_rooms = get_data('mining').mining_buddy_rooms
+    settings.mines_to_mine
+            .reject { |mine| mining_rooms.include?(mine) }
+            .each { |mine| error("Mine in mines_to_mine could not be found in mining_buddy_rooms. '#{mine}'") }
+  end
+
+  def assert_that_gear_sets_contain_described_items(settings)
+    return unless settings.gear_sets
+
+    settings.gear_sets
+            .values
+            .flatten
+            .uniq
+            .reject { |item| settings.gear.find { |data| item =~ /#{data[:adjective]}\s*#{data[:name]}/i } }
+            .each { |item| error("Item in gear_set could not be found in gear listings. '#{item}'") }
+  end
+
+  def assert_that_weapon_training_weapons_in_gear(settings)
+    return unless settings.weapon_training
+
+    settings.weapon_training
+            .reject { |_skill, item| item.empty? }
+            .reject { |_skill, item| settings.gear.find { |data| item =~ /#{data[:adjective]}\s*#{data[:name]}/i } }
+            .reject { |skill, _item| settings.summoned_weapons && settings.summoned_weapons.find { |data| data['name'] == skill } }
+            .each { |skill, item| error("Item in weapon_training could not be found in gear listings. '#{skill}: #{item}'") }
+  end
+
+  # Same rule combat-trainer applies at start-up, for Barbarians only: an empty
+  # setting is unused; otherwise it must be a hash with both thresholds as
+  # numbers, or combat-trainer turns Famine healing off. Other guilds never read
+  # it, so an include file shared with them is not an error.
+  def assert_that_barb_famine_healing_has_both_required_settings(settings)
+    return unless DRStats.barbarian?
+
+    setting = settings.barb_famine_healing
+    return if setting.nil? || setting == {}
+    return if setting.is_a?(Hash) && %w[health_threshold inner_fire_threshold].all? { |key| setting[key].is_a?(Numeric) }
+
+    error('barb_famine_healing requires a health_threshold and inner_fire_threshold, both numbers. Please check the base.yaml or the lich repo settings wiki for details.')
+  end
+
+  def assert_minimum_whirlwind_trainables(settings)
+    return unless settings.whirlwind_trainables
+    return unless settings.whirlwind_trainables.count < 2
+
+    error('Whirlwinding requires a minimum of two one-handed template weapons!')
+  end
+
+  def assert_that_whirlwind_trainables_are_in_weapon_training(settings)
+    return unless settings.weapon_training && settings.whirlwind_trainables
+
+    settings.whirlwind_trainables
+            .select { |desc| settings.weapon_training.value?(desc) }
+            .each { |desc| error("Weapon skill '#{desc}' not found in weapon_training! All whirlwind_trainables need to also be listed in weapon_training.") }
+  end
+
+  def assert_that_whirlwind_trainables_are_not_swappables(settings)
+    return if settings.whirlwind_trainables.nil? || settings.whirlwind_trainables.empty?
+
+    settings.whirlwind_trainables.each do |weapon|
+      desc = settings.weapon_training[weapon]
+      gear_data = settings.gear.find { |data| desc =~ /#{data[:adjective]}\s*#{data[:name]}/i }
+      if gear_data[:swappable]
+        error("The listed weapon, #{desc}, is a swappable! We don't support the use of swappable weapons during whirlwind training. The overhead of swapping back and forth was found to be cumbersome and time consuming.")
+      end
+    end
+  end
+
+  def assert_that_training_abilities_are_valid(settings)
+    return unless settings.training_abilities
+
+    valid_skills = [
+      'Almanac',
+      'Ambush Choke',
+      'Ambush Stun',
+      'Analyze',
+      'App Bundle',
+      'App Careful',
+      'App Pouch',
+      'App Quick',
+      'App',
+      'Astro',
+      'Barb Research Augmentation',
+      'Barb Research Utility',
+      'Barb Research Warding',
+      'Berserk Avalanche',
+      'Berserk Landslide',
+      'Charged Maneuver',
+      'Collect',
+      'Confidence',
+      'Favor Orb',
+      'Flee',
+      'Herbs',
+      'Hunt',
+      'Khri Prowess',
+      'Locks',
+      'Locksmithing',
+      'Meraud',
+      'Perc Health',
+      'Perc',
+      'PercMana',
+      'Pray',
+      'PrayerMat',
+      'Recall',
+      '(Ret|Retreat) Stealth',
+      'Scream',
+      'Smite',
+      'Stealth',
+      'Summon .* Domain',
+      'Tactics',
+      'Teach',
+      'Tessera'
+    ]
+    settings.training_abilities
+            .reject { |skill, _cooldown| valid_skills.any? { |valid_skill| skill =~ /^#{valid_skill}$/i } }
+            .each_key { |skill| error("Ability in training_abilities is not valid: #{skill}") }
+  end
+
+  def assert_that_pet_source_is_defined_for_locks(settings)
+    return unless settings.training_abilities['Locks']
+    return if settings.picking_pet_box_source
+
+    error('You must have a picking_pet_box_source: to use Locks in training_abilities')
+  end
+
+  def assert_that_dance_skill_in_weapon_training(settings)
+    return unless settings.weapon_training
+    return unless settings.dance_skill
+    return if settings.dynamic_dance_skill
+    return if settings.weapon_training[settings.dance_skill]
+
+    error("Dance skill '#{settings.dance_skill}' must be in weapon_training if you're not using dynamic_dance_skill")
+  end
+
+  def assert_that_necro_ritual_is_valid(settings)
+    return unless settings.thanatology
+    return unless settings.thanatology['ritual_type']
+    return if %w[preserve harvest fetish cut dissect consume arise cycle butcher].include?(settings.thanatology['ritual_type'])
+
+    error("thanatology['ritual_type']: '#{settings.thanatology['ritual_type']}' is invalid, only [preserve, harvest, fetish, cut, dissect, consume, arise, and cycle] are supported at this time.")
+  end
+
+  def assert_that_safe_room_necro_has_valid_container(settings)
+    return unless settings.necro_safe_room_use_material
+    return if settings.necromancer_healing['Devour'] && settings.thanatology['harvest_container']
+
+    error('Safe room necromancer healing requires the use of devour listed under necromancer_healing and a harvest_container listed under thanatology.')
+  end
+
+  def assert_that_safe_room_necro_is_storing_material(settings)
+    return unless settings.necro_safe_room_use_material
+    return unless settings.necromancer_healing['Devour'] && settings.thanatology['store'] == false
+
+    error('Safe room necromancer healing requires material on hand to use. You are not storing material and will eventually run out. This needs to be true to be fully functional, long term.')
+  end
+
+  def assert_that_cyclic_training_spells_are_defined(settings)
+    return unless settings.cyclic_cycle_skills
+
+    settings.cyclic_cycle_skills
+            .reject { |skill| settings.cyclic_training_spells.include? skill }
+            .each { |skill| error("Skill in cyclic_cycle_skills does not have a cyclic_training_spell defined: #{skill}") }
+  end
+
+  def assert_that_crossing_training_spells_are_defined(settings)
+    return unless settings.crossing_training
+    return unless settings.train_with_spells
+
+    %w[Augmentation Warding Utility Debilitation]
+      .select { |skill| settings.crossing_training.include? skill }
+      .reject { |skill| settings.training_spells.include? skill }
+      .each { |skill| error("Magic skill in crossing_training does not have a training_spells defined: #{skill}") }
+  end
+
+  def assert_that_crossing_training_nonspells_are_defined(settings)
+    return unless settings.crossing_training
+    return if settings.train_with_spells
+
+    %w[Augmentation Warding Utility Debilitation]
+      .select { |skill| settings.crossing_training.include? skill }
+      .reject { |skill| settings.training_nonspells.include? skill }
+      .each { |skill| error("Magic skill in crossing_training does not have a training_nonspells defined: #{skill}") }
+  end
+
+  def assert_that_pick_blind_is_deprecated(settings)
+    return unless settings.pick_blind
+
+    warn('pick_blind is only read by ulfhara now; pick.lic ignores it. For pick.lic, set pick: pick_quick_threshold: 16 to always pick blind.')
+  end
+
+  def assert_that_check_discern_timer_is_deprecated(settings)
+    return unless settings.check_discern_timer
+
+    error('The check_discern_timer setting is deprecated. It is now check_discern_timer_in_hours for clarity. Please adjust accordingly.')
+  end
+
+  def assert_that_is_empath_is_deprecated(settings)
+    return unless settings.is_empath
+
+    warn('The is_empath setting is deprecated and can be removed from your YAML. We now check your guild from the info command.')
+  end
+
+  def assert_that_knitting_tools_doesnt_exist(settings)
+    return unless settings.knitting_tools
+
+    warn('knitting_tools: was deprecated, please update your yaml and use outfitting_tools: instead.')
+  end
+
+  def assert_that_appraise_pouches_is_deprecated(settings)
+    return unless settings.train_appraisal_with_pouches
+
+    warn('***YOU HAVE OUTDATED SETTINGS*** THE SETTING train_appraisal_with_pouches IS NO LONGER USED. READ MORE HERE: https://elanthipedia.play.net/Lich_script_repository#appraisal')
+  end
+
+  def assert_that_mech_lore_is_deprecated(settings)
+    return unless settings.crossing_training.include?('Mechanical Lore')
+
+    warn('***YOU HAVE OUTDATED SETTINGS*** Mechanical Lore is no longer supported as it has been removed from the game with the release of Enchanting. Please remove from your training routine.')
+    warn('Dependency has \'Engineering\' to train engineering. Mechanical Lore is slow.')
+  end
+
+  def assert_that_appraise_gear_is_deprecated(settings)
+    return unless settings.train_appraisal_with_gear
+
+    warn('***YOU HAVE OUTDATED SETTINGS*** THE SETTING train_appraisal_with_gear IS NO LONGER USED. READ MORE HERE: https://elanthipedia.play.net/Lich_script_repository#appraisal')
+  end
+
+  def assert_that_tailoring_belt_is_deprecated(settings)
+    return unless settings.tailoring_belt
+
+    warn('The tailoring_belt setting is deprecated and can be removed from your YAML. The outfitting_belt setting should be used instead.')
+  end
+
+  def assert_that_astrology_buffs_is_deprecated(settings)
+    return unless settings.astrology_buffs && settings.astrology_buffs['spells']
+
+    warn('*** YOU HAVE OUTDATED SETTINGS *** THE SETTING astrology_buffs[spells] IS NO LONGER USED. Astrology buffs now uses a waggle set named astrology!')
+  end
+
+  def assert_that_crossing_training_sorcery_as_string_is_deprecated(settings)
+    return unless settings.crossing_training_sorcery
+    return unless settings.crossing_training_sorcery.is_a?(String)
+
+    warn('The crossing_training_sorcery setting should not be a string. Instead it should be a spell definition similar to astrology_buffs, lockpick_buffs, scouting_buffs, or stealing_buffs.')
+  end
+
+  def assert_that_weapon_training_has_ranged_skill_when_retreat_is_enabled(settings)
+    return unless settings.hunting_info
+    return unless settings.weapon_training
+    return if (@valid_ranged_skills & settings.weapon_training.keys).any?
+
+    settings.hunting_info
+            .select { |info| (info['args'] || []).any? { |arg| arg =~ /r\d+/ } }
+            .each { |info| error("Hunt '#{info[:zone]}' has a retreat threshold set, but no ranged weapon skills to train. You may get stuck retreating and not training any weapons because enemies will not be attacked.") }
+  end
+
+  def assert_that_barb_combos_is_deprecated(settings)
+    return unless settings.use_barb_combos
+
+    warn('use_barb_combos is deprecated, please change to use_analyze_combos for the replacement.')
+  end
+
+  def assert_that_barb_buffs_are_in_base_spells(settings)
+    return unless settings.buff_nonspells
+    return unless settings.buff_nonspells['barb_buffs']
+
+    supported_buffs = get_data('spells').barb_abilities
+
+    settings.buff_nonspells['barb_buffs']
+            .reject { |name| supported_buffs.include?(name) }
+            .each { |name| error("Barb ability '#{name}' not yet supported. Please make an issue on Github (https://github.com/elanthia-online/dr-scripts/issues) for it to be added!") }
+  end
+
+  def assert_that_predict_event_is_deprecated(settings)
+    return unless settings.predict_event
+
+    warn('***YOU HAVE OUTDATED SETTINGS*** THE SETTING predict_event IS NO LONGER USED. READ MORE HERE: https://elanthipedia.play.net/Lich_script_repository#astrology')
+  end
+
+  def assert_that_train_in_ap_is_deprecated(settings)
+    return unless settings.astral_plane_training['train_in_ap']
+
+    warn('***YOU HAVE OUTDATED SETTINGS*** THE SETTING train_in_ap IS NO LONGER USED. READ MORE HERE: https://elanthipedia.play.net/Lich_script_repository#astrology')
+  end
+
+  def assert_that_astrology_keys_are_valid(settings)
+    return unless settings.astrology_training
+
+    settings.astrology_training
+            .reject { |key| @valid_astrology_keys.include?(key) }
+            .each { |key| error("'#{key}' is not a valid setting for astrology_training! Valid settings are '#{@valid_astrology_keys.join(', ')}'") }
+  end
+
+  def assert_that_necro_train_first_aid_is_deprecated(settings)
+    return unless settings.thanatology
+    return unless settings.thanatology['train_first_aid']
+
+    warn('***YOU HAVE OUTDATED SETTINGS*** THE SETTING thanatology["train_first_aid"] IS NO LONGER USED. To train first aid via rituals use the dissect ritual (thanatology["ritual_type"]=dissect) or cycle rituals (thanatology["ritual_type"]=cycle).')
+  end
+
+  def assert_that_have_divination_bones_is_deprecated(settings)
+    return unless settings.have_divination_bones
+
+    warn('***YOU HAVE OUTDATED SETTINGS*** THE SETTING have_divination_bones IS NO LONGER USED. Used now with just divination_bones_storage set. Please adjust accordingly.')
+  end
+
+  def assert_that_hometown_is_valid(settings)
+    return unless settings.hometown
+
+    valid_hometowns = get_data('town')
+                      .to_h
+                      .keys
+                      .map(&:to_s)
+
+    return if valid_hometowns.include? settings.hometown
+
+    warn("Your hometown of '#{settings.hometown}' is not valid. Valid values are: #{valid_hometowns}")
+  end
+
+  def assert_that_force_healer_town_is_valid(settings)
+    return unless settings.force_healer_town
+
+    valid_hometowns = get_data('town')
+                      .to_h
+                      .keys
+                      .map(&:to_s)
+
+    return if valid_hometowns.include? settings.force_healer_town
+
+    error("Your force_healer_town setting of '#{settings.force_healer_town}' is not valid. Valid values are: #{valid_hometowns}")
+  end
+
+  def assert_that_hometown_has_npc_empath(settings)
+    town_data = get_data('town')
+    hometown = town_data[settings.force_healer_town || settings.hometown]
+    return unless hometown && hometown['npc_empath'].nil?
+
+    error('No npc empath exists in your hometown or force_healer_town so healing will not work, please pick another town.')
+  end
+
+  def assert_that_lockpick_buffs_are_deprecated(settings)
+    return if !settings.lockpick_buffs || settings.lockpick_buffs.empty?
+
+    warn('***YOU HAVE OUTDATED SETTINGS*** THE SETTING lockpick_buffs IS NO LONGER USED. Please make a waggle_set called \'pick\'')
+  end
+
+  def assert_that_component_container_is_deprecated(settings)
+    return if !settings.component_container || settings.component_container.empty?
+
+    warn('component_container is deprecated, please nest the setting under pick settings. https://elanthipedia.play.net/Lich_script_repository#pick')
+  end
+
+  def assert_that_sell_loot_money_on_hand_is_correct(settings)
+    settings.sell_loot_money_on_hand =~ /(\d+) (\w+)/
+    amount = Regexp.last_match(1)
+    denomination = Regexp.last_match(2)
+    return if amount && %w[copper bronze silver gold platinum].any? { |denom| denom[/^#{denomination}/] }
+
+    error('sell_loot_money_on_hand is invalid. The proper format is: <amount> <denomination> e.g. 3 silv or 4 bronze')
+  end
+
+  def assert_that_sell_loot_metals_and_stones_is_correct(settings)
+    return unless settings.sell_loot_metals_and_stones
+
+    unless settings.sell_loot_metals_and_stones_container
+      error('You do not have a container set for selling metals and stones. Specify sell_loot_metals_and_stones_container: setting.')
+    end
+    unless ['nugget', 'bar'].any? { |item| settings.loot_additions.include?(item) }
+      warn('sell_loot_metals_and_stones setting is true. You may want to add "nugget" and "bar" to your loot_additions: setting.')
+    end
+  end
+
+  def assert_that_pet_buffs_have_spell_requirements(settings)
+    return unless settings.buff_spells
+
+    settings.buff_spells.select { |_name, data| data['pet_type'] }
+            .reject { |_name, data| data.include? 'recast_every' }
+            .each_key { |name| error("Pet buffs require a custom recast timer. Please include a \"recast_every:\" setting for #{name}.") }
+
+    settings.buff_spells.select { |_name, data| data['pet_type'] }
+            .reject { |_name, data| data.include? 'cast' }
+            .each_key { |name| error("Pet buffs require a custom cast message. Please include a \"cast:\" setting for #{name}.") }
+  end
+
+  def assert_that_restock_shop_items_recipes_are_valid(settings)
+    return if settings.restock_shop.empty?
+    return unless settings.restock_shop.key?('items')
+
+    recipes = get_data('recipes').crafting_recipes
+    unknown_item_recipes = settings.restock_shop['items'].reject { |item| recipes.any? { |recipe| recipe['name'].match(item['recipe']) } }
+    return if unknown_item_recipes.empty?
+
+    error("The following restock shop items match no recipe data: #{unknown_item_recipes.map { |item| item['recipe'] }}")
+  end
+
+  def assert_that_workorder_cash_on_hand_is_correct(settings)
+    return unless settings.workorder_cash_on_hand
+    return if settings.workorder_cash_on_hand.is_a?(Integer)
+
+    error('workorder_cash_on_hand is invalid. The proper format is 5000 for 5 gold for example')
+  end
+
+  def assert_that_repair_withdrawal_amount_is_correct(settings)
+    return unless settings.repair_withdrawal_amount
+    return if settings.repair_withdrawal_amount.is_a?(Integer)
+
+    error('repair_withdrawal_amount: is invalid. The proper format is 5000 for 5 gold for example')
+  end
+
+  def assert_that_regalia_waggle_is_defined(settings)
+    return unless settings.cycle_armors_regalia
+    return if settings.waggle_sets['regalia']['Regalia']
+
+    warn("No Regalia waggle defined. Combat-trainer will use min prep unless you declare a waggle named 'regalia' with different values")
+  end
+
+  def assert_that_regalia_waggle_has_abbrev(settings)
+    return unless settings.cycle_armors_regalia
+    return if settings.waggle_sets['regalia']['Regalia']['abbrev'].casecmp('REGAL').zero?
+
+    error("Regalia waggle's abbreviation differs from default. Change to abbrev: REGAL")
+  end
+
+  def assert_that_regalia_gearset_is_defined(settings)
+    return unless settings.cycle_armors_regalia
+    return unless settings.gear_sets['regalia'].empty? || settings.gear_sets['regalia'].nil?
+
+    error("Regalia cycling requires a gear_set named 'regalia' that is missing any armor you wish Regalia to replace.")
+  end
+
+  def assert_that_regalia_does_not_conflict_with_armor_swap(settings)
+    return unless settings.cycle_armors && settings.cycle_armors_regalia
+
+    error('cycle_armors and cycle_armors_regalia at the same time not currently supported! Combat-trainer will default to cycle_armors only!')
+  end
+
+  def assert_that_cycle_regalia_are_skills(settings)
+    return unless settings.cycle_armors_regalia
+
+    settings.cycle_armors_regalia
+            .reject { |skill| ['Light Armor', 'Chain Armor', 'Brigandine', 'Plate Armor'].include?(skill) }
+            .any? { |skill| error("Skill name in cycle_armors_regalia is not valid: #{skill}") }
+  end
+
+  def assert_that_spells_are_in_base_spells(settings)
+    return unless settings.offensive_spells || settings.buff_spells || settings.crafting_training_spells || settings.combat_spell_training || settings.waggle_sets || settings.training_spells
+
+    spell_data = get_data('spells').spell_data
+    spell_check = %w[buff_spells offensive_spells training_spells crafting_training_spells combat_spell_training waggle_sets]
+    spell_check.each do |list|
+      spell_names = []
+      case list
+      when 'buff_spells'
+        settings.buff_spells.each { |spell| spell_names.push(spell.first) }
+      when 'offensive_spells'
+        settings.offensive_spells.each { |spell| spell_names.push(spell['name']) }
+      when 'crafting_training_spells'
+        settings.crafting_training_spells
+                .each_value do |data|
+          spell_names.push(data['name']) if data['name'] && !spell_data[data['name']]
+        end
+      when 'training_spells'
+        settings.training_spells
+                .each_value do |data|
+          spell_names.push(data['name']) if data['name'] && !spell_data[data['name']]
+        end
+      when 'combat_spell_training'
+        settings.combat_spell_training
+                .each_value do |data|
+          spell_names.push(data['name']) if data['name'] && !spell_data[data['name']]
+        end
+      when 'waggle_sets'
+        settings.waggle_sets.each_value { |set_spells| set_spells.each { |spell| spell_names.push(spell.first) } if set_spells.is_a?(Hash) }
+      end
+
+      name_warnings = spell_names.uniq.reject { |name| spell_data.keys.include?(name) }
+      warn("#{list} contains the following spell names not found in data/base_spells, #{name_warnings} Check spelling and capitalization.") unless name_warnings.empty?
+    end
+  end
+
+  def assert_that_caravan_training_skills_are_valid(settings)
+    return if settings.caravan_training_skills.empty?
+
+    settings.caravan_training_skills
+            .reject { |_skill, cooldown| cooldown.is_a?(Integer) }
+            .each { |skill, _cooldown| error("caravan_training_skills has an invalid cooldown at skill: '#{skill}'") }
+
+    settings.caravan_training_skills.reject { |skill, _cooldown| @valid_caravan_skills.include?(skill) }
+            .each { |skill, _cooldown| error("caravan_training_skills: skills not recognized as valid skills '#{skill}'") }
+
+    settings.caravan_training_skills.select { |skill, _cooldown| %w[Augmentation Utility Warding].include?(skill) }
+            .reject { |skill, _cooldown| settings.crafting_training_spells.keys.include?(skill) }
+            .each { |skill, _cooldown| error("caravan_training_skills: #{skill} is included, but no corresponding spell in crafting_training_spells!") }
+  end
+
+  def assert_that_avtalia_array_is_valid(settings)
+    return if settings.avtalia_array.empty?
+
+    settings.avtalia_array.each do |camb|
+      first = camb['name'].split.first
+      second = camb['name'].split.last
+      short_reg = first == second ? /\b#{first}/i : /#{first}.*\b#{second}/i
+      error("avtalia_array appears to include your normal casting cambrinth.  This could break it horribly.") if short_reg =~ settings.cambrinth
+      if settings.avtalia_array.select { |cambrinth| short_reg =~ cambrinth['name'] }.to_a.length > 1
+        error("avtalia_array has a duplicate entry for #{camb['name']}. Any cambrinth used in avtalia_array must be unique.") if settings.avtalia_array.find { |search| short_reg =~ search['name'] }
+      end
+    end
+  end
+
+  def assert_that_crossing_training_config_is_valid(settings)
+    return unless settings.crossing_training
+
+    unless settings.crossing_training_max_threshold.is_a? Numeric
+      error("crossing_training_max_threshold is not a numeric value. This may cause problems with the crossing-training script.")
+    end
+  end
+
+  def assert_that_attunement_config_is_valid(settings)
+    unless settings.attunement_target_increment.is_a? Numeric
+      error("attunement_target_increment is not a numeric value. This may cause problems with the attunement script.")
+    end
+  end
+
+  def assert_that_faux_atmo_config_is_valid(settings)
+    return unless settings.faux_atmo_items
+    return if settings.faux_atmo_items.empty?
+
+    unless settings.faux_atmo_interval.is_a? Numeric
+      error("faux_atmo_interval is not a numeric value. This may cause problems with the faux-atmo script.")
+    end
+    settings.faux_atmo_items.each do |item|
+      if item['name'].nil? || item['name'].empty?
+        error("Entry in faux_atmo_items list has no name property. This may cause problems with the faux-atmo script. #{item}")
+      elsif item['verbs'].nil? || item['verbs'].empty?
+        error("Entry in faux_atmo_items list has no verbs property. This may cause problems with the faux-atmo script. #{item}")
+      end
+    end
+  end
+
+  def assert_that_wand_settings_are_valid(settings)
+    return if settings.wands.empty?
+
+    settings.wands.each do |wand_name, wand_settings|
+      error("You do not have an activation message for #{wand_name}.  This means it will not be possible to detect when the wand was activated successfully.") if wand_settings['activation message'] == nil
+      error("You do not have a container set for #{wand_name} in wands:.  This will prevent it from working.") if wand_settings['container'] == nil
+    end
+  end
+
+  def assert_that_prehunt_buffs_is_deprecated(settings)
+    return unless settings.prehunt_buffs
+
+    warn('prehunt_buffs is deprecated, please change to prehunt_buffing_room: <num>.')
+  end
+
+  # Same lookups hunting-buddy makes: the waggle set named by
+  # prehunt_buff_waggle (default prehunt_buffs), and prehunt_buffing_room or
+  # the deprecated prehunt_buffs room.
+  def assert_that_prehunt_buffing_room_exists_without_waggle_set(settings)
+    waggle = settings.prehunt_buff_waggle || 'prehunt_buffs'
+    return unless (settings.waggle_sets || {})[waggle]
+    return unless (settings.prehunt_buffing_room || settings.prehunt_buffs).nil?
+
+    warn("You have a #{waggle} waggle set (prehunt_buff_waggle) without a prehunt_buffing_room, you will buff in place!")
+  end
+
+  # hunting-buddy silently skips prehunt buffs when the set named by
+  # prehunt_buff_waggle doesn't exist; flag that when the name was set on
+  # purpose (the default prehunt_buffs set is optional).
+  def assert_that_prehunt_buff_waggle_set_exists(settings)
+    waggle = settings.prehunt_buff_waggle
+    # A blank or false value means the default set, as in hunting-buddy.
+    return if !waggle || waggle == 'prehunt_buffs'
+    return if (settings.waggle_sets || {})[waggle]
+
+    warn("prehunt_buff_waggle is #{waggle}, but you have no #{waggle} waggle set, so no prehunt buffs will be cast.")
+  end
+
+  def assert_that_use_barrage_attacks_is_deprecated(settings)
+    return unless settings.use_barrage_attacks
+    return unless DRStats.warrior_mage?
+
+    warn('use_barrage_attacks is deprecated, please specify "barrage: true" in the spell configurations for the TM spells you want to use barrage attacks with.')
+  end
+
+  private
+
+  def warn_custom_scripts
+    custom_scripts = Dir.entries(File.join(SCRIPT_DIR, 'custom')).reject { |f| File.directory?(f) || File.basename(f).start_with?(".") }
+    curated_scripts = Dir.entries(SCRIPT_DIR).reject { |f| File.directory?(f) || File.basename(f).start_with?(".") }
+    include_list = []
+
+    custom_scripts.each do |script|
+      include_list.push(script) if curated_scripts.include?(script)
+    end
+
+    unless include_list.empty?
+      respond("")
+      respond("  NOTE: The following curated scripts are in your custom folder and will not receive updates.")
+      respond("  #{include_list}") unless include_list.empty?
+    end
+  end
+
+  # Reports top-level keys in the character's yaml files (and the include
+  # files they name) that no script reads. A misspelt setting name is ignored
+  # without a word and the script falls back to the default, which looks like
+  # the setting "not working" (for example spare_pouch_container for
+  # spare_gem_pouch_container leaves every gem on the ground once the pouch is
+  # full). A retired key is a warning naming its replacement, a key close to
+  # known ones a warning naming them; any other unknown key is only a note,
+  # since a custom script may read it.
+  def warn_unknown_keys
+    respond("")
+    respond("  CHECKING: That every top-level setting in your yaml files is one a script reads.")
+    known = known_setting_keys
+    findings = checked_profile_files.flat_map do |file|
+      unknown_setting_keys(profile_keys(file), known).map { |finding| [File.basename(file), *finding] }
+    end
+
+    if findings.empty?
+      respond("   PASSED")
+      return
+    end
+
+    findings.each do |file, key, kind, detail|
+      case kind
+      when :retired
+        warn("#{file}: '#{key}' was retired and is ignored; set #{detail} instead.")
+      when :misspelt
+        warn("#{file}: '#{key}' is not a setting any script reads, so it is ignored. " \
+             "Did you mean #{detail.size == 1 ? '' : 'one of '}#{detail.map { |name| "'#{name}'" }.join(', ')}?")
+      end
+    end
+    findings.select { |finding| finding[2] == :unread }.group_by(&:first).each do |file, unread|
+      respond("   NOTE: #{file} has settings no script reads: #{unread.map { |finding| finding[1] }.join(', ')}. " \
+              "Check their spelling; ignore this for YAML anchors and for settings a script of your own reads.")
+    end
+  end
+
+  # The character's profile files, then every include file they name, the
+  # way the profile loader resolves includes (nested includes too).
+  #
+  # @return [Array<String>] paths
+  def checked_profile_files
+    profiles = File.join(SCRIPT_DIR, 'profiles')
+    files = Dir.glob(File.join(profiles, "#{checkname}-*.yaml")).sort
+    queue = files.dup
+    until queue.empty?
+      Array(profile_data(queue.shift)['include']).each do |suffix|
+        path = File.join(profiles, "include-#{suffix}.yaml")
+        next if files.include?(path) || !File.exist?(path)
+
+        files << path
+        queue << path
+      end
+    end
+    files
+  end
+
+  # What to say about each unknown key among keys.
+  #
+  # @param keys [Array<String>] top-level keys of one yaml file
+  # @param known [Array<String>] every key a script or base.yaml knows
+  # @return [Array<Array>] [key, :retired, replacement], [key, :misspelt,
+  #   candidates] or [key, :unread, nil]
+  def unknown_setting_keys(keys, known)
+    (keys - known - LOADER_KEYS).map do |key|
+      next [key, :retired, RETIRED_KEYS[key]] if RETIRED_KEYS.key?(key)
+
+      candidates = setting_suggestions(key, known)
+      candidates.empty? ? [key, :unread, nil] : [key, :misspelt, candidates]
+    end
+  end
+
+  # The known keys a misspelt key most likely meant; [] when none is close.
+  #
+  # A typo is one character edit in a key of six or more, or two when one key
+  # just extends the other (tie_gem_pouch for tie_gem_pouches); two edits
+  # anywhere else turn one real word into another (mining_tools and
+  # missing_tools, sell_pouch_container and full_pouch_container). Failing that, a key with one word left out of an
+  # underscore-separated name (spare_pouch_container for
+  # spare_gem_pouch_container) names every such key: the length of the
+  # missing word says nothing about which was meant, so no_use_rooms names
+  # play_no_use_rooms and almanac_no_use_rooms alike.
+  #
+  # A key with a word *added* to a known one is usually a custom script's own
+  # setting (get2_safe_room, my_safe_room), and pointing it at the live key
+  # (safe_room) would change a room every script uses. Looser matching pairs
+  # unrelated keys (pack and pick, burgle_room and burgle_town), and a wrong
+  # guess is worse than none.
+  #
+  # @param key [String]
+  # @param known [Array<String>]
+  # @return [Array<String>]
+  def setting_suggestions(key, known)
+    typos = known.select { |candidate| typo_of?(key, candidate) }.group_by { |candidate| edit_distance(key, candidate) }
+    return typos.min_by(&:first).last.sort unless typos.empty?
+
+    words = key.split('_')
+    known.select { |candidate| one_word_missing?(words, candidate.split('_')) }.sort
+  end
+
+  # Whether key is candidate with a typo (see {#setting_suggestions}).
+  #
+  # @param key [String]
+  # @param candidate [String]
+  # @return [Boolean]
+  def typo_of?(key, candidate)
+    return false if key == candidate || key.length < 6 || (key.length - candidate.length).abs > 2
+
+    distance = edit_distance(key, candidate)
+    distance == 1 || (distance == 2 && (candidate.start_with?(key) || key.start_with?(candidate)))
+  end
+
+  # Whether name is full_name with exactly one word left out. name needs two
+  # or more words, so a single word isn't matched to every longer name that
+  # starts or ends with it.
+  #
+  # @param name [Array<String>] words of the unknown key
+  # @param full_name [Array<String>] words of a known key
+  # @return [Boolean]
+  def one_word_missing?(name, full_name)
+    return false unless full_name.size == name.size + 1 && name.size >= 2
+
+    full_name.each_index.any? { |i| full_name[0...i] + full_name[(i + 1)..] == name }
+  end
+
+  # Edit distance between two strings, counting a swap of two neighbouring
+  # characters as one edit (optimal string alignment).
+  #
+  # @param a [String]
+  # @param b [String]
+  # @return [Integer]
+  def edit_distance(a, b)
+    rows = Array.new(a.length + 1) { |i| Array.new(b.length + 1) { |j| i.zero? ? j : (j.zero? ? i : 0) } }
+    (1..a.length).each do |i|
+      (1..b.length).each do |j|
+        cost = a[i - 1] == b[j - 1] ? 0 : 1
+        rows[i][j] = [rows[i - 1][j] + 1, rows[i][j - 1] + 1, rows[i - 1][j - 1] + cost].min
+        rows[i][j] = [rows[i][j], rows[i - 2][j - 2] + 1].min if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1]
+      end
+    end
+    rows[a.length][b.length]
+  end
+
+  # Every top-level key a script can read: the keys base.yaml declares, plus
+  # every key referenced in the dr-scripts, custom scripts and lich-5 code,
+  # since many settings are read without being declared in base.yaml.
+  #
+  # @return [Array<String>]
+  def known_setting_keys
+    declared = %w[base.yaml base-empty.yaml].flat_map { |name| profile_keys(File.join(SCRIPT_DIR, 'profiles', name)) }
+    sources = Dir.glob(File.join(SCRIPT_DIR, '*.lic')) + Dir.glob(File.join(SCRIPT_DIR, 'custom', '**', '*.lic'))
+    sources += Dir.glob(File.join(LIB_DIR, '**', '*.rb')) if defined?(LIB_DIR)
+    (declared + referenced_setting_keys(sources)).uniq
+  end
+
+  # Setting keys the given source files read, per SETTING_REFERENCE.
+  #
+  # @param paths [Array<String>]
+  # @return [Array<String>]
+  def referenced_setting_keys(paths)
+    paths.flat_map do |path|
+      File.binread(path).scan(SETTING_REFERENCE).flatten
+    rescue SystemCallError
+      []
+    end.uniq
+  end
+
+  # The top-level keys of a yaml file, as strings.
+  #
+  # @param path [String]
+  # @return [Array<String>]
+  def profile_keys(path)
+    profile_data(path).keys.map(&:to_s)
+  end
+
+  # A yaml file's top-level mapping; {} when it doesn't parse to a mapping
+  # (parse errors are reported by the YAML check earlier on).
+  #
+  # @param path [String]
+  # @return [Hash]
+  def profile_data(path)
+    data = YAML.unsafe_load_file(path)
+    data.is_a?(Hash) ? data : {}
+  rescue Psych::Exception, SystemCallError
+    {}
+  end
+
+  # Runs every assertion against one settings file. Settings of the wrong
+  # shape are reported first, and the assertions see a corrected copy, so a
+  # string where a list belongs is reported instead of crashing the run. An
+  # assertion that still crashes (a malformed entry inside a list, say) is
+  # reported as an error, and the rest still run.
+  #
+  # @param assertions [Array<Symbol>]
+  # @param settings [OpenStruct]
+  # @param verbose [Boolean] print each assertion's name as it runs
+  # @return [OpenStruct] the corrected copy of settings
+  def run_assertions(assertions, settings, verbose)
+    @test_symbol = nil
+    checked = check_setting_shapes(settings)
+    assertions.each do |symbol|
+      if verbose
+        respond("  #{symbol}")
+        @test_symbol = symbol
+      end
+      begin
+        run_assertion(symbol, settings, checked)
+      rescue StandardError => e
+        error("Could not finish the #{symbol} check (#{e.class}: #{e.message}). A setting it reads is probably laid out wrongly; compare it with the example in base.yaml.")
+      end
+    end
+    checked
+  end
+
+  # Runs one assertion on the corrected copy. A deprecation check asks only
+  # whether an old setting is still there, so it gets the player's own
+  # settings: the copy would hide one in the wrong shape (lockpick_buffs:
+  # [Hasten] becomes {}). If the player's value crashes it, it runs on the
+  # copy instead.
+  #
+  # @param symbol [Symbol]
+  # @param settings [OpenStruct] the player's settings
+  # @param checked [OpenStruct] the corrected copy
+  def run_assertion(symbol, settings, checked)
+    return send(symbol, checked) unless symbol.to_s.end_with?('_deprecated')
+
+    begin
+      send(symbol, settings)
+    rescue StandardError
+      send(symbol, checked)
+    end
+  end
+
+  # Reports each list or hash setting holding the wrong kind of value, and
+  # returns a copy of settings with those values replaced. A lone string in a
+  # list setting becomes a one-entry list, so its name is still checked; it is
+  # a warning for SINGLE_ENTRY_LIST_SETTINGS, whose readers cope with one, and
+  # an error elsewhere (corn-maze crashes on cornmaze_containers: haversack).
+  # Any other mismatch is an error, and becomes the setting's empty default.
+  #
+  # @param settings [OpenStruct]
+  # @return [OpenStruct]
+  def check_setting_shapes(settings)
+    checked = settings.dup
+    setting_shapes.each do |key, shape|
+      value = settings[key]
+      next if value.nil? || value.is_a?(shape)
+
+      if shape == Array && value.is_a?(String) && SINGLE_ENTRY_LIST_SETTINGS.include?(key)
+        warn("#{key} is a single entry, #{value.inspect}. It works, but write it as a list. For example:")
+      else
+        error("#{key} should be #{shape == Array ? 'a list' : 'a set of name: value entries'}, not #{value.inspect[0, 60]}. For example:")
+      end
+      checked[key] = shape == Array && value.is_a?(String) ? [value] : empty_values[key]&.dup
+      respond(shape_example(key, shape))
+    end
+    checked
+  end
+
+  # @return [Hash{String => Class}] Array or Hash for each list/hash setting
+  def setting_shapes
+    @setting_shapes ||= empty_values.transform_values(&:class)
+                                    .select { |_key, shape| [Array, Hash].include?(shape) }
+                                    .merge(EXTRA_SETTING_SHAPES)
+  end
+
+  # The defaults Lich gives unset settings (base-empty.yaml empty_values).
+  #
+  # @return [Hash{String => Object}]
+  def empty_values
+    @empty_values ||= begin
+      values = profile_data(File.join(SCRIPT_DIR, 'profiles', 'base-empty.yaml'))['empty_values']
+      values.is_a?(Hash) ? values : {}
+    end
+  end
+
+  # @param key [String]
+  # @param shape [Class] Array or Hash
+  # @return [String] a YAML snippet of the right shape
+  def shape_example(key, shape)
+    return "#{key}:\n  - first entry\n  - second entry" if shape == Array
+
+    "#{key}:\n  first name: value\n  second name: value\n(see base.yaml for what #{key} takes)"
+  end
+
+  def warn(message)
+    echo(@test_symbol) if @test_symbol
+    echo("WARNING:< #{message}  >")
+    @warning_count += 1
+  end
+
+  def error(message)
+    echo(@test_symbol) if @test_symbol
+    echo("ERROR:< #{message}  >")
+    @error_count += 1
+  end
+
+  def setup_data
+    @valid_astrology_keys = %w[ways observe rtr weather events attunement]
+    @valid_thrown_skills = ['Heavy Thrown', 'Light Thrown']
+    @valid_aimed_skills = %w[Bow Slings Crossbow]
+    @valid_ranged_skills = @valid_thrown_skills + @valid_aimed_skills
+    @valid_melee_skills = ['Offhand Weapon', 'Brawling', 'Polearms', 'Large Blunt', 'Twohanded Blunt', 'Staves', 'Small Blunt', 'Small Edged', 'Large Edged', 'Twohanded Edged']
+    @valid_weapon_skills = @valid_ranged_skills + @valid_melee_skills + ['Targeted Magic']
+    @valid_summon_skills = @valid_thrown_skills + @valid_melee_skills - ['Offhand Weapon', 'Brawling']
+    @valid_research_skills = ['Arcana', 'Life Magic', 'Holy Magic', 'Lunar Magic', 'Elemental Magic', 'Arcane Magic', 'Attunement', 'Warding', 'Augmentation', 'Utility']
+    @valid_defensive_skills = ['Shield Usage', 'Parry Ability', 'Evasion']
+    @valid_caravan_skills = ['Attunement', 'Warding', 'Augmentation', 'Utility', 'Scholarship', 'Appraisal',
+                             'Perception', 'Locksmithing', 'First Aid', 'Outfitting', 'Engineering',
+                             'Performance', 'Outdoorsmanship', 'Athletics', 'Forging']
+
+    @all_skills = ['Instinct', 'Evasion', 'Athletics', 'Stealth', 'Perception', 'Locksmithing', 'First Aid', 'Skinning',
+                   'Outdoorsmanship', 'Thievery', 'Backstab', 'Thanatology', 'Forging', 'Outfitting', 'Engineering',
+                   'Alchemy', 'Scholarship', 'Appraisal', 'Tactics', 'Performance', 'Empathy',
+                   'Trading', 'Attunement', 'Arcana', 'Targeted Magic', 'Debilitation', 'Warding',
+                   'Augmentation', 'Utility', 'Sorcery', 'Summoning', 'Astrology', 'Theurgy', 'Inner Magic',
+                   'Inner Fire', 'Melee Mastery', 'Missile Mastery', 'Parry Ability', 'Small Edged', 'Large Edged',
+                   'Twohanded Edged', 'Twohanded Blunt', 'Small Blunt', 'Large Blunt', 'Bow', 'Slings', 'Crossbow',
+                   'Polearms', 'Heavy Thrown', 'Offhand Weapon', 'Brawling', 'Light Thrown', 'Staves', 'Expertise',
+                   'Defending', 'Shield Usage', 'Light Armor', 'Chain Armor', 'Brigandine', 'Plate Armor', 'Conviction',
+                   'Life Magic', 'Holy Magic', 'Lunar Magic', 'Elemental Magic', 'Arcane Magic', 'Enchanting']
+    @neutral_aspects = %w[Everild Kertigen Damaris Tamsine Meraud Truffenyi Glythtide Chadatru Faenella Hodierna Eluned Hav'roth Urrem'tier]
+  end
+end
+
+DRYamlValidator.new

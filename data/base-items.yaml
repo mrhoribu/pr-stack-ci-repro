@@ -1,0 +1,305 @@
+---
+# Items to loot are determined by:
+# lootables (here) + boxes (here) + gems (here) + scrolls (here) + loot_additions (your YAML) - loot_subtractions (your YAML)
+
+lootables:
+# ammunition
+- bolt
+- bolts
+- arrow
+- arrows
+- rock
+- blowgun dart
+- blowgun darts
+# valuable loot
+- copper coin
+- bronze coin
+- silver coin
+- gold coin
+- platinum coin
+- copper coins
+- bronze coins
+- silver coins
+- gold coins
+- platinum coins
+- map
+- pass
+- note
+- package
+- permit
+- profile
+- title scroll #F2P item
+- writ
+- lump
+- shard
+- tear
+- fist
+#- ingot  #--left out for encumbrance concerns
+#- fragment  #--left out because glowing fragments can injure hands
+
+box_nouns:
+- coffer
+- strongbox
+- chest
+- caddy
+- trunk
+- casket
+- skippet
+- crate
+- box
+
+trash_nouns:
+- leaf
+- pestle
+- mortar
+- label
+- runestone
+- flower
+- flowers
+- arrowhead
+- root
+- stem
+- grass
+- needle
+- sap
+- glue
+- hilt
+- thread
+- flint
+- nugget
+- dira
+- stems
+- leaves
+- bar
+- lotion
+- vine
+- rope
+- vines
+- rock
+- hairbrush
+# TODO: Add stick, but only if we can differentiate it from a parry stick
+
+gem_nouns:
+- tsavorite
+- zircon
+- quartz
+- chalcedony
+- diopside
+- coral
+- moonstone
+- onyx
+- topaz
+- amber
+- pearl
+- chryso
+- lazuli
+- turquoise
+- bloodstone
+- hematite
+- morganite
+- sapphire
+- agate
+- carnelian
+- diamond
+- crystal
+- emerald
+- ruby
+- tourmaline
+- tanzanite
+- jade
+- ivory
+- sunstone
+- iolite
+- beryl
+- garnet
+- alexandrite
+- amethyst
+- citrine
+- aquamarine
+- star-stone
+- crystal
+- kunzite
+- stones
+- spinel
+- opal
+- peridot
+- andalusite
+- chrysoprase
+- chrysoberyl
+- ivory tooth
+
+scroll_nouns:
+- amber-hued scroll
+- antelope vellum
+- blood-red scroll
+- clay tablet
+- crumpled scroll
+- dark scroll
+- dingy vellum
+- faded scroll
+- faded vellum
+- fine scroll
+- green scroll
+- hhr'lav'geluhh bark
+- illuminated scroll
+- inky-black scroll
+- moldering scroll
+- moldy papyrus
+- mottled scroll
+- musty scroll
+- ostracon
+- papyrus roll
+- parchment scroll
+- pristine scroll
+- red scroll
+- seishaka leaf
+- shadowy scroll
+- silvered scroll
+- slender scroll
+- smudged parchment
+- sturdy scroll
+- tattered papyrus
+- tattered scroll
+- textured scroll
+- thick scroll
+- wax tablet
+- white scroll
+- white vellum
+- whorled scroll
+- yellowed scroll
+- glittery-pink scroll
+- platinum-hued scroll
+- seishaka leaf
+- ostracon
+
+metal_types:
+# Common Metals
+- brass
+- bronze
+- copper
+- covellite
+- iron
+- lead
+- nickel
+- oravir
+- pewter
+- silver
+- steel
+- tin
+- zinc
+# Rare Metals
+- agonite
+- aldamdin
+- animite
+- atheldalm
+- audrualm
+- coralite
+- damite
+- darkstone
+- electrum
+- glaes
+- haledroth
+- haralun
+- icesteel
+- indurium
+- kadepa
+- kelpzyte
+- kertig
+- kiralan
+- loimic
+- lumium
+- muracite
+- niello
+- niniam
+- orichalcum
+- platinum
+- quelium
+- selatila
+- silversteel
+- telothian
+- tomiek
+- tyrium
+- vardite
+- gold
+- yellow gold
+
+stone_types:
+# Common Stones
+- alabaster
+- andesite
+- basalt
+- breccia
+- dolomite
+- gabbro
+- granite
+- jade
+- limestone
+- marble
+- obsidian
+- onyx
+- pumice
+- quartzite
+- sandstone
+- schist
+- serpentine
+- soapstone
+- travertine
+# Rare Stones
+- anjisis
+- belzune
+- blackwater jet
+- diamondique
+- felstone
+- fulginode
+- senci
+- xenomite
+
+lumber_types:
+- ash #shortbows
+- bamboo # martial
+- durian # martial
+- mahogany # martial
+- mangrove #martial, shortbows
+- maple # longbows
+- sandalwood #composite
+# rare
+- adder # alterations
+- aformosia # alterations
+- albarco # shortbow
+- alerce # alterations
+- avodire # composite
+- azurelle # longbows
+- bloodwood # longbows, shortbows
+- bocote # martial
+- cherry # longbows
+- copperwood # longbows
+- crabwood # martial
+- darkspine # martial
+- diamondwood # martial
+- dragonwood # alterations
+- e'erdream # ???
+- felwood # martial, shortbows, composite
+- finivire # all bows
+- glitvire # ???
+- gloomwood # ???
+- goldwood # longbows, shortbows
+- greenheart # martial
+- hickory # martial, composite
+- ilomba # alterations
+- iroko # alterations
+- ironwood #martial
+- kapok # alterations
+- lelori #composite
+- macawood #alterations
+- mistwood # longbow, shortbow
+- osage # longbows
+- ramin # longbows
+- redwood # alterations
+- rockwood # martial
+- rosewood # longbows
+- shadowbark # ???
+- silverwood # shortbows, composite bows
+- smokewood # alterations
+- tamarak # alterations
+- tamboti # ???
+- yew # longbows

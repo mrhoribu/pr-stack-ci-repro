@@ -1,0 +1,40 @@
+---
+remedies:
+  external:
+    skin:
+    # - aloe balm # External - not available for purchase in any shop
+    - lujeakave elixir #Internal - bought at select shops only
+    limbs:
+    - jadice flower #ext
+    - yelith root #int
+    head:
+    - nemoih root #ext
+    - eghmok potion #int
+    chest:
+    - plovik leaf #ext
+    - ithor potion #int
+    neck:
+    - georin salve #ext
+    - riolur leaf #int
+    eyes:
+    - sufil sap #ext
+    abdomen:
+    - nilos salve #ext
+    - muljin sap #int
+    back:
+    - hulnik grass #ext
+    - junliar stem #int
+  scars:
+    general:
+    skin:
+    - cebi root # External
+    - hisan salve # Internal
+    limbs:
+    - jadice pollen #ext
+    - nuloe stem #int
+    face:
+    - qun pollen #ext  -not neck
+    - hulij elixir #int
+    body:
+    - genich stem #ext
+    - ojhenik potion #int

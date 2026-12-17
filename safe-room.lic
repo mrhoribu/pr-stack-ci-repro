@@ -1,0 +1,459 @@
+# frozen_string_literal: true
+
+=begin
+  Documentation: https://elanthipedia.play.net/Lich_script_repository#safe-room
+=end
+
+class SafeRoom
+  # Game lines can start with XML tags; other players' speech, whispers and ESP
+  # always put a quote before their text. These prefixes make a matcher accept
+  # only the game's own line.
+  LINE_START = '^(?:<[^>]+>)*'
+  NO_QUOTE_BEFORE = '^(?:<[^>]*>|[^"<])*?'
+  # NPC hospital healers (plus Dokt, the former Knife Clan healer).
+  NPC_HEALERS = %w[Amrillora Arthianna Atladene Dokt Elys Fraethis Gaktrhn Kaiva Mirinn Onsuwayo Quentin Saedelthorp Shalvard Srela Tanalae Yolesi Yrisa].freeze
+  # The game sometimes puts a healer's title before the name ("Martyr Saedelthorp",
+  # "the apprentice Kaiva", "Bioalchemist Dokt"). Only these known titles are
+  # allowed, so "Mallory asks Kaiva" still does not count as the healer's line.
+  NPC_TITLE = '(?i:(?:the )?(?:Apprentice|Bioalchemist|Healer Adept|Lady|Martyr) )?'
+  # Start of a line in which a healer NPC is speaking: the text after it is in the healer's quote.
+  NPC_HEALER_SAYS = "#{LINE_START}#{NPC_TITLE}(?:#{NPC_HEALERS.join('|')})\\b[^\"\\n]*\"[^\"\\n]*".freeze
+
+  def initialize
+    arg_definitions = [
+      [
+        { name: 'skip', regex: /(s|skip)/i, optional: true, description: 'Skip running to the safe room, useful for Empaths and Necros.' },
+        { name: 'force', regex: /(f|force)/i, optional: true, description: 'Run healing logic even if there are no visible wounds.' }
+      ]
+    ]
+
+    args = parse_args(arg_definitions)
+    settings = get_settings
+    @health_threshold = settings.saferoom_health_threshold
+    @withdraw_amount = settings.safe_room_withdraw_amount
+    @keep_bank_amount = settings.safe_room_keep_bank_amount
+    @performance_while_healing = settings.performance_while_healing
+    @stop_performance_after_heal = false
+    @tome_while_healing = settings.tome_while_healing
+    @stop_tome_after_heal = false
+    @plant_adjectives = settings.healing_plant_adjectives
+    @plant_nouns = settings.healing_plant_nouns
+    @adjectives_regex = Regexp.union(settings.healing_plant_adjectives)
+    @noun_regex = Regexp.union(settings.healing_plant_nouns)
+    @plant_regex = Regexp.new("#{@adjectives_regex} #{@noun_regex}")
+    args.force.nil? ? @force_healing = false : @force_healing = true
+
+    return unless @force_healing || need_healing?
+
+    @validator = CharacterValidator.new(false, false, false, '')
+    pc_empaths = settings.safe_room_empaths || []
+    if settings.safe_room_id && settings.safe_room_empath
+      # Add to pc_empaths list if its not in there already
+      pc_empaths << { 'name' => settings.safe_room_empath, 'id' => settings.safe_room_id } unless pc_empaths.any? { |empath| empath['name'] == settings.safe_room_empath && empath['id'] == settings.safe_room_id }
+    end
+
+    if settings.heal_with_divine_charm
+      return if use_divine_charm?
+    end
+
+    if use_pc_empaths?(pc_empaths, settings)
+      # If the player is healed via use_pc_empaths? then no further action is needed
+    elsif DRStats.empath?
+      DRCT.walk_to(settings.safe_room) unless args.skip
+      DRC.wait_for_script_to_complete('healme')
+    elsif !DRStats.necromancer? || settings.necro_force_safe_room
+      add_npc_healer_flags
+
+      town_data = get_data('town')
+      if settings.force_healer_town
+        hometown_name = settings.force_healer_town
+        hometown = town_data[settings.force_healer_town]
+      else
+        hometown_name = settings.hometown
+        hometown = town_data[settings.hometown]
+      end
+
+      DRCM.ensure_copper_on_hand(@withdraw_amount, settings, hometown_name)
+      wait_at_empath(hometown['npc_empath']['id'])
+      stop_idle_activities
+      DRC.fix_standing
+      if settings.hometown != hometown_name
+        bank_amount, _ = DRCM.deposit_coins(0, settings, hometown_name)
+        if @keep_bank_amount && bank_amount > @keep_bank_amount
+          DRCM.minimize_coins(bank_amount - @keep_bank_amount).each { |amount|
+            DRCM.withdraw_exact_amount?(amount, settings, hometown_name)
+          }
+        end
+      end
+    elsif settings.necro_safe_room_use_devour
+      @health_threshold = 0 if @force_healing
+      devour_healing(settings, args.skip)
+    end
+
+    give_and_take(settings.safe_room_id, settings.safe_room_give, settings.safe_room_take)
+  end
+
+  def add_npc_healer_flags
+    Flags.add('npc-idle', '^Dokt glances around the room')
+    Flags.add('healthy', *npc_healthy_matchers(checkname))
+    Flags.add('moved',
+              /#{NO_QUOTE_BEFORE}grabs you and drags you/i,
+              /#{NO_QUOTE_BEFORE}grabs your arm and drags you .* with/i)
+    Flags.add('idle', /#{LINE_START}you have been idle too long/i)
+  end
+
+  # Lines the NPC healer sends when it is done with you. Each one only matches
+  # the healer's own line, not the same words in another player's speech or ESP.
+  def npc_healthy_matchers(name)
+    you = Regexp.quote(name)
+    [
+      /#{LINE_START}#{NPC_TITLE}Dokt waves a large hand at you/i,
+      /^The last of your wounds knit shut/,
+      /#{LINE_START}#{NPC_TITLE}Dokt gives you a quick glance/i,
+      /#{NPC_HEALER_SAYS}go have yourself a birthday party/i,
+      /#{NPC_HEALER_SAYS}you are well/i,
+      /#{NPC_HEALER_SAYS}have other patients/i,
+      /#{LINE_START}#{NPC_TITLE}Arthianna says "#{you}, you look fine and healthy to me/,
+      /#{NPC_HEALER_SAYS}A little rest and exercise/i,
+      /#{NPC_HEALER_SAYS}There is nothing I can do for you/i,
+      /#{NPC_HEALER_SAYS}Up and out/i,
+      /#{NPC_HEALER_SAYS}What are you doing lying there with the wounded/i,
+      /#{NPC_HEALER_SAYS}Come along.  Leave room for the others./i,
+      /#{NPC_HEALER_SAYS}I think you don't really need healing/i,
+      /#{NPC_HEALER_SAYS}Now move along, I can't do anything more for you now/i,
+      /#{NPC_HEALER_SAYS}You're in good enough shape, #{you}/i,
+      /#{LINE_START}#{NPC_TITLE}Gaktrhn bends down as if to touch you/i,
+      /#{NO_QUOTE_BEFORE}After a quick diagnosis/i,
+      /#{LINE_START}#{NPC_TITLE}Kaiva crosses your name off the waiting list/i
+    ]
+  end
+
+  def need_healing?
+    health = DRCH.check_health
+    if bleeding? || (health['poisoned'] && !DRSpells.active_spells['Devour'])
+      echo "***STATUS*** Bleeding: #{bleeding?}, poison: #{health['poisoned']}"
+      return true
+    end
+
+    unless health['wounds'].any?
+      echo '***STATUS*** No wounds, skipping healing'
+      return false
+    end
+
+    score = health['wounds'].map { |k, v| (k**2) * v.count }.reduce(:+)
+    echo "***STATUS*** Current health score is #{score}, threshold is #{@health_threshold}"
+
+    score > @health_threshold
+  end
+
+  def start_idle_activities
+    if @performance_while_healing && !(Script.running?('performance') || Script.running?('play'))
+      start_script('performance', ['noclean'])
+      @stop_performance_after_heal = true
+    end
+    if @tome_while_healing && !Script.running?('tome')
+      start_script('tome', ['active'])
+      @stop_tome_after_heal = true
+    end
+  end
+
+  def stop_idle_activities
+    stop_script('performance') if Script.running?('performance') && @stop_performance_after_heal
+    stop_script('tome')        if Script.running?('tome')        && @stop_tome_after_heal
+  end
+
+  def devour_healing(settings, skip = false)
+    return unless settings.necromancer_healing['Devour']
+    return unless settings.thanatology['harvest_container']
+
+    DRCT.walk_to(settings.safe_room) unless skip
+    DRC.release_invisibility
+    devours = DRCI.count_items_in_container('material', settings.thanatology['harvest_container'])
+    return if devours.zero?
+
+    DRCI.stow_hands
+    return if DRC.right_hand
+
+    while need_healing? && devours > 0
+      while mana < 40
+        echo('Waiting on mana...')
+        pause 10
+      end
+
+      result = DRC.bput("get material in my #{settings.thanatology['harvest_container']}", 'You get', 'You are already', 'What were you') unless DRC.right_hand
+      break if result =~ /^What were you/
+
+      unless DRSpells.active_spells['Devour']
+        # we want to force camb because otherwise high nerve damage casts will always result in min prep due to lost held mana
+        DRCA.cast_spell(settings.necromancer_healing['Devour'], settings, true)
+        devours -= 1 unless DRC.right_hand
+      end
+      pause 5
+    end
+
+    DRC.bput("put my material in my #{settings.thanatology['harvest_container']}", 'You put', 'What were') if DRC.right_hand
+  end
+
+  def use_divine_charm?
+    return false unless DRCI.exists?("divine charm") # charm gone (likely too high circle/skill), couldn't heal, return false, heal normal way
+
+    if /is currently "facing" left/ !~ DRC.bput('look my divine charm', /^Suspended along a rawhide cord is a .*/)
+      while /You get an intuitive sense from the charm that it will now heal you if invoked/ !~ DRC.bput('turn my divine charm', /^You get an intuitive sense from.*/)
+      end
+    end
+    case DRC.bput('invoke my divine charm', 'However, nothing happens', 'A helix of blue and white light swirls around you as your flesh shudders and knits with supernatural force', 'Your charm shimmers and with a quiet thrumming sound disappears entirely')
+    when /A helix of blue and white light swirls around you as your flesh shudders and knits with supernatural force/
+      return true
+    when /However, nothing happens/     # tried too soon to heal, still in cooldown, return false, heal normal way
+      return false
+    when /Your charm shimmers and with a quiet thrumming sound disappears entirely/
+      DRC.message("Your divine charm has gone.  Be sure to unset heal_with_divine_charm")
+      return false
+    else                                # don't panic! unknown failure, return false, heal normal way
+      return false
+    end
+  end
+
+  def check_idle
+    return unless Flags['idle']
+
+    Flags.reset('idle')
+    fput('tdp')
+  end
+
+  def wait_for_healing
+    Flags.reset('healthy')
+    Flags.reset('moved')
+
+    if Room.current.id == 6870 || Room.current.id == 8393 # Fang Cove Healer fix
+      fput "join list"
+      until Flags['healthy'] || Flags['moved']
+        pause 1
+        check_idle
+      end
+      wait_for_healing if Flags['moved']
+    else # all others
+      lie_down
+      start_script('tendme')
+
+      until Flags['healthy'] || Flags['moved']
+        lie_down
+        pause 1
+        check_idle
+      end
+      wait_for_healing if Flags['moved']
+      stop_script('tendme') if Script.running?('tendme')
+    end
+  end
+
+  def wait_at_empath(room_id)
+    DRCT.walk_to room_id
+    unless Room.current.id == room_id
+      DRC.beep
+      DRC.beep
+      echo 'ERROR Navigating to safe room'
+      return
+    end
+
+    DRC.release_invisibility
+
+    # Match room objects against the full regex to find and capture the noun
+    if /#{@adjectives_regex} (\w+)/ =~ DRRoom.room_objs.grep(@plant_regex).to_s
+      plant_type = Regexp.last_match(1)
+
+      # Send touch command for the captured noun
+      fput("touch #{plant_type}") if @plant_nouns.include?(plant_type)
+    end
+
+    start_idle_activities
+
+    if DRRoom.pcs.empty? || DRRoom.pcs_prone.empty? || Room.current.id == 8393
+      wait_for_healing
+      return
+    end
+
+    people_in_front = DRRoom.pcs - DRRoom.pcs_sitting
+    echo "people_in_front: #{people_in_front}" if UserVars.safe_room_debug
+
+    while bleeding?
+      lie_down
+      pause 10
+    end
+
+    DRC.fix_standing
+
+    counter = 0
+    while counter < 10
+      pause 1
+      if DRRoom.pcs_prone.empty? || (DRRoom.pcs_prone & people_in_front).empty?
+        counter += 1
+      else
+        counter = 0
+      end
+      check_idle
+      if Flags['npc-idle'] && DRRoom.pcs_prone
+        people_in_front -= DRRoom.pcs_prone
+        Flags.reset('npc-idle')
+      end
+      break if ((DRRoom.pcs - DRRoom.pcs_sitting) & people_in_front).empty?
+    end
+
+    wait_for_healing
+  end
+
+  def lie_down
+    DRC.bput('lie', 'You lie') if standing?
+  end
+
+  def use_pc_empaths?(pc_empaths, settings)
+    return false if pc_empaths.empty?
+
+    DRCT.sort_destinations(pc_empaths.map { |empath| empath['id'] })
+        .map { |room| pc_empaths.select { |empath| empath['id'] == room } }
+        .flatten
+        .each do |empath|
+      next unless empath['name'].upcase == 'EV' || DRRoom.pcs.include?(empath['name'].capitalize) || @validator.in_game?(empath['name'])
+      next unless use_pc_empath?(empath)
+
+      DRCM.ensure_copper_on_hand(settings.safe_room_tip_threshold || 0, settings)
+      tip(settings.safe_room_tip_threshold, settings.safe_room_tip_amount, empath['name'], settings.hometown)
+      return true
+    end
+    false
+  end
+
+  def use_pc_empath?(empath)
+    return false unless empath['id']
+    return false unless empath['name']
+
+    DRCT.walk_to empath['id']
+
+    if !DRRoom.pcs.include?(empath['name']) && /.*vela.tohr (\w+)/ =~ DRRoom.room_objs.grep(@plant_regex).to_s
+      Flags.add('doneheal', /#{LINE_START}You sense that this particular .* has healed all that it can.$/, /^You no longer feel the warmth from the touch of the/, /^The last of your wounds knit shut/)
+      while /.*vela.tohr (\w+)/ =~ DRRoom.room_objs.grep(@plant_regex).to_s
+        fput("touch #{Regexp.last_match(1)}")
+
+        start_idle_activities
+
+        120.times do
+          pause 5
+          break if Flags['doneheal']
+          break unless need_healing?
+        end
+
+        # Stop trying plants if healing is no longer needed
+        break unless need_healing?
+
+        if !Flags['doneheal'] || Flags['doneheal'].to_s =~ /You sense that this particular .* has healed all that it can|You no longer feel the warmth from the touch of the/
+          Flags.reset('doneheal')
+          next
+        end
+
+        stop_idle_activities
+
+        Flags.delete('doneheal')
+        return !need_healing?
+      end
+    elsif DRRoom.pcs.include?(empath['name'])
+      return true unless need_healing? || @force_healing
+
+      if empath['start_heal_action']
+        fput(empath['start_heal_action'])
+      else
+        fput("whisper #{empath['name']} heal")
+      end
+      fput("listen to #{empath['name']}")
+
+      Flags.add('doneheal', *done_healing_matchers(empath))
+      24.times do
+        pause 5
+        break if Flags['doneheal']
+        break unless need_healing?
+      end
+      Flags.delete('doneheal')
+    else
+      return false
+    end
+
+    !need_healing?
+  end
+
+  # What the PC empath says when done. Only the empath's own line counts: it
+  # must start with the empath's name, so other players repeating the words
+  # (or naming the empath inside their quote) don't end the wait.
+  def done_healing_matchers(empath)
+    name = Regexp.escape(empath['name'])
+    custom = empath['done_healing_matches']
+    if custom.is_a?(Array)
+      # Custom matchers keep their own wording; the line must start with the empath's name.
+      custom.map do |matcher|
+        inner = matcher.is_a?(Regexp) ? matcher.to_s : "(?:#{matcher})"
+        Regexp.new("^(?=(?:<[^>]+>)*#{name}\\b)(?=.*?#{inner})", Regexp::IGNORECASE)
+      end
+    else
+      [/#{LINE_START}#{name} (?:whispers|says|asks|exclaims)\b[^"\n]*"(?:Done!"|[^"\n]*(?:All set|not even injured|in good enough shape|All better))/i]
+    end
+  end
+
+  def give_and_take(room_id, give_items, take_items)
+    return unless room_id
+    return unless give_items || take_items
+
+    DRCT.walk_to room_id
+    give(give_items) if give_items
+    take(take_items) if take_items
+  end
+
+  def tip(tip_threshold, tip_amount, empath, hometown)
+    return unless tip_threshold
+    return unless DRCM.wealth(hometown) > tip_threshold
+    return unless tip_amount
+    return unless empath
+
+    DRCM.minimize_coins(tip_amount).each do |amount|
+      fput "give #{empath} #{amount}"
+    end
+  end
+
+  def give(items)
+    items.each do |item|
+      loop do
+        case DRC.bput("get my #{item}", 'You get', 'What were you referring')
+        when 'You get'
+          fput "drop #{item}"
+        else
+          break
+        end
+      end
+    end
+  end
+
+  def take(items)
+    items.each do |item|
+      break unless stow?(item)
+    end
+  end
+
+  def stow?(item)
+    DRRoom.room_objs.grep(/#{item}/).each do |_|
+      fput "stow #{item}"
+      pause 1
+      next unless [DRC.right_hand, DRC.left_hand].grep(/#{item}/i)
+
+      fput "drop #{item}"
+      pause 1
+      return false
+    end
+
+    true
+  end
+end
+
+before_dying do
+  Flags.delete('npc-idle')
+  Flags.delete('healthy')
+  Flags.delete('moved')
+  Flags.delete('idle')
+end
+
+SafeRoom.new

@@ -1,0 +1,70 @@
+---
+remedies:
+  external:
+    skin:
+    - aloe salve
+    - aloe unguent
+    - lujeakave potion
+    - lujeakave tonic
+    head:
+    - nemoih salve
+    - nemoih unguent
+    - eghmok potion
+    - eghmok tonic
+    limbs:
+    - jadice salve
+    - jadice unguent
+    - yelith potion
+    - yelith tonic
+    chest:
+    - plovik salve
+    - plovik unguent
+    - ithor potion
+    - ithor tonic
+    neck:
+    - georin salve
+    - georin unguent
+    - riolur potion
+    - riolur tonic
+    eyes:
+    - sufil salve
+    - sufil unguent
+    - aevaes potion
+    - aevaes tonic
+    abdomen:
+    - nilos salve
+    - nilos unguent
+    - muljin potion
+    - muljin tonic
+    back:
+    - hulnik salve
+    - hulnik unguent
+    - jun potion
+    - jun tonic
+  scars:
+    general:
+    - dioica ointment
+    - dioica poultices
+    - belradi draught
+    - belradi elixir
+    skin:
+    - cebi ointment
+    - cebi poultices
+    - hisan draught
+    - hisan elixir
+    limbs:
+    - blocil ointment
+    - blocil poultices
+    - nuloe draught
+    - nuloe elixir
+    body:
+    - genich ointment
+    - genich poultices
+    - ojhenik draught
+    - ojhenik elixir
+    face:
+    - qun ointment
+    - qun poultices
+    - hulij draught
+    - hulij elixir
+

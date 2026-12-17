@@ -1,0 +1,31 @@
+=begin
+  Gives every scroll in a container to another player.
+
+  Empties hands, lists the scrolls in the named container, then gets and gives
+  each one in turn. Stows the scroll and exits if a hand off fails.
+=end
+
+class GiveScrolls
+  def initialize
+    arg_definitions = [
+      [
+        { name: 'container', regex: /\w+/i, variable: true, description: 'Name of the container to get scrolls from' },
+        { name: 'player', regex: /\w+/i, variable: true, description: 'Name of the player to give scrolls to' }
+      ]
+    ]
+
+    args = parse_args(arg_definitions)
+    EquipmentManager.new.empty_hands
+
+    DRCI.get_scroll_list_in_container(args.container).each { |scroll| hand_over(args.container, scroll, args.player) }
+  end
+
+  def hand_over(source_container, scroll, person)
+    return if DRCI.get_item?(scroll, source_container) && DRCI.give_item?(person, scroll)
+
+    DRCI.stow_item?(scroll)
+    exit
+  end
+end
+
+GiveScrolls.new

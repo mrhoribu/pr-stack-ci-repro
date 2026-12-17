@@ -1,0 +1,2617 @@
+---
+# https://elanthipedia.play.net/mediawiki/index.php/Warrior_Mage#Circle_Requirements
+# 3 Magics: Arcana, Targeted Magic, Attunement
+# 5 Weapons (only 3 are needed to circle): Brawling, Heavy Thrown, Polearms, Large Edged, Twohanded Edged
+# 2 Armors (only 1 is needed to circle): Light Armor, Shield Usage
+# 4 Survivals: Athletics, Perception, Skinning, Stealth
+# 3 Lores: Appraisal, Tactics, Scholarship
+
+# Eventually you will need to train 2 more Magics to circle (for a total of 5)
+# However, you will probably end up training them all since they each have very useful spells
+# The other Magic skills are: Augmentation, Warding, Debilitation, Utility
+
+###########################################
+### Pulls settings from central file(s) ###
+### to make maintaining multiple yamls  ###
+### easier.                             ###
+###########################################
+include:
+  - Dartellum-main
+  - Dartellum-WM
+  - Dartellum-workorders-recipes-overrides
+  - Dartellum-sigil-setup
+
+# hometown: Crossing
+hometown: Shard
+loot_delay: 15
+firing_delay: 6
+#sort_auto_head: false
+guilty_plea: guilty
+bescort_fare_handling: false
+
+###########################
+### Instrument settings ###
+###########################
+#instrument: tabla
+worn_instrument: cowbell
+
+#############################
+### Pattern Hues settings ###
+#############################
+### gesture is either random, custom, or a specific setting
+pattern_hues:
+  duration: 600
+  gesture: custom
+  pattern_hues_styles:
+    pattern:
+    - bright
+    - hazy
+    - gleaming
+    - lucent
+    hue:
+    - soot black
+    - emerald
+    - bone white
+    - snowflake white
+    - yellow
+    - charcoal black
+    - sky blue
+
+#########################
+### Wearable trashcan ###
+#########################
+worn_trashcan: bucket
+worn_trashcan_verb: pull
+
+##################
+### Containers ###
+##################
+storage_containers:
+  - &back embroidered backpack
+  - &shoulder_1 party sack # Box spillover and large storage
+  - &storage_vault watery portal # 200 item vault backpack
+  - &storage_1 green backpack # Filled gem pouches
+  - &storage_2 blue backpack # Specials go here
+  - &storage_3 red backpack # Boxes that were too hard to pick
+  - &storage_4 duffel bag # General
+  - &zill_pouch zillinen pouch
+  - &thigh_bag thigh bag # Holds 20 of any size
+  - &bundle striking bag # Holds 5 of any size plus inv slot increaser
+  - &hip_pouch hip pouch # Holds 10 of any size
+  - &belt_1 champion's belt
+  - &lootpouch wyvern-hide lootpouch
+
+#######################
+### Special aliases ###
+#######################
+my_safe_room: &my_safe_room xxxx
+get2_safe_room: &get2_safe_room get2 xxxx
+training_room: &training_room xxxx
+my_forage_room: &my_forage_room get2 xxxx
+my_lumber_clean_room: &my_lumber_clean_room get2 xxxx
+crafting: &crafting xxxx
+pick_secondary: &pick_secondary pick source="party sack"
+empath1: &empath1 xxxx
+empath1_room: &empath1_room xxxx
+empath2: &empath2 xxxx
+empath2_room: &empath2_room xxxx
+
+#######################
+###  Loot counters  ###
+#######################
+loot_counter:
+  combat_script: combat-trainer
+  farming_script: checkrested
+  picking_script: pick #locksmithing
+  gem_container: black pouch
+
+loot_logger:
+  combat_script: combat-trainer
+  farming_script: checkrested
+  picking_script: pick
+  gem_container: pouch
+  verbose_mode: true
+  verbose_timer: 30
+
+####################
+### Ritual focus ###
+####################
+ritual: &ritual
+  focus: elemental dragon # steel staff
+  tied_focus: false
+  worn_focus: true        # false
+  sheathed_focus: false   # true
+  skip_retreat: true
+
+##########################
+### Runestone settings ###
+##########################
+runestone_storage: *zill_pouch
+runestone_harness: 5 # Only used for invoke-rune.lic
+### Setting runestone_purchase to true means you must have access to Shard.
+### These runestones are only purchasable there.
+### Uses restock section.
+runestone_purchase: true
+
+#######################
+### Scroll Stackers ###
+#######################
+scroll_stackers:
+- booklet
+- scroll.case
+- poke
+- papers
+- scroll.folio
+
+#########################
+### Familiar settings ###
+#########################
+#stop_on_familiar_drag: true
+
+familiar:
+  type: owl
+  container: *zill_pouch
+  fill_charge: true
+
+########################
+### Hunting settings ###
+########################
+stop_hunting_if_bleeding: false
+hunting_room_max_searches: 30
+hunting_room_min_mana: 12
+#hunting_room_strict_mana: false
+health_threshold: 30
+hunting_file_list:
+### not needed for T2 ###
+#- main
+#- LE
+#- boxes
+##- crossbow
+
+#priority_skills_lower_limit: 6
+training_manager_hunting_priority: true
+training_manager_priority_skills:
+  - Large Edged
+  - Targeted Magic
+
+#prehunt_buffing_room: *my_safe_room
+#####################
+### Gear settings ###
+#####################
+gear:
+# Armor
+- :name: coat
+  :adjective: assassin's
+  :hinders_lockpicking: false
+  :is_worn: true
+  :swappable: false
+  :tie_to:
+- :name: cowl
+  :adjective: assassin's
+  :hinders_lockpicking: true
+  :is_worn: true
+  :swappable: false
+- :name: greaves
+  :adjective: assassin's
+  :hinders_lockpicking: true
+  :is_worn: true
+  :swappable: false
+  :tie_to:
+- :name: gauntlets
+  :adjective: assassin's
+  :hinders_lockpicking: true
+  :is_worn: true
+  :swappable: false
+  :tie_to:
+- :name: gloves
+  :adjective: scale
+  :hinders_lockpicking: true
+  :is_worn: true
+  :swappable: false
+  :tie_to:
+- :name: shield
+  :adjective: demonscale
+  :hinders_lockpicking: true
+  :is_worn: true
+  :swappable: false
+  :tie_to:
+- :name: gloves
+  :adjective: ring
+  :hinders_lockpicking: true
+  :is_worn: true
+  :swappable: false
+- :name: gauntlets
+  :adjective: plate
+  :hinders_lockpicking: true
+  :is_worn: true
+  :swappable: false
+- :name: wraps
+  :adjective: elbow
+  :hinders_lockpicking: false
+  :is_worn: true
+  :swappable: false
+# Weapons
+- :name: crossbow
+  :adjective: repeating
+  :hinders_lockpicking: false
+  :is_worn: false
+  :swappable: false
+  :tie_to:
+  :wield: true
+  :container: *thigh_bag
+- :name: longbow
+  :adjective: battle
+  :is_worn: false
+  :swappable: false
+  :tie_to:
+  :wield: true
+  :container: *thigh_bag
+- :name: axe
+  :adjective: throwing
+  :is_worn: false
+  :swappable: false
+  :tie_to:
+  :wield: true
+  :container: *thigh_bag
+- :name: sling
+  :adjective:
+  :is_worn: false
+  :swappable: false
+  :tie_to:
+  :wield: true
+  :container: *thigh_bag
+#- :name: sword
+  #:adjective: bastard
+  #:is_worn: false
+  #:swappable: true
+  #:container: *thigh_bag
+- :name: staff # Ritual focus - old one
+  :adjective: steel
+  :is_worn: false
+  :swappable: false
+  :tie_to:
+  :wield: true
+  :container: *thigh_bag
+- :name: stick
+  :adjective: parry
+  :is_worn: true
+  :swappable: false
+  :tie_to:
+  :wield:
+- :name: hatchet
+  :adjective:
+  :is_worn: false
+  :swappable: false
+  :tie_to:
+  :wield: true
+  :container: *thigh_bag
+- :name: zills
+  :adjective: melted
+  :is_worn: false
+  :swappable: false
+  :tie_to:
+  :wield:
+  :skip_repair: true
+  :container: *thigh_bag
+# Crafting tools
+# Forging
+- :name: hammer
+  :adjective: forging
+  :is_worn: false
+  :swappable: false
+  :tie_to: forger's belt
+- :name: tongs
+  :adjective: articulated
+  :is_worn: false
+  :swappable: false
+  :tie_to: forger's belt
+- :name: bellow
+  :adjective: leather
+  :is_worn: false
+  :swappable: false
+  :tie_to: forger's belt
+- :name: rod
+  :adjective: stirring
+  :is_worn: false
+  :swappable: false
+  :tie_to: forger's belt
+- :name: shovel
+  :adjective: glaes-edged
+  :is_worn: false
+  :swappable: false
+  :tie_to: forger's belt
+- :name: pliers
+  :adjective: plain
+  :is_worn: false
+  :swappable: false
+  :tie_to:
+# Outfitting tools
+- :name: needle
+  :adjective: knitting
+  :is_worn: false
+  :swappable: false
+  :tie_to: tailor's belt
+- :name: needle
+  :adjective: sewing
+  :is_worn: false
+  :swappable: false
+  :tie_to: tailor's belt
+- :name: yardstick
+  :adjective: detailed
+  :is_worn: false
+  :swappable: false
+  :tie_to: tailor's belt
+- :name: awl
+  :adjective:
+  :is_worn: false
+  :swappable: false
+  :tie_to: tailor's belt
+- :name: scraper
+  :adjective: hide
+  :is_worn: false
+  :swappable: false
+  :tie_to: tailor's belt
+- :name: scissors
+  :adjective: serrated
+  :is_worn: false
+  :swappable: false
+  :tie_to:
+- :name: slickstone
+  :adjective:
+  :is_worn: false
+  :swappable: false
+  :tie_to:
+# Shaping tools
+- :name: rasp
+  :adjective:
+  :is_worn: false
+  :swappable: false
+  :tie_to: engineer's belt
+- :name: rifflers
+  :adjective: square
+  :is_worn: false
+  :swappable: false
+  :tie_to: engineer's belt
+- :name: saw
+  :adjective: bone
+  :is_worn: false
+  :swappable: false
+  :tie_to: engineer's belt
+- :name: chisels
+  :adjective: sharpened
+  :is_worn: false
+  :swappable: false
+  :tie_to: engineer's belt
+- :name: saw
+  :adjective: curved
+  :is_worn: false
+  :swappable: false
+  :tie_to: engineer's belt
+- :name: drawknife
+  :adjective:
+  :is_worn: false
+  :swappable: false
+  :tie_to:
+- :name: shaper
+  :adjective:
+  :is_worn: false
+  :swappable: false
+  :tie_to:
+# Enchanting
+- :name: burin
+  :adjective:
+  :is_worn: false
+  :swappable: false
+  :tie_to: tailor's belt
+- :name: brazier
+  :adjective:
+  :is_worn: false
+  :swappable: false
+  :tie_to: tailor's belt
+- :name: fount
+  :adjective:
+  :is_worn: false
+  :swappable: false
+  :skip_repair: true
+  :tie_to: tailor's belt
+- :name: rod
+  :adjective: fey-bone
+  :is_worn: false
+  :swappable: false
+  :tie_to: tailor's belt
+- :name: loop
+  :adjective: augmentation
+  :is_worn: false
+  :swappable: false
+  :tie_to: tailor's belt
+# Stamp
+- :name: stamp
+  :adjective: basic
+  :bound: false
+  :is_worn: false
+  :swappable: false
+  :hinders_lockpicking:
+  :tie_to:
+  :skip_repair: false
+  :wield:
+  :transforms_to:
+  :transform_verb:
+  :transform_text:
+  :lodges:
+  :container:
+# Ropes
+- :name: rope
+  :adjective: climbing
+  :skip_repair: true
+- :name: rope
+  :adjective: straight
+  :skip_repair: true
+# Windboard
+- :name: windboard
+  :adjective: graceful
+  :skip_repair: true
+  :container: *storage_vault
+# Almanac
+- :name: almanac
+  :adjective: omnibus
+  :skip_repair: true
+# Ritual focus
+- :name: dragon
+  :adjective: elemental
+  :skip_repair: true
+  :is_worn: true
+# Wands
+# Forging wand
+- :name: wand
+  :adjective: silver
+  :skip_repair: true
+# Training box
+- :name: box
+  :adjective: training
+  :skip_repair: true
+  :container: *storage_2
+
+gear_sets:
+  standard:
+  - assassin's coat
+  - assassin's cowl
+  - assassin's greaves
+  - assassin's gauntlets
+  - parry stick
+  - demonscale shield
+  - elbow wraps
+  # swimming: []
+  pick:
+  - assassin's coat
+  - parry stick
+  - elbow wraps
+
+footwear: boots
+
+cycle_armors:
+  Plate Armor:
+  - plate gauntlets
+  Brigandine:
+  - scale gloves
+  Light Armor:
+  - assassin's gauntlets
+  Chain Armor:
+  - ring gloves
+
+#####################
+### Loot settings ###
+#####################
+loot_specials:
+#- name: jadeite stones
+#  bag: *storage_4
+- name: fabric
+  bag: *storage_4
+- name: crumpled page
+  bag: *storage_vault
+- name: page
+  bag: *storage_vault
+- name: book spine
+  bag: *storage_vault
+- name: spine
+  bag: *storage_vault
+- name: shattered bloodlock
+  bag: *storage_vault
+- name: bloodlock
+  bag: *storage_vault
+- name: front cover
+  bag: *storage_vault
+- name: cover
+  bag: *storage_vault
+loot_subtractions:
+- rock
+#- stones
+loot_additions:
+- cambrinth lump
+- package
+- sraeth runestone
+#- avaes runestone
+- gold ring
+- kirmhiro draught
+- signet ring
+- witch ball
+- satin pillow
+- license
+- writ
+- permit
+- pass
+- profile
+- seastars
+- pendant
+- card
+- jasper
+- heliodor
+- tasialm
+- seastar
+- papyrus roll
+- silver nugget
+- gold nugget
+- platinum nugget
+- lumium shard
+- niniam nugget
+- electrum nugget
+- muracite fragment
+- darkstone fragment
+- damite lump
+- quelium lump
+- kertig nugget
+- haralun nugget
+- glaes fragment
+- animite nugget
+- covellite nugget
+- oravir nugget
+- pewter bar
+- pewter ingot
+- lead nugget
+- pulzone
+- quadrello
+- potency crystal
+- infuser stone
+- shard
+- smooth rock
+- smooth rocks
+- pumpkin rock
+- pumpkin rocks
+#- small rock
+#- small rocks
+#- tooth
+- crumpled page
+- singed page
+- spine
+- page
+- bloodlock
+- cover
+- book spine
+- shattered bloodlock
+- front cover
+- omnibus almanac
+- silver wand
+- icicle
+- icicles
+- graceful windboard
+
+loot_bodies: true
+custom_loot_type: all
+
+droughtman_storage: *storage_vault
+
+##########################
+### HE script settings ###
+##########################
+boggle_stow_container: *back
+boggle_full_container: *shoulder_1
+dice_bet_amount: 6667
+dice_money_on_hand: 400 platinum
+dice_withdraw: true
+he_use_herbs_remedies: true
+hollow_eve_loot_container:
+- *storage_vault
+- *storage_2
+
+##########################
+### Corn Maze settings ###
+##########################
+# Define a list of containers like you would for storage_containers.
+# All the bags you could shove stuff into for the cornmaze
+cornmaze_containers:
+- *storage_vault
+- *storage_2
+
+##########################
+### Duskruin settings ###
+##########################
+duskruin:
+  # Settings specific to the labyrinth.
+  # https://elanthipedia.play.net/Drathrok%27s_Duskruin#Labyrinth
+  labyrinth:
+    # The pet you're looking for. Like "rat" or "monkey".
+    # This is required.
+    pet_noun: monkey
+    # Which container to put the bloodscrip and items you find when searching.
+    # If not specified then the default is to "stow left|right"
+    # so make sure to have your STORE settings configured.
+    loot_container: *storage_2
+    # Set to true to immediately redeem bloodscrip that you find.
+    # If not specified then the default is false.
+    redeem_scrip: true
+
+##########################
+### Cambrinth settings ###
+##########################
+cambrinth: first.armband
+cambrinth_items:
+- name: first.armband
+  cap: 50
+  stored:
+#- name: second.armband
+  #cap: 50
+  #stored:
+- name: cambrinth.orb
+  cap: 100
+  stored: true
+- name: chrysalis
+  cap: 108
+  stored: true
+- name: anklet
+  cap: 4
+  stored:
+
+dedicated_camb_use: spell
+#stored_cambrinth: true
+use_harness_when_arcana_locked: true
+
+#################################
+### Offensive Spells Settings ###
+#################################
+cambrinth_invoke_exact_amount: true
+# Combat settings
+offensive_spells:
+#- name: Electrostatic Eddy
+#  mana: 27
+#  cast_only_to_train: true
+
+- name: Air Lash
+  use_stealth: true
+  harmless: true
+  #target_enemy:
+  #max_threshold: 3
+  mana: 38
+  #cambrinth:
+  #- 10
+
+- name: Fire Ball
+  mana: 80
+  use_stealth: true
+  harmless: true
+  min_threshold: 3
+
+- name: Devitalize
+  skill: Sorcery
+  mana: 94
+  use_stealth: true
+  #cast_only_to_train: true
+  harmless: true
+
+# - name: Hand of Tenemlor
+#   skill: Sorcery
+#   mana: 40
+#   use_stealth: true
+#   #cast_only_to_train: true
+#   harmless: true
+
+- name: Frostbite
+  mana: 60
+  cast: cast creatures
+  use_stealth: true
+
+- name: Eagle's Cry
+  skill: Sorcery
+  prep_type: invoke
+  cambrinth:
+  - 60
+  runestone_name: electrum runestone
+  runestone_tm: true
+  use_stealth: true
+  cast_only_to_train: true
+
+- name: Shockwave
+  mana: 80
+  use_stealth: true
+  harmless: true
+  min_threshold: 3
+
+#- name: Rimefang
+#  mana: 27
+#  cast_only_to_train: true
+
+#############################
+### Offensive spell cycle ###
+### Used to set an order  ###
+### you want to cast the  ###
+### offensive spells if   ###
+### not in order under    ###
+### offensive_spells      ###
+#############################
+# offensive_spell_cycle:
+## = was not in use
+#- Electrostatic Eddy
+#- Devitalize
+##- Paralysis
+##- Fire Rain
+#- Eagle's Cry
+#- Shockwave
+#- Air Lash
+#- Devitalize
+#- Devitalize
+##- Paralysis
+##- Paralysis
+#- Eagle's Cry
+#- Fire Ball
+#- Frostbite
+##- Aethrolysis
+#- Devitalize
+##- Paralysis
+#- Air Lash
+#- Devitalize
+#- Devitalize
+##- Paralysis
+##- Paralysis
+#- Eagle's Cry
+#- Fire Ball
+#- Frostbite
+##- Aethrolysis
+#- Shockwave
+#- Devitalize
+##- Paralysis
+#- Air Lash
+#- Devitalize
+#- Devitalize
+##- Paralysis
+##- Paralysis
+#- Eagle's Cry
+#- Fire Ball
+#- Frostbite
+##- Aethrolysis
+#- Rimefang
+#- Devitalize
+##- Paralysis
+#- Air Lash
+#- Devitalize
+#- Devitalize
+##- Paralysis
+##- Paralysis
+#- Eagle's Cry
+#- Fire Ball
+#- Frostbite
+##- Aethrolysis
+#- Shockwave
+#- Devitalize
+##- Paralysis
+#- Air Lash
+#- Devitalize
+#- Devitalize
+##- Paralysis
+##- Paralysis
+#- Eagle's Cry
+#- Fire Ball
+#- Frostbite
+##- Aethrolysis
+#- Devitalize
+##- Paralysis
+#- Air Lash
+#- Devitalize
+#- Devitalize
+##- Paralysis
+##- Paralysis
+#- Eagle's Cry
+#- Fire Ball
+#- Frostbite
+##- Aethrolysis
+
+###############################
+### Offensive Cyclic Spells ###
+###############################
+ee: &ee
+  Electrostatic Eddy: &c_ee
+    name: Electrostatic Eddy
+    abbrev: ee
+    cyclic: true
+    harmless: true
+    mana: 25
+    cast: cast creatures
+fr: &fr
+  Fire Rain: &c_fr
+    name: Fire Rain
+    cyclic: true
+    harmless: true
+    mana: 27
+rf: &rf
+  Rimefang: &c_rf
+    name: Rimefang
+    abbrev: rimefang
+    cyclic: true
+    harmless: true
+    mana: 27
+ros: &ros
+  Ring of Spears: &c_ros
+    name: Ring of Spears
+    cyclic: true
+    harmless: true
+    mana: 27
+###################
+### Buff Spells ###
+###################
+gaf: &gaf
+  Gauge Flow:
+    mana: 50
+    cambrinth:
+    - - 50
+maf: &maf
+  Manifest Force:
+    mana: 40
+    cambrinth:
+    - - 20
+gf: &gf
+  Grounding Field:
+    mana: 30
+    symbiosis: true
+    cambrinth:
+    - - 22
+gi: &gi
+  Gam Irnan:
+    mana: 34
+    symbiosis: true
+    cambrinth:
+    - - 22
+    recast: 1
+sw: &sw
+  Swirling Winds:
+    mana: 30
+    symbiosis: true
+    cambrinth:
+    #- - 50
+    #  - 10
+    - - 22
+    harmless: true
+suf: &suf
+  Sure Footing:
+    mana: 30
+    symbiosis: true
+    cambrinth:
+    - - 22
+es: &es
+  Ethereal Shield:
+    mana: 34
+    symbiosis: true
+    cambrinth:
+    #- - 50
+    #  - 10
+    - - 22
+    harmless: true
+    recast: 5
+tw: &tw
+  Tailwind:
+    mana: 30
+    symbiosis: true
+    cambrinth:
+    #- - 50
+    #  - 10
+    - - 20
+ys: &ys
+  Y'ntrel Sechra: &c_ys
+    name: Y'ntrel Sechra
+    abbrev: ys
+    mana: 35
+    symbiosis: true
+    cambrinth:
+    - - 40
+    #  - 10
+sub: &sub
+  Substratum:
+    mana: 30
+    symbiosis: true
+    cambrinth:
+    #- - 40
+    #  - 20
+    - - 20
+voi: &voi
+  Veil of Ice: &c_voi
+    name: Veil of Ice
+    abbrev: voi
+    mana: 42
+    symbiosis: true
+    cambrinth:
+    - - 30
+drums: &drums
+  Drums of the Snake:
+    mana: 40
+    symbiosis: true
+    cambrinth:
+    - - 20
+mof: &mof
+  Mantle of Flame:
+    mana: 680
+    << : *ritual
+aeg: &aeg
+  Aegis of Granite:
+    mana: 400
+    symbiosis: true
+    cambrinth:
+    - - 50
+    << : *ritual
+etf: &etf
+  Ethereal Fissure: &c_etf
+    name: Ethereal Fissure
+    abbrev: etf
+    mana: 46
+    symbiosis: true
+    cambrinth:
+    - - 20
+    #  - 10
+    harmless: true
+    cast: cast air
+ignite: &ignite
+  Ignite:
+    mana: 20
+    symbiosis: true
+    cambrinth:
+    #- - 50
+    #  - 10
+    - - 20
+rm: &rm
+  Rising Mists:
+   mana: 20
+   symbiosis: true
+   cambrinth:
+   - - 23
+   #- - 50
+zephyr: &zephyr
+  Zephyr:
+    mana: 30
+    symbiosis: true
+    cambrinth:
+    - - 22
+    harmless: true
+bg: &bg
+  Blufmor Garaen:
+    mana: 30
+    symbiosis: true
+    cambrinth:
+    - - 25
+    recast: 1
+db: &db
+  Dragon's Breath:
+    mana: 30
+    symbiosis: true
+    cambrinth:
+    - - 25
+    recast: 1
+fls: &fls
+  Flame Shockwave:
+    symbiosis: false
+ab: &ab
+  Air Bubble: &c_ab
+    name: Air Bubble
+    abbrev: ab
+    mana: 35
+    symbiosis: true
+    cambrinth:
+    - - 20
+      - 20
+    harmless: true
+#######################
+### Runestone buffs ###
+#######################
+refresh: &refresh
+  Refresh:
+    mana: 0
+    prep_type: invoke
+    symbiosis: true
+    runestone_name: quartz runestone
+    cambrinth:
+    - - 27
+cv: &cv
+  Clear Vision:
+    mana: 0
+    prep_type: invoke
+    symbiosis: true
+    runestone_name: avaes runestone
+    cambrinth:
+    - - 27
+pfe: &pfe
+  Protection from Evil:
+    mana: 0
+    prep_type: invoke
+    symbiosis: true
+    recast: 5
+    runestone_name: topaz runestone
+    cambrinth:
+    - - 22
+bless: &bless
+  Bless:
+    mana: 0
+    prep_type: invoke
+    symbiosis: true
+    runestone_name: elbaite runestone
+    cambrinth:
+    - - 28
+######################
+###  Tattoo buffs  ###
+######################
+phk: &phk
+  Platinum Hands of Kertigen:
+    abbrev: my tattoo
+    prep: invoke
+    mana: #50 # started at 15 but used dial to change to 50(%)
+    # symbiosis: true
+    recast: 6
+    cambrinth:
+    # - - 10
+
+##############################
+### Combat training spells ###
+##############################
+#combat_spell_timer: 60
+combat_spell_training: &cst
+  Augmentation:
+    << : *c_ys
+  Warding:
+    << : *c_voi
+  Utility:
+    #<< : *c_etf
+    << : *c_ab
+  Debilitation:
+    << : *c_ee
+  Targeted Magic:
+    << : *c_rf
+
+magic_training: *cst
+
+buffs: &buffs
+  #<< : *maf
+  << : *sw
+  << : *suf
+  << : *es
+  << : *tw
+  << : *ys
+  << : *sub
+  << : *voi
+  << : *drums
+  #<< : *bg
+  #make active when not training stealth
+  #<< : *mof
+  << : *aeg
+  << : *refresh
+  << : *cv
+  # << : *pfe
+  << : *bless
+  << : *ab
+  << : *gi
+  << : *gf
+
+buff_spells:
+  << : *etf
+  #<< : *ignite
+  #<< : *rm
+  << : *zephyr
+  << : *buffs
+  << : *fls
+  << : *bg
+  << : *db
+
+tm: &tm
+  << : *sub
+  << : *es
+  << : *zephyr
+  << : *sw
+  << : *suf
+  << : *ys
+  << : *voi
+  << : *aeg
+  << : *bg
+  << : *gi
+  << : *gf
+
+farm: &farm
+  << : *sw
+  << : *suf
+  << : *sub
+  << : *gi
+
+buff_nonspells:
+  pathway focus quick: 300
+  # slap drake: 60
+  exhale: 63
+  fill black pouch with lootpouch: 60
+  # retreat: 596
+  # retreat: 598
+  # summon air domain: 600
+  # slam left: 60
+
+waggle_sets:
+  #prehunt_buffs:
+    #<< : *buffs
+  default:
+    << : *buffs
+  pvp:
+    << : *buffs
+    << : *bg
+    << : *voi
+    << : *mof
+  fls:
+    << : *fls
+  pick:
+    << : *drums
+    << : *cv
+  mof:
+    << : *mof
+  aeg:
+    << : *aeg
+  burgle:
+    << : *suf
+    << : *sw
+  sw:
+    << : *sw
+  voi:
+    << : *voi
+  etf:
+    << : *etf
+  refresh:
+    << : *refresh
+  cv:
+    << : *cv
+  pfe:
+    << : *pfe
+  bless:
+    << : *bless
+  drum:
+    << : *drums
+  gaf:
+    << : *gaf
+  ee:
+    << : *ee
+  fr:
+    << : *fr
+  ros:
+    << : *ros
+  rf:
+    << : *rf
+  db:
+    << : *db
+  ys:
+    << : *ys
+  ab:
+    << : *ab
+  gf:
+    << : *gf
+  gi:
+    << : *gi
+  tm:
+    << : *tm
+  farm:
+    << : *farm
+  shape:
+    # << : *phk
+  tinker:
+    # << : *phk
+  sew:
+    # << : *phk
+  smith:
+    # << : *phk
+  forge:
+    # << : *phk
+  phk:
+    << : *phk
+
+#############################
+### Buff_watcher settings ###
+#############################
+buff_watcher_name: default
+buff_watcher_startup_delay: 120
+buff_watcher_passive_delay: 60
+
+#######################
+### Weapon settings ###
+#######################
+use_weak_attacks: true
+weapon_training:
+  Large Edged: broadsword
+  Heavy Thrown: javelin
+  Polearms: lance
+  Brawling: ''
+  Twohanded Edged: sword
+  Bow: battle longbow
+  Staves: quarterstaff
+  Small Blunt: mallet
+  Light Thrown: bola
+  Large Blunt: hara
+  Crossbow: repeating crossbow
+  Offhand Weapon: throwing axe
+  Small Edged: scimitar
+  Twohanded Blunt: maul
+  Slings: sling
+  Targeted Magic: melted zills
+########################
+### Summoned Weapons ###
+########################
+summoned_weapons_ingot: animite
+summoned_weapons_element: ice
+summoned_weapons:
+- name: Twohanded Edged
+  turn: true
+#  pull: true # increase density
+#  push: true # lower density
+- name: Large Edged
+  pull: true
+#  push: true
+- name: Large Blunt
+#  push: true
+- name: Heavy Thrown
+- name: Polearms
+- name: Small Edged
+- name: Small Blunt
+  pull: true
+- name: Light Thrown
+- name: Twohanded Blunt
+#  push: true
+- name: Staves
+
+priority_weapons:
+#- Targeted Magic
+#- Slings
+#- Crossbow
+#- Bow
+
+#use_barrage_attacks: true
+use_analyze_combos: true
+use_stealth_attacks: true
+#use_stealth_ranged: true
+aim_fillers:
+  Crossbow:
+  - wield throwing.axe; draw left; lob left; get throwing.axe; lob left; get throwing.axe; sheathe throwing.axe
+  Bow:
+  - wield throwing.axe; lob left; get throwing.axe; lob left; get throwing.axe; sheathe throwing.axe; gouge; gouge
+  Slings:
+  - wield throwing.axe; draw left; lob left; get throwing.axe; lob left; get throwing.axe; sheathe throwing.axe
+
+#aiming_trainables:
+#- Light Thrown
+#- Brawling
+#- Small Edged
+
+dance_skill: Large Edged
+combat_trainer_target_increment: 25
+combat_trainer_action_count: 40
+combat_training_abilities_target: 25
+
+training_abilities:
+  Analyze: 120
+  Stealth: 60
+  Hunt: 120
+  Perc: 120
+  App Quick: 40
+  Recall: 1800
+  #App Pouch: 120
+  Teach: 180
+  #Collect: 120
+  Locks: 100 # pet training boxes required
+  Herbs: 480
+  Almanac: 120
+
+#########################
+### Skinning settings ###
+#########################
+skinning:
+  skin: true
+  dissect: true
+  dissect_priority:  #Skinning | First Aid | Leave blank to cycle
+  arrange_all: false
+  arrange_count: #1
+  tie_bundle: true #false
+  arrange_types:
+    ape: skin
+    barghest: bone
+    wyvern: part
+    drake: bone
+
+###########################
+### Non-combat settings ###
+###########################
+###  Sell loot settings ###
+###########################
+sell_loot: false
+sell_loot_pouch: false
+sell_loot_bundle: true
+sell_loot_metals_and_stones: true
+sell_loot_metals_and_stones_container: *back
+sell_loot_runestones: false
+sell_loot_runestones_container: *zill_pouch
+sell_loot_ignored_metals_and_stones:
+# common
+- Covellite
+- Lead
+- Silver
+#- Iron
+# alchemy
+- Electrum
+- Kadepa
+- Muracite
+- Niello
+# - Niniam
+- Orichalcum
+- Pewter
+# forging
+- Aldamdin
+- Animite
+- Audrualm
+- Damite
+- Darkstone
+- Glaes
+- Haledroth
+- Haralun
+- Icesteel
+- Indurium
+- Kertig
+- Kiralan
+- Lumium
+- Platinum
+- Quelium
+- Silversteel
+- Telothian
+- Tyrium
+- Vardite
+- Yellow gold
+- Gold
+# engineering
+# common
+# - Obsidian
+# - Quartzite
+# rare
+- Anjisis
+- Belzune
+- Blackwater jet
+- Diamondique
+- Felstone
+- Fulginode
+- Senci
+- Xenomite
+
+sell_loot_ignored_runestones:
+# Runestones
+#- asketine #Compost
+- avaes #Clear Vision
+#- axinite #Mental Blast
+#- azurite #Shadows
+#- calavarite #Arc Light
+- elbaite #Bless
+- electrum #Eagle's Cry
+#- erythrite #Rejuvenation
+#- hafaltu #Ethereal Shield
+#- iheaneu'a #Psychic Shield
+#- ilmenite #Clear Vision
+#- imnera #Zephyr
+- indakar #Protection from Evil
+#- lemicule #Heroic Strength
+#- malachite #Air Bubble
+#- quartz #Refresh
+#- rhodonite #Fire Shards
+#- scheelite #Fire Ball
+#- selenite #Frostbite
+- sraeth #Minor Physical Protection
+#- sunstone #Compost
+- topaz #Protection from Evil
+- xibaryl #Hypnotize
+- zengalmi #Gar Zeng
+
+##################################
+### Crossing-training settings ###
+##################################
+train_workorders:
+ - Tailoring
+# - Engineering
+# - Weaponsmithing
+# - Blacksmithing
+
+crossing_training:
+ - First Aid
+# - Sorcery
+# - Athletics
+# - Appraisal
+# - Locksmithing
+# - Outdoorsmanship
+ - Elemental Magic
+ - Arcana
+ - Utility
+ - Augmentation
+ - Warding
+# - Perception
+# - Carving
+
+#crossing_training_force_cambrinth: true
+crossing_training_sorcery_room: xxxx
+crossing_training_sorcery:
+  abbrev: drum
+  mana: 70
+training_spells:
+  Augmentation:
+    name: Tailwind
+    abbrev: tw
+    symbiosis: true
+    cast_only_to_train: true
+    mana: 30
+    cambrinth:
+    - 20
+  Warding:
+    name: Veil of Ice
+    abbrev: voi
+    symbiosis: true
+    cast_only_to_train: true
+    mana: 42
+    cambrinth:
+    - 25
+  Utility:
+    name: Ethereal Fissure
+    abbrev: etf
+    symbiosis: true
+    cast_only_to_train: true
+    before:
+    after:
+    #- message: close airy fissure
+      #matches:
+      #- The airy fissure collapses in on itself, winking out of existence.
+      #- What were you referring to?
+      #- There is no way to do that.
+    cast: cast air
+    mana: 46
+    cambrinth:
+    - 15
+
+##################################
+### Crafting and belt settings ###
+##################################
+mark_crafted_goods: true
+engineering_room: *crafting
+outfitting_room: *crafting
+carving_workorder_material_type: bone
+use_own_ingot_type: steel
+alchemy_herb_storage: *back
+herb_container: *back
+deed_own_ingot: true
+workorder_cash_on_hand: 10000
+workorder_min_items: 3
+workorder_max_items: 4
+#Workorder difficulty options are easy, challenging, and hard.
+workorder_diff:
+  tailoring: hard
+  weaponsmithing: hard
+  blacksmithing: challenging
+  carving: challenging
+  remedies: challenging
+  artificing: challenging
+crafting_container: *back
+workorders_repair: false
+# Settings to change the stock materials purchased by Workorders to fulfill orders.
+workorders_materials:
+  fabric_type: burlap
+  wood_type: maple
+  stone_type: alabaster
+  bone_type: wolf
+  metal_type: bronze
+  knit_type: yarn
+
+# Private settings
+deed_storage_container: *storage_4
+
+crafting_training_spells:
+  Utility:
+    abbrev: gaf
+    symbiosis: true
+    mana: 67
+  Warding:
+    abbrev: voi
+    symbiosis: true
+    mana: 67
+  Augmentation:
+    abbrev: ys
+    symbiosis: true
+    mana: 67
+
+forging_tools:
+- forging hammer
+- tongs
+- bellow
+- stirring rod
+- shovel
+- pliers
+- stamp
+
+forging_belt:
+  name: forger's belt
+  items:
+    - stirring rod
+    - forging hammer
+    - bellow
+    - tong
+    - shovel
+
+outfitting_tools:
+- knitting needle
+- sewing needle
+- yardstick
+- awl
+- stamp
+- scissors
+- slickstone
+- hide scraper
+
+outfitting_belt:
+  name: tailor's belt
+  items:
+    - sewing needle
+    - yardstick
+    - knitting needle
+    - awl
+    - hide scraper
+
+shaping_tools:
+#- carving knife
+#- shaper
+- drawknife
+- rasp
+- curved saw
+- stamp
+
+carving_tools:
+- rasp
+- rifflers
+- bone saw
+- chisels
+- scissors
+- stamp
+
+engineering_belt:
+  name: engineer's belt
+  items:
+    - rasp
+    - rifflers
+    - bone saw
+    - chisels
+    - curved saw
+
+enchanting_tools:
+- burin
+- brazier
+- fount
+- fey-bone rod
+- augmentation loop
+- stamp
+
+enchanting_belt:
+  name: tailor's belt
+  items:
+    - burin
+    - brazier
+    - fount
+    - fey-bone rod
+    - augmentation loop
+
+###########################
+### Training/safe rooms ###
+###########################
+enchanting_room: *training_room
+training_rooms:
+- *training_room
+- *my_safe_room
+
+# Athletic trainer - a dark climbing rope woven with strangely glowing threads
+have_climbing_rope: true
+
+# Appraisal settings
+appraisal_training:
+- gear
+- art
+- pouches
+
+#########################
+### Lockpick settings ###
+#########################
+use_lockpick_ring: &use_lockpick_ring true
+lockpick_container: &lockpick_container lockpick case
+box_loot_limit: 15
+box_hunt_minimum: 4
+picking_box_source: *lootpouch
+full_pouch_container: *storage_1
+sale_pouches_container: *storage_1
+harvest_traps: false
+picking_pet_box_source: *storage_2 #*storage_vault
+lockpick_type: stout #stout iron #Shard
+stop_pick_on_mindlock: true
+lockpick_dismantle:
+  fire
+#skip_lockpick_ring_refill: true
+gem_pouch_adjective: black
+spare_gem_pouch_container: *shoulder_1
+fill_pouch_with_box: true
+have_training_box: true
+picking_lockbox: training box
+picking_lockbox_container: *storage_2
+
+pick:
+  debug: false
+  tend_own_wounds: true
+  picking_box_sources:
+    - *shoulder_1
+    - *lootpouch
+  trap_blacklist:
+  # - teleport
+  # - concussion
+  trap_greylist: [teleport, shrapnel, shocker, concussion, lightning, boomer]
+  blacklist_container: *storage_3
+  too_hard_container: *storage_3
+  pick_quick_threshold: 2
+  pick_normal_threshold: 4
+  pick_careful_threshold: 6
+  disarm_quick_threshold: 1
+  disarm_normal_threshold: 3
+  disarm_careful_threshold: 5
+  disarm_too_hard_threshold: 8
+
+## consumable boxes will be pulled from your burgle loot_container and should be kept separate from live boxes.
+## list as many as you want - though it will try from the top down.
+consumable_lockboxes:
+- keepsake box
+- jewelry box
+- liquor cabinet
+- arm pouch
+- thigh pouch
+
+############################
+### Safe room and empath ###
+############################
+safe_room: *my_safe_room
+safe_room_id: *empath2_room
+safe_room_empath: *empath1
+safe_room_empaths:
+- name: *empath1
+  id: *empath1_room
+- name: *empath2
+  id: *empath2_room
+saferoom_health_threshold: 15
+safe_room_withdraw_amount: 5_000
+safe_room_keep_bank_amount:
+dump_junk: true
+dump_item_count: 5
+
+use_research: true
+research_skills:
+ - Elemental Magic
+ - Arcana
+ - Utility
+ - Augmentation
+ - Warding
+ #- Sorcery
+
+symbiosis_setting: Resolve
+
+##############################
+### Hunting-buddy settings ###
+##############################
+hunting_buddies_max: 8
+hunting_buddies:
+ - xxxx
+ - xxxx
+ - xxxx
+ - xxxx
+ - xxxx
+ - xxxx
+ - xxxx
+ - xxxx
+ - xxxx
+ - xxxx
+ - xxxx
+ - xxxx
+ - xxxx
+ - xxxx
+ - xxxx
+ - xxxx
+ - xxxx
+ - xxxx
+ - xxxx
+ - xxxx
+ - xxxx
+ - xxxx
+ - xxxx
+ - xxxx
+ - xxxx
+ - xxxx
+ - xxxx
+ - xxxx
+ - xxxx
+
+hunting_nemesis:
+ - xxxx
+ - xxxx
+ - xxxx
+ - xxxx
+ - xxxx
+ - xxxx
+ - xxxx
+ - xxxx
+ - xxxx
+ - xxxx
+ - xxxx
+ - xxxx
+ - xxxx
+ - xxxx
+
+combat_teaching_skill: Parry
+
+######################
+### Favor settings ###
+######################
+favor_god: Meraud
+favor_goal: 152
+favor_orb_rub_frequency: 120
+
+###############################
+### Listen to class setting ###
+###############################
+listen: true
+#listen_observe: true
+
+################################
+### Ignored NPCs             ###
+### Warrior Mages' familiars ###
+### Empath warrior, etc      ###
+################################
+ignored_npcs:
+- owl
+- golds
+- shadowling
+- lynx
+- panther
+- leopard
+- warrior #solemn
+
+exp_timers:
+  #First Aid: 400
+  #Locksmithing: 600
+  #Thievery: 600
+  Attunement: 120
+  Utility: 240
+  Augmentation: 240
+
+#######################
+### Mining settings ###
+#######################
+mines_to_mine:
+- wicked_burrow
+- wicked_burrow_climbing
+- stone_clan
+- waterfall
+- warklins
+- abandoned_mine
+- breech_tunnels
+#- breech_tunnels2
+- dark_tunnels
+#- safari
+- ice_caves
+- ice_caves_adanf
+- glass_cavern
+- abandoned_tunnels
+#- sea_caves
+- kradhren_caverns
+#mining_buddy_mine_every_room: true
+mining_buddy_vein_list:
+# common
+- Covellite
+- Lead
+- Tin
+- Silver
+# alchemy
+- Electrum
+- Kadepa
+- Muracite
+- Niello
+# - Niniam
+- Orichalcum
+# forging
+- Aldamdin
+- Animite
+- Audrualm
+- Damite
+- Darkstone
+- Glaes
+- Haledroth
+- Haralun
+- Icesteel
+- Indurium
+- Kertig
+- Kiralan
+- Lumium
+- Platinum
+- Quelium
+- Silversteel
+- Telothian
+- Tyrium
+- Vardite
+- Yellow gold
+# engineering
+# common
+# - Obsidian
+# - Quartzite
+# rare
+- Anjisis
+- Belzune
+- Blackwater jet
+- Diamondique
+- Felstone
+- Fulginode
+- Senci
+- Xenomite
+mine_while_training: true
+
+########################
+###Forestry settings ###
+########################
+forests_to_chop:
+- neg_to_kaerna
+- cougars
+- dragoon_camp
+- wilds_and_reavers
+- blood_dryads
+- twisted_dryads
+- road_to_shard
+- undergondola_river
+- undergondola_leucro
+- adanf_woods
+- darkling_woods
+- mistwood
+#lumber_buddy_chop_every_room: true
+lumber_implement: hatchet
+lumber_while_training: true
+lumber_buddy_tree_list:
+# common
+#- Ash #shortbows
+#- Bamboo # martial
+#- Durian # martial
+#- Mahogany # martial
+#- Mangrove #martial, shortbows
+#- Maple #longbows
+- Sandalwood #Composite
+# rare
+- Adder # Alterations
+- Aformosia # Alterations
+- Albarco # shortbow
+- Alerce # Alterations
+#- Avodire # composite
+- Azurelle # longbows
+- Bloodwood # longbows, shortbows
+#- Bocote # martial
+#- Cherry # longbows
+- Copperwood # longbows
+#- Crabwood # martial
+- Darkspine # martial
+- Diamondwood # martial
+- Dragonwood # alterations
+- E'erdream # ???
+- Felwood # martial, shortbows, composite
+- Finivire # all bows
+- Glitvire # ???
+#- Gloomwood # ???
+- Goldwood # longbows, shortbows
+#- Greenheart # martial
+#- Hickory # martial, composite
+#- Ilomba # Alterations
+#- Iroko # Alterations
+#- Ironwood #martial
+#- Kapok # alterations # have lots
+#- Lelori #Composite
+#- Macawood #alterations
+- Mistwood # longbow, shortbow
+#- Osage # longbows
+#- Ramin # longbows
+#- Redwood # alterations
+#- Rockwood # martial
+#- Rosewood # longbows
+- Shadowbark # ???
+- Silverwood # shortbows, composite bows
+- Smokewood # alterations
+#- Tamarak # alterations
+- Tamboti # ???
+#- Yew # Longbows
+###########################
+
+# Textbooks/First Aid charts
+textbook: true
+textbook_type: codex
+
+#forage_item: grass
+braid_item: grass
+
+######################
+### Scroll section ###
+######################
+custom_scrolls:
+- heart-shaped scroll
+- yellow scroll
+- dubiously scroll
+- crinkled scroll
+- icy scroll
+- bright scroll
+- green scroll
+- pristine scroll
+- rainbow-hued scroll
+- paper scroll
+- large ostracon
+- crimson parchment
+
+discard_scrolls:
+- Burden
+- Dispel
+- Ease Burden
+- Gauge Flow
+- Imbue
+- Lay Ward
+#- Manifest Force
+#- Seal Cambrinth
+- Strange Arrow
+- Absolution
+
+#######################
+### Repair settings ###
+#######################
+skip_repair: false
+repair_timer: 86400 #10800 # Repair once every 3 hours. #86400 # Repair once every 24 hours.
+repair_every: .inf # Infinity or 1, 2, whatever hunts
+repair_withdrawal_amount: 60_000
+# Which item(s) to appraise that if
+# any of their conditions are at or below
+# the heuristic threshold then run crossing-repair.
+# Shields and/or parry sticks are good choices.
+# Use this repair scheduling option to only
+# try to repair all your gear if some key items show wear and tear.
+repair_heuristic_gear:
+- demonscale shield
+# - basic stamp
+
+# Specify the condition of your gear listed in `repair_heuristic_gear`
+# for when to run crossing-repair to repair your gear.
+# Define variable but leave value blank to disable this check.
+#
+# --- NO REPAIRS NEEDED ---
+# 10 = in pristine condition
+# --- GEAR IS EFFECTIVE BUT STARTING TO DING UP ---
+#  9 = practically in mint condition
+#  8 = in good condition
+# --- GEAR IS LESS EFFECTIVE BELOW THIS LINE, YOU SHOULD REPAIR ---
+#  7 = rather scuffed up
+#  6 = some minor scratches
+#  5 = a few dents and dings
+#  4 = several unsightly notches
+#  3 = heavily scratched and notched
+#  2 = badly damaged
+#  1 = battered and practically destroyed
+repair_heuristic_threshold: 7
+
+#######################
+### Restock section ###
+#######################
+restock:
+  arrow:
+    name: boar-tusk arrows
+    room: 8263
+    price: 62
+    size: 5
+    stackable: true
+    quantity: 30
+  bolt:
+    name: crossbow bolts
+    room: 8263
+    price: 112
+    size: 15
+    stackable: true
+    quantity: 30
+  #rock:
+  #torch:
+    #name: torch
+    #room: 8265
+    #price: 93
+    #size: 1
+    #stackable: false
+    #quantity: 2
+  #flint:
+    #name: flint
+    #room: 8265
+    #price: 143
+    #size: 1
+    #stackable: false
+    #quantity: 1
+  # GRETZKY THE HERBALIST'S COTTAGE
+  #lujeakave elixir:
+    #hometown: Riverhaven
+    #name: lujeakave elixir
+    #size: 6
+    #stackable: false
+    #room: 15019
+    #price: 870
+    #quantity: 2
+  #eghmok potion:
+    #hometown: Riverhaven
+    #name: eghmok potion
+    #size: 6
+    #stackable: false
+    #room: 15019
+    #price: 720
+    #quantity: 2
+  #aevaes solution:
+    #hometown: Riverhaven
+    #name: aevaes solution
+    #size: 6
+    #stackable: false
+    #room: 15019
+    #price: 740
+    #quantity: 2
+  ammo:
+    hometown: Hibarnhvidar
+    name: smooth rocks
+    room: 12172
+    price: 90
+    size: 30
+    stackable: true
+    quantity: 30 #60
+  Clear Vision:
+    hometown: Shard
+    name: avaes runestone
+    room: 13105
+    price: 4510
+    size: 1
+    stackable: false
+    quantity: 4
+    container: *zill_pouch
+  #Glythtide's Gift:
+    #hometown: Shard
+    #name: axinite runestone
+    #room: 13105
+    #price: 8118
+    #size: 1
+    #stackable: false
+    #quantity: 2
+    #container: *zill_pouch
+  Refresh:
+    hometown: Shard
+    name: quartz runestone
+    room: 13105
+    price: 8118
+    size: 1
+    stackable: false
+    quantity: 6
+    container: *zill_pouch
+  #Shadows:
+    #hometown: Shard
+    #name: azurite runestone
+    #room: 13105
+    #price: 7937
+    #size: 1
+    #stackable: false
+    #quantity: 4
+    #container: *zill_pouch
+  Protection from Evil:
+     hometown: Shard
+     name: topaz runestone
+     room: 13105
+     price: 8569
+     size: 1
+     stackable: false
+     quantity: 6
+     container: *zill_pouch
+  Eagle's Cry:
+    hometown: Shard
+    name: electrum runestone
+    room: 13105
+    price: 8569
+    size: 1
+    stackable: false
+    quantity: 6
+    container: *zill_pouch
+  Bless:
+     hometown: Shard
+     name: elbaite runestone
+     room: 13105
+     price: 1804
+     size: 1
+     stackable: false
+     quantity: 6
+     container: *zill_pouch
+  #torch:
+    #hometown: Shard
+    #name: torch
+    #room: 9747
+    #price: 94
+    #size: 1
+    #stackable: false
+    #quantity: 2
+  #flint:
+    #hometown: Shard
+    #name: flint
+    #room: 9747
+    #price: 34
+    #size: 1
+    #stackable: false
+    #quantity: 1
+
+# held_athletics_items:
+#   - bolt
+
+################
+### T2 Setup ###
+################
+#stop_on_low_threshold: 4
+stop_on_high_threshold: 32
+training_list:
+- skill:
+  - Outdoorsmanship
+  start: 4
+  scripts:
+  - *get2_safe_room
+  - symbiosis
+  - tendme
+  - burg-check # private script
+  #- checkrested # private script
+  - *my_forage_room
+  - outdoorsmanship 30
+- skill:
+  - Athletics
+  start: 10
+  scripts:
+  - release_cyclic
+  - *get2_safe_room
+  - burg-check # private script
+  - *get2_safe_room
+  - transfer-items backpack "zill pouch" runestone
+  #- checkrested # private script
+  - familiar # private script
+  - tendme
+  - athletics max
+- skill:
+  - Defending
+  start: 6
+  scripts:
+  - transfer-items backpack "zill pouch" runestone
+  - *get2_safe_room
+  - tendme
+  - burg-check # private script
+  - tendme
+  #- checkrested # private script
+  - checkfavors
+  - herb-stock
+  - weararmor
+  - *get2_safe_room
+  - buff default
+  - hunting-buddy main
+  - release_cyclic
+  - hunting-buddy boxes
+  - release_cyclic
+  - hunting-buddy FFSFA
+  - release_cyclic
+  - sell-loot
+  - journal
+  - crossing-repair
+  - safe-room
+  - *get2_safe_room
+  - tendme
+  - stack-scrolls backpack
+- skill:
+  - Locksmithing
+  start: 8
+  scripts:
+  - *get2_safe_room
+  - tendme
+  - burg-check # private script
+  - *get2_safe_room
+  - tendme
+  #- invoke-rune "Clear Vision"
+  #- *pick_secondary
+  - locksmithing
+  - safe-room
+- skill:
+  - Skinning
+  start: 6
+  scripts:
+  - *get2_safe_room
+  - tendme
+  - burg-check # private script
+  - *get2_safe_room
+  - tendme
+  - transfer-items backpack "zill pouch" runestone
+  #- checkrested # private script
+  - checkfavors
+  - herb-stock
+  - weararmor
+  - hunting-buddy drakes
+  - release_cyclic
+  - sell-loot
+  - journal
+  - crossing-repair
+  - safe-room
+  - *get2_safe_room
+#- skill:
+  #- Targeted Magic
+  #start: 4
+  #scripts:
+  #- *get2_safe_room
+  #- tendme
+  #- burg-check # private script
+  #- *get2_safe_room
+  #- tendme
+  #- transfer-items backpack "zill pouch" runestone
+  ##- checkrested # private script
+  #- checkfavors
+  #- herb-stock
+  #- weararmor
+  #- hunting-buddy TM
+  #- release_cyclic
+  #- sell-loot
+  #- journal
+  #- crossing-repair
+  #- safe-room
+  #- *get2_safe_room
+- skill:
+  - Forging
+  - Outfitting
+  - Enchanting
+  start: 2
+  scripts:
+  - *get2_safe_room
+  - tendme
+  - burg-check # private script
+  #- checkrested # private script
+  - makesteel 5 m
+  - workorders weaponsmithing
+  - deeditems # private script https://pastebin.com/1tbVxwwP
+  - workorders tailoring
+  - workorders artificing
+  - smelt-deeds steel
+  - deeditems # private script https://pastebin.com/1tbVxwwP
+- skill:
+  - First Aid
+  start: 4
+  scripts:
+  # - checkrested # private script
+  - *get2_safe_room
+  - tendme
+  - burg-check # private script
+  - *get2_safe_room
+  - weararmor
+  - buff farm
+  - hunting-buddy FFSFA
+  # - iceroadfa # private script
+- skill:
+  - Scholarship
+  start: 35
+  scripts:
+  - *get2_safe_room
+  - tendme
+  - burg-check # private script
+  # - checkrested # private script
+  - sigilscholarship
+  # - sigil-buddy # old
+  # new sigil script. Probably will make a small script until multiple are in main script
+  # - sigilharvest crossing decay 15 20
+  # - sigilharvest crossing paradox 15 20
+  # - sigilharvest crossing metamorphosis 15 20
+  # - sigilharvest crossing antipode 15 20
+  # - sigilharvest crossing ascension 15 20
+
+# Scripts to run after *controlled* shutdown of T2
+t2_after_shutdown:
+  - release_cyclic
+  - safe-room
+  - sell-loot
+  - *get2_safe_room
+
+#integrate_shit_list_with_textsubs: true
+
+##########################
+### Tarantula settings ###
+##########################
+tarantula_noun: tarantula
+tarantula_debug: false  #This is only necessary if you want it true.  Script defaults to false.
+
+tarantula:
+  Armor:
+    combat:
+    - Chain Armor
+    - Shield Usage
+    - Defending
+  Weapon:
+    combat:
+    - Melee Mastery
+    - Missile Mastery
+  Magic:
+    combat:
+    - Utility
+    non_combat:
+    - Sorcery
+  Survival:
+    combat:
+    - Evasion
+    non_combat:
+    - Perception
+  Lore:
+    non_combat:
+    - Appraisal
+    - Performance
+    - Scholarship
+
+tarantula_excluded_skills:
+  - Forging
+  - Outfitting
+  - Alchemy
+  - Enchanting
+  - Engineering
+  - Slings
+  - Bow
+  - Crossbow
+  - Thievery
+  - First Aid
+  - Stealth
+  - Locksmithing
+  - Targeted Magic
+  - Thievery
+  - Skinning
+  - Athletics
+
+#######################
+### Burgle settings ###
+#######################
+burgle_settings:
+  room: *my_safe_room
+  entry_type: lockpick
+  use_lockpick_ring: *use_lockpick_ring
+  lockpick_container: *lockpick_container
+  max_search_count: 2
+  loot: pawn
+  loot_container: *storage_2 #*storage_vault
+  retry: false
+  item_whitelist:
+    #- witch ball
+    - memory orb
+    - blunt-tipped bolts
+    - blunt-tipped arrows
+    - blunt stones
+    - worn book
+    - small telescope
+    - keepsake box
+    - lamp
+    - jewelry box
+    - liquor cabinet
+
+##################
+classes_to_teach:
+  - Targeted Magic
+  - Large Edged
+  - Parry
+  - Defending
+  - Locksmithing
+
+#####################
+### Herbs section ###
+#####################
+combat_trainer_use_remedies: false
+combat_trainer_herbs_allowhands: true
+herb_textsubs: true
+#This section is for the restocking of herbs with herbstock
+#It will add items to your inventory, and some herbs are not stackable
+herbs:
+  #  MAURIGAS BOTANICALS
+    jadice_flower:
+      name: jadice flower
+      size: 6
+      stackable: true
+      room: 8259
+      price: 812
+      quantity: 12
+    plovik_leaf:
+      name: plovik leaf
+      size: 6
+      stackable: true
+      room: 8259
+      price: 812
+      quantity: 12
+    nilos_salve:
+      name: nilos salve
+      size: 6
+      stackable: true
+      room: 8259
+      price: 812
+      quantity: 12
+    hulnik_grass:
+      name: hulnik grass
+      size: 6
+      stackable: true
+      room: 8259
+      price: 812
+      quantity: 12
+    nemoih_root:
+      name: nemoih root
+      size: 6
+      stackable: true
+      room: 8259
+      price: 875
+      quantity: 12
+    georin_salve:
+      name: georin salve
+      size: 6
+      stackable: true
+      room: 8259
+      price: 875
+      quantity: 12
+    sufil_sap:
+      name: sufil sap
+      size: 6
+      stackable: true
+      room: 8259
+      price: 875
+      quantity: 12
+    yelith_root:
+      name: yelith root
+      size: 6
+      stackable: false
+      room: 8259
+      price: 937
+      quantity: 12
+    ithor_potion:
+      name: ithor potion
+      size: 6
+      stackable: true
+      room: 8259
+      price: 937
+      quantity: 12
+    muljin_sap:
+      name: muljin sap
+      size: 6
+      stackable: true
+      room: 8259
+      price: 937
+      quantity: 12
+    junliar_stem:
+      name: junliar stem
+      size: 6
+      stackable: true
+      room: 8259
+      price: 937
+      quantity: 12
+    blocil_potion:
+      name: blocil potion
+      size: 6
+      stackable: false
+      room: 8259
+      price: 937
+      quantity: 12
+    riolur_leaf:
+      name: riolur leaf
+      size: 6
+      stackable: true
+      room: 8259
+      price: 1000
+      quantity: 12
+
+  #  MIDWIFE NESSAS COTTAGE
+    qun_pollen:
+      name: qun pollen
+      size: 6
+      stackable: true
+      room: 1898
+      price: 500
+      quantity: 12
+    genich_stem:
+      name: genich stem
+      size: 6
+      stackable: false
+      room: 1898
+      price: 500
+      quantity: 12
+    nuloe_stem:
+      name: nuloe stem
+      size: 6
+      stackable: true
+      room: 1898
+      price: 500
+      quantity: 12
+    cebi_root:
+      name: cebi root
+      size: 6
+      stackable: true
+      room: 1898
+      price: 625
+      quantity: 12
+    hulij_elixir:
+      name: hulij elixir
+      size: 6
+      stackable: false
+      room: 1898
+      price: 563
+      quantity: 12
+    hisan_salve:
+      name: hisan salve
+      size: 6
+      stackable: true
+      room: 1898
+      price: 625
+      quantity: 12
+    jadice_pollen:
+      name: jadice pollen
+      size: 6
+      stackable: true
+      room: 1898
+      price: 500
+      quantity: 12
+    ojhenik_potion:
+      name: ojhenik potion
+      size: 6
+      stackable: false
+      room: 1898
+      price: 562
+      quantity: 12
+  #GRETZKY THE HERBALIST'S COTTAGE
+    lujeakave_elixir:
+      hometown: Riverhaven
+      name: lujeakave elixir
+      size: 6
+      stackable: false
+      room: 15019
+      price: 870
+      quantity: 12
+    eghmok_potion:
+      hometown: Riverhaven
+      name: eghmok potion
+      size: 6
+      stackable: false
+      room: 15019
+      price: 720
+      quantity: 2
+    aevaes_solution:
+      hometown: Riverhaven
+      name: aevaes solution
+      size: 6
+      stackable: false
+      room: 15019
+      price: 740
+      quantity: 2
+
+###########################
+### Makeitrain settings ###
+###########################
+pirp_list:
+- xxxx
+- xxxx
+- xxxx
+- xxxx
+- xxxx
+- xxxx
+- xxxx
+- xxxx
+- xxxx
+- xxxx
+- xxxx
+- xxxx
+- xxxx
+- xxxx
+- xxxx
+- xxxx
+- xxxx
+- xxxx
+- xxxx
+- xxxx
+- xxxx
+- xxxx
+
+# TextSubs
+private_textsubs:
+  # old text: new text
+  #xxxx: xxxx!

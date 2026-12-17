@@ -1,0 +1,864 @@
+### 10/27/24 - New and Reorganized Categories. Regex condensed entries. New items added.
+### Note: The categories that have the '_nouns' suffix populate same-named categories without the suffix.
+### So "clothing" and "clothing_nouns" will overlap and both populate the "clothing" list.
+### The '_nouns' sections are the end of the file.
+###
+### Items not caught in the _nouns categories correctly can be added into their counterparts. 
+### The easiest way for sorter to catch it seems to be, for example:
+### Text 		a perfectly smooth sphere of blued moonsilver
+### Regex		(perfectly.)?smooth sphere(.of)?(.blued)?(.moonsilver)?
+appearance:
+- pair of slender silver bands
+- warped glass vial
+- peacock blue beard glitter
+- small ebony wardrobe(.carved with a whimsical design of dancing fae)?
+- small Seed(.of)?(.Entropy)?(.wrought)?(.from)?(.purple gold)?
+- trio of multihued moons
+music:
+- zills
+- cowbell
+- chamois cloth
+pilgrim badge:
+- pilgrim\'s badge
+### GEAR ###
+gear - armour:
+- contoured demonscale mask darkened
+- tapered demonscale helm(.darkened)?(. to a deep abyssal black)?
+- sleek shirt(.embroidered with writhing tel'athi vipers)?
+gear - brawling:
+- animite shackle
+- Dwarven iron bracer
+- handwraps
+- forearm wrap
+- footwraps
+- hand claws
+- parry stick
+- (?:elbow|knee) (?:blades|wraps|spikes)
+- knuckles
+- knuckleguards
+- stomping boots
+- reinforced leather armguard(.with blackened steel riveting)?
+gear - shield:
+- dented pot lid(.dappled with scorch marks)?
+gear - weapon:
+- farmer's hand sickle(.composed of iron)?
+- darkstone longsword(.trailing wraith-bone ringlets)?(.from the pommel)?
+### CLOTHING ###
+clothing:
+- cuffed oilcloth boots bound by wide ties
+- Katamba\-black dergatine odaj.*
+- scorched leather beard guard
+- fitted shirt(.of)?(.celadon)?(.Elven)?(.wool)?(.buttoned)?(.with)?(.silver)?
+clothing - hiders:
+- heavily stained alchemist's robe
+clothing - skates:
+- skates
+clothing - wings:
+- .*wings.*
+### CONTAINERS ###
+container:
+- .*dergatine backpack enmeshed
+- shimmery cloth-of-gold gamebag
+- dark encompassing shadows of twilight dreamweave
+- (?:farmer's|brewer's|multi-strapped|doeskin) carryall
+container - autolooter:
+- loot(?:sack|pouch|belt|bag)
+- jadeleaf satchel
+- ankle purse
+- lotusweave bag
+- spidersilk clutch
+- pearlescent shagreen belt bag
+container - hold anything:
+- mottled green leather weapon harness
+- abyssal black thigh bag
+- spidersilk hip pouch
+- Elven wool thigh pouch
+container - vault storage:
+- (?:bottom|middle|top) drawer
+- brass hook
+- steel wire rack
+- (?:small|large) shelf
+### CONTAINER - STACKERS ###
+stacker - crafting:
+- torch cluster bundled
+- rough burlap pouch(.painted with a basalt runestone)?
+stacker - dirt:
+- (scruffy.)?jadeleaf(.arm)?.pouch(.with an acenite clasp)?
+- soft suede (?:pouch|pouch with knotted vine cords)
+- sleek moonsilk thigh bag(.with a tursa buckle)?
+- polished ebony pillbox(.with a fine silver chain)?
+- stained leather bag(.with fraying cord straps)?
+stacker - herbs:
+- (?:foraging|herb(al)?).(?:apron|case|pouch)
+stacker - lockpicks:
+- lockpick (?:ring|wristcuff)
+- wavy.*spiral
+stacker - scrolls:
+- abyssal-black codex
+- petite dark blue tome
+- poke .*
+- booklet
+- carmine codex
+- scroll case
+- papers
+- folio
+- folio graced
+- faceted crystal-bound tome boasting a rainbow sapphire dragon
+- yellow notebook
+- worn book
+- eventide-hued tome boldly
+- compact scroll folio shaded slate grey
+- (?:gold swirled|swirled|slim sluagh-hide) codex
+- stormy grey scroll case(.composed of matte thornweave)?
+- star-streaked midnight black sack fastened with an obsidian murder crow
+### CRAFTING ###
+crafting - general:
+- waist strap(.for a crafting instruction book)?
+- laborer's drab cotton odaj
+- forger's belt
+- toolbelt
+- packet of deed claim forms
+- instructions
+- arrow flights?
+- backer
+- backing
+- borax flux
+- bow string
+- cleaning cloth
+- cloth padding
+- cotton thread
+- deed register
+- flask of oil
+- grain alcohol
+- haft
+- leather cord
+- leather strips?
+- mechanisms
+- packet
+- salts
+- stamp
+- tanning lotion
+- tool catalog
+- totem
+- water
+- basic runestone
+- (?:burlap|cotton|linen|silk|wool) cloth
+- lumber
+- (?:Adder|Aesetani applewood|Aformosia|Albarco|Alder|Alerce|Apple|Ash|Aspen|Avodire|Azurelle|Balsa|Bamboo|Birch|Bloodwood|Bocote|Cedar|Cherry|Copperwood|Crabwood|Cypress|Darkspine|Diamondwood|Dragonwood|Durian|Ebony|E'erdream|Elm|Felwood|Finivire|Fir|Glitvire|Gloomwood|Goldwood|Greenheart|Hemlock|Hickory|Ilomba|Iroko|Ironwood|Kapok|Larch|Lelori|Lirisan|Macawood|Mahogany|Mangrove|Maple|Mistwood|Moabi|Oak|Osage|Pine|Ramin|Redwood|Rockwood|Rosewood|Sandalwood|Shadowbark|Silverwood|Smokewood|Spruce|Tamarak|Tamboti|Teak|Walnut|Willow|Yew|Zingana) (?:stick|branch|limb|log)
+- bone
+- (?:Alabaster|Andesite|Anjisis|Basalt|Belzune|Blackwater jet|Breccia|Diamondique|Dolomite|Felstone|Fulginode|Gabbro|Granite|Jade|Limestone|Marble|Obsidian|Onyx|Pumice|Quartzite|Sandstone|Schist|Senci|Serpentine|Soapstone|Travertine|Xenomite) (?:rocks|rock|stone|boulder|pebble)
+- ingot
+- yarn
+crafting - alchemy tools:
+- alchemy work order logbook
+- large.*bowl
+- mortar
+- pestle
+- mixing (?:bowl|stick)
+- sieve
+- heavy cauldron
+crafting - enchanting tools:
+- brazier
+- burin
+- enchanting work order logbook
+- fount
+- imbue.* rod
+- imbue.*rod
+- loop
+- sigil (?:tome|book|volume)
+- sigil-.*
+- large.*tome
+crafting - engineering tools:
+- bone saw
+- carving knife
+- chisels
+- clamps
+- drawknife
+- engineering work order logbook
+- metal clamps?
+- rasp
+- rifflers
+- tinker's tools
+- woodcutting saw
+- wood glue
+- wood shaper
+- wood stain
+crafting - forging tools:
+- (?:aldamdin|audrualm|ball-peen|Blacksmith's|cross-peen|damite|diagonal-peen|forging|straight-peen|Silversteel-faced|tomiek|silversteel) (?:hammer|mallet)
+- (?:Aldamdin|curved|damite|Glaes-edged|Kertig|square|tapered|Tomiek|triple-fluted|Tyrium|wide).*shovel
+- bellows
+- forging work order logbook
+- pliers
+- stirring rod
+- tongs
+- wire brush
+crafting - outfitting tools:
+- awl
+- hide scraper
+- knitting needles
+- outfitting work order logbook
+- pins
+- sewing needles
+- scissors
+- slickstone
+- yardstick
+- distaff
+- small darkened blade
+### ESTATE HOLDER AND HOUSE ###
+estate holder:
+- (?:bank|vault|darkened leather).book
+- platinum sigil
+estate holder - home and furniture:
+- miniature hay bale
+- pair of iron sconces
+- furniture voucher
+- circle
+- decorative volcanic rocks
+- windchime
+- pile
+- pillow
+- pile of clay limbs
+- garland of gaethzen orbs
+- furniture voucher
+### MAGICAL ###
+magical:
+- glass egg
+- glass octahedron
+- glowing starstone
+- potency crystal
+- infuser stone
+- dark leather wallet
+- oily sea-green potion
+- .*wand.*
+- dried gourd rattle
+- rose-colored vial
+- golden bangle
+- worm charm
+- sanguine-stained verdant heart
+magical - cambrinth:
+- .*cambrinth.*
+- sturdy belt(.dangling thirty-nine cambrinth disks)?
+- ^armband(.displaying an array of cambrinth lotus flowers)?
+- dusty traveler's backpack
+- rugged fractalline hip pouch
+- plain homespun arm pouch
+- tattered aubergine robe(.covered in cambrinth\-beaded symbols)?
+magical - food generator:
+- ^yellow pouch(.embroidered with many ears of corn)?
+- ^red pouch(.embroidered with a pork chop)?
+- brightly painted box(.with many happy\-looking animals)?
+magical - gaethzen:
+- .*gaethzen.*
+- shielded gaethzen lantern
+magical - ritual focus:
+- tyrium Elemental Dragon(.with eyes of lightning amethyst)?
+- ka'hurst havri'negh emblem(.inlaid with an intricate geometric design)?
+- (flat)?(.rosewood)?.effigy pipe(.ornamented by a small plump animal)?
+- lifelike anatomical heart(.carved from bloodmist garnet)?
+- vela'tohr plant lifesculpted
+- wizened Life Dragon(.carved from verdant lirisan)?
+- platinum triquetra(.interlaced with a circle of blue gold)?
+- brooch.(of knotted brass)?(.accented with malachite and rose quartz)?
+- fine necklace(.of golden discs interspersed between lapis lazuli shapes)?
+- wooden toy soldier(.holding an abnormally large shield)?
+- (clockwork.)?armillary sphere(.with golden rings)?
+- howling wolf(.carved from eventide moonstone)?
+- nightfire opal charm inscribed with a simple moon
+- pallid ouroboros ring(.carved from dreamstone)?
+- obsidian-tipped arrow(.with a broken shaft)?
+- small bronze compass(.etched with a series of circular sigils)?
+- double ouroboros amulet(.carved from dreamstone)?
+### MATERIALS ###
+material:
+- (?:fibrous|tiny).*icon of.*(strands)?
+- chunk of.*
+material - alteration:
+- windsteel (?:boulder|clump)
+- spiritwood (?:branch|limb)
+- (?:short|long|massive) plank
+- perfectly smooth sphere
+- (perfectly.)?smooth sphere(.of)?(.blued)?(.moonsilver)?
+- (blued.)?moonsilver sphere
+material - cassava:
+- cassava root cradled
+- cassava
+material - chakrel:
+- .*chakrel.*
+material - soulstone:
+- soulstone
+- palladium war (?:belt|belt set with a central soulstone)
+- braided diamond-hide (?:baldric| baldric with a soulstone and animite buckle)
+### TOYS & FLUFF ###
+toy:
+- abacus
+- dark chocolate\-hued dream pillow
+- shiny green togball(.embellished with iridescent gold ink)?
+toy - collectibles:
+- cards?
+- dira
+toy - doll:
+- \bdoll\b
+- roly\-poly dragon doll(.wearing a fuzzy red hat)?
+toy - fire and smoke:
+- (?:black|dark piece of polished) flint
+- goatskin pouch
+- tobacco pouch
+toy - writing:
+- quill
+- (?:writing|companion).slate
+toy - pet:
+- assassin bug
+- beetle
+- birdeater
+- centipede
+- lizard
+- mantis
+- scorpion
+- spider
+- tarantula
+- wheel bug
+- woodlouse hunter
+- soft woven sack
+- glittery\s.*\sblob(.formed from fine silky sand)?
+### TRAINERS ###
+trainer:
+- (?:keepsake|training|jewelry) box
+- weave climbing rope
+- dark leather pouch
+- .*liquor cabinet
+- sanowret crystal
+trainer - textbooks:
+- textbook
+- gilded guidebook
+- battered field guide(.with a worn leather cover)?
+- glossy black leather textbook with gold script on the front
+- massive codex
+- black and gold swirled codex crafted from wood
+- carmine codex featuring a stitched cover
+- large square atlas
+- simple blue compendium
+### VALUABLE ###
+valuable:
+- bloodscrip
+- boarding pass
+- coins?
+- concise contract
+- dueling slip
+- map
+- memory orb
+- note
+- package
+- pass
+- permit
+- profile
+- sealed writ
+- Su Helmas contract
+- mirror-finish memory orb of polished telothian
+valuable - collection pieces:
+- (?:moonsilver|platinum) chain
+- unembellished ring
+- (?:ruby|onyx|sapphire) chunk
+- (?:heavy|long|curved|short) (?:blade|handle|pommel)
+- (?:large|medium|small) (?:cover|grip|rim)
+- star-streaked midnight black (?:sack|sack fastened with an obsidian murder crow)
+valuable - gem pouch:
+- gem pouch
+valuable - rare gems:
+- Amlothite
+- Cloudstone
+- Dawgolite
+- Durgauldite
+- Elanthite
+- Er'qutrite
+- Estrildite
+- Grazhite
+- Hav'roth's Ambrosia
+- Ismenite
+- Katambite
+- Merewaldite
+- Penhetite
+- Sphere of polished coral banded with sunrise hues
+- Syrin's heart
+- Szeldite
+- Verenite
+- Xibarite
+- Yavasite
+- Yoakenite
+- pure .* tarina
+- (?:Dragonvein|Fire|Inkdrop|Mountain|Plumed) agate
+- (?:Orchid|Viperscale) alexandrite
+- (?:Dragonfire|Dragon's blood|Drake's heart) amber
+- (?:Lightning|Violet's Heart) amethyst
+- Tiger lily carnelian
+- (?:Chaos|Mermaid's) chalcedony
+- Volcano's Heart citrine
+- Imperial coral
+- (?:Black assassin's|Black|Blue|Champagne|Dalterein|Fortune's Star|Huntress|Lilac|Midnight|Molten\-core|Night|Ocean's Heart|Pink|Red|Royal star|Scorpion|Sea|Smoky|White) diamond
+- (?:Absinthe|Bearclaw|Crimson|Glacier|Ilithi|Nature's Canopy|Ocean's Deep|Red|Scarlet|Shadow|Siato star|Spring|Taisidon|Winter) emerald
+- (?:Bloodmist|Demantoid|Forest's Heart|Nimbus|Plum|Taisidon sunset) garnet
+- Bleeding heart jade
+- (?:Autumn|Forest fire|Ocean|Spiderweb|Sunstar|Wild Horse) jasper
+- (?:Blackwater|Riverhaven) jet
+- Hekemhhg lazuli
+- Eventide moonstone
+- (?:Grazhir's|Midnight) onyx
+- (?:Aurora|Black|Cherry|Chocolate|Dendritic|Draconic|Dragon Fire|Firesilk|Flame|Frost Flare|Frost|Frostfire|Frostflare|Nightfire|Sky|Sunset|Water|Winter) opal
+- (?:Baroque|Dafora|Damaryn|Damilyo|Ebon Jackal's Heart|Fang|Fire|Frost|Geshi|Idopun|Moon|Pitch|Taisidonian|Talan) pearl
+- (?:Blood|Cloud|Conquerer's|Dragon's Blood|Dragon's Eye|Dragon's Heart|Gemfire|Grapefruit|Imperial|Merlot|Midnight|Moonspun|Serpent's Heart|Smoke|Star|Starlight|Teiro's Hate|Vengeance) ruby
+- (?:Crimson|Dalaeji black|Dragon's scale|Drogor's Wrath|Duskbloom|Elamiri|Eluned's tear|Haze|Ice|Idon's|Imperial|Lotus Flower|Mermaid's Tear|Musparan Gold|Phantom|Rainbow|Serpent's head|Shrike's Eye|Star|Summer's Heart|Tempest|Twilight|Viper's eye|Zoluren White) sapphire
+- (?:Dusk|Katamba|Unicorn|Zenith) spinel
+- (?:Fire Maiden topaz|Golden|Imperial|Lava|Lion's Heart|Mystic|Saffron|Smoky|Starfire|Stormfire|Stormheart|Xibar|Zoluren Royal) topaz
+- (?:Aurora|Reshalian|Seastar|Vela'tohr|Watermelon) tourmaline
+- (?:Jungle|Cloud) turquoise
+
+### GENERAL ###
+herbs:
+- blocil berries
+- (?:blue|hisan|jadice|red) flower
+- (?:georin|hulnik|nilos) grass
+- (?:aevaes|aloe|hulij|plovik|riolur) leaves
+- (?:belradi|eghmok) moss
+- (?:jadice|qun) pollen
+- (?:cebi|ithor|lujeakave|nemoih|ojhenik|yelith) root
+- (?:dioica|muljin|sufil) sap
+- (?:genich|junliar|nuloe) stem
+- seolarn weed
+- (?:dried|crushed) aevaes
+- (?:dried|crushed) aloe
+- (?:dried|crushed) belradi
+- (?:dried|crushed) blocil
+- (?:dried|crushed) blue flowers?
+- (?:dried|crushed) cebi
+- (?:dried|crushed) dioica
+- (?:dried|crushed) eghmok
+- (?:dried|crushed) genich
+- (?:dried|crushed) georin
+- (?:dried|crushed) hisan
+- (?:dried|crushed) hulij
+- (?:dried|crushed) hulnik
+- (?:dried|crushed) ithor
+- (?:dried|crushed) jadice
+- (?:dried|crushed) junliar
+- (?:dried|crushed) lujeakave
+- (?:dried|crushed) muljin
+- (?:dried|crushed) nemoih
+- (?:dried|crushed) nilos
+- (?:dried|crushed) nuloe
+- (?:dried|crushed) ojhenik
+- (?:dried|crushed) plovik
+- (?:dried|crushed) qun
+- (?:dried|crushed) red flowers?
+- (?:dried|crushed) riolur
+- (?:dried|crushed) seolarn
+- (?:dried|crushed) sufil
+- (?:dried|crushed) yelith
+ammunition_nouns:
+- bolts?
+- arrows?
+- rocks?
+- (?:balanced|elongated|smooth) .* stones?
+- blowgun darts?
+- blunt(-tipped)?\s(stone|arrow|bolt)s?
+- frost-white shards?
+gear - armour_nouns:
+- armet
+- armor
+- aventail
+- balaclava
+- bascinet
+- breastplate
+- chain mail
+- chain shirt
+- cowl
+- double chain
+- double leather
+- doublet
+- fauld
+- full plate
+- gauntlets
+- gloves
+- greathelm
+- greaves
+- half plate
+- hauberk
+- helm
+- jerkin
+- leathers
+- legguards
+- mantlet
+- mask
+- battle odaj
+- plate
+- robes
+- tasset
+- vambraces
+appearance_nouns:
+- brush
+- comb
+- mirror
+box_nouns:
+- coffer
+- strongbox
+- chest
+- caddy
+- trunk
+- casket
+- skippet
+- crate
+- \bbox\b
+clothing_nouns:
+- alpargatas
+- alb
+- apron
+- armband
+- ascot
+- ashcloak
+- aumusse
+- balac
+- baldric
+- ballgown
+- bandana
+- bloomers
+- blouse
+- boa
+- bodice
+- bodysuit
+- boots
+- bowtie
+- belt
+- beret
+- bilaud
+- blindfold
+- boutonniere
+- brace pad
+- breeches
+- britches
+- brogans
+- burnoose
+- bustier
+- cap
+- cape
+- cassock
+- catils
+- chemise
+- cheongsam
+- chola top
+- cloak
+- clogs
+- coat
+- walking coat finely
+- coinec
+- corsage
+- costume
+- cowl
+- cravat
+- crown
+- cufflinks
+- cyclas
+- doublet
+- dress
+- ears
+- eyepatch
+- fedora
+- frock
+- galoshes
+- gamantang
+- garland
+- garter
+- gerri
+- gloves
+- goggles
+- gown
+- greatcloak
+- greatcloak accented down
+- greatkilt
+- hat
+- headband
+- headdress
+- headscarf
+- hood
+- ilalish
+- jacket
+- jersey
+- jumper
+- kerchief
+- kilt
+- kimono
+- kirtle
+- knickers
+- leggings
+- loincloth
+- longcoat
+- mantle
+- mask
+- moccasins
+- mules
+- mra'sin
+- nightgown
+- odaj
+- outfit
+- overalls
+- overcoat
+- pantaloons
+- pants
+- pinafore
+- poncho
+- Pr'mra'sin
+- Pr'ysin
+- prayer beads
+- rantija
+- ribbon
+- robe
+- ruven
+- sandals
+- sarong
+- sash
+- scarf
+- shawl
+- shift
+- shirt
+- shoes
+- shroud
+- skirt
+- skullcap
+- sleeves
+- slippers
+- sochi
+- socks
+- spats
+- spectacles
+- stockings
+- stole
+- sunbonnet
+- sundress
+- surcoat
+- suspenders
+- tabard
+- tailcoat
+- tail drape
+- tartan tam
+- tunic
+- turban
+- tutu
+- trews
+- tricorn
+- trousers
+- heavy golden stitching
+- uaro's'sugi
+- uuzhal
+- veil
+- vest
+- waistcoat
+- wig
+- wings
+container_nouns:
+- arca
+- back(?:pack|tube)
+- \bbags?\b
+- baldric
+- barrel
+- basket
+- bottle gourd
+- bowcase
+- bundle
+- carryall
+- carton
+- \bcase\b
+- cauldron
+- chest
+- container
+- duffel
+- feedbag
+- game-bag
+- gearbag
+- harness
+- haversack
+- humidor
+- \bkit\b
+- knapsack
+- lootsack
+- moneybelt
+- \bpack\b
+- pannier
+- pillowcase
+- pouch
+- purse
+- quiver
+- rucksack
+- rugursora
+- \bsack\b
+- saddlebag
+- satchel
+- scabbard
+- sheath
+- sidebag
+- skillet
+- toolbag
+- toolbox
+- \btote\b
+- wallet
+- workbag
+jewelry_nouns:
+- amulet
+- anklet
+- badge
+- band
+- barrette
+- bracelet
+- brooch
+- carving
+- charm
+- choker
+- circlet
+- diadem
+- earcuff
+- earrings
+- globe
+- hip-chain
+- locket
+- medallion
+- necklace
+- pendant
+- /(?<!belaying\s)pin/
+- ring
+- /(?<!morning\s)star/
+material_nouns:
+- \bdeed\b
+- \bbar\b
+- \bfragment\b
+- \bnugget\b
+- \bstack\b
+magical - runestone_nouns:
+- runestone
+remedies_nouns:
+- (?:salve|ungent|poultices|ointment|potion|tonic|elixir|draught)
+gear - shield_nouns:
+- aegis
+- bamarhliwa
+- buckler
+- greatshield
+- shield
+- sipar
+- targe
+gear - weapon_nouns:
+- military\sfork
+- riste
+- adze
+- axe
+- backsword
+- battlesword
+- belaying pin
+- blackjack
+- blade
+- bludgeon
+- bola
+- boomerang
+- bow
+- broadsword
+- bulhawf
+- cestus
+- claidhmore
+- club
+- crook
+- crossbow
+- crowbill
+- cudgel
+- dagger
+- dagesse
+- dart
+- discus
+- epee
+- espadon
+- estoc
+- falchion
+- fist\-scythe
+- flail
+- flamberge
+- gauche
+- gladius
+- greataxe
+- greatsword
+- ceremonial iron greatsword
+- halberd
+- hammer
+- hammer\-of\-Kai
+- handaxe
+- harpoon
+- hatchet
+- hook\-knife
+- jackblade
+- javelin
+- jeddart\-axe
+- kaskara
+- katana
+- katar
+- khopesh
+- kneecapping stick
+- knife
+- knuckle\-blade
+- knuckle\-duster
+- kris
+- lance
+- langsax
+- light pernach
+- longsword
+- mace
+- machete
+- mattock
+- maul
+- naginata
+- nodachi
+- \bnet\b
+- paingrip
+- pilum
+- pitchfork
+- poignard
+- quarterstaff
+- short\-staff
+- quoit
+- rapier
+- razorpaw
+- runestaff
+- sabre
+- sai
+- scimitar
+- shotel
+- skefne
+- sledgehammer
+- spear
+- spikestar
+- staff
+- sword
+- tachi
+- /throwing (?:blades|star|axe|mallet)s?/
+- tiger\-claw
+- trident
+- troll\-claw
+- voulge
+- wakizashi
+- waraxe
+- warblade
+- whip
+- whip\-blade
+- yierka\-spur
+- yumi
+- foil
+- bulawa
+- cleaver
+- yataghan
+- sapara
+- scramasax
+- warlance
+- sling
+- shrike
+- cinquedea
+- claymore
+- cane
+- pike
+- longbow
+- shortbow
+- cutlass
+- morning star
+- pasabas
+- hhr\'ata
+- nightstick

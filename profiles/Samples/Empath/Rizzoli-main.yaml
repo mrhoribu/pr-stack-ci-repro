@@ -1,0 +1,43 @@
+---
+hunting_info: 
+- :zone:
+  - black_apes
+  - plague_wraiths
+  args:
+  - d99
+  - main
+  :duration: 25
+  stop_on:
+  - Targeted Magic
+  - Debilitation
+  - Evasion
+  stop_on_low:
+  - Athletics
+
+#training_abilities:
+buff_nonspells:
+  touch: 5
+combat_spell_training: &cst
+magic_training: *cst
+crafting_training_spells: *cst
+offensive_spells:
+- name: Lethargy
+  max_threshold: 3
+  cast_only_to_train: true
+  harmless: true
+  mana: 2
+- name: Nissa's Binding
+  cast_only_to_train: true
+  min_threshold: 4
+  cast: cast creature
+  harmless: true
+  mana: 15
+weapon_training:
+  Brawling: ''
+dance_skill: Brawling
+
+skinning:
+  skin: true
+  arrange_all: false
+  arrange_count: 0
+  tie_bundle: true

@@ -1,4 +1,14 @@
-# pr-stack-ci-repro
+# dr-scripts
+A series of [Lich](https://github.com/elanthia-online/lich-5) scripts for use with [DragonRealms](http://www.play.net/dr/)
 
-Throwaway repository. Reproduction of missing `pull_request` workflow runs after large
-multi-branch pushes to a chain of pull requests. Will be deleted.
+[To get started, see the setup guide on the wiki](https://github.com/elanthia-online/dr-scripts/wiki/First-Time-Setup)
+
+[Script-specific documentation](https://elanthipedia.play.net/Lich_script_repository)
+
+[For YAML documentation](https://github.com/elanthia-online/dr-scripts/wiki/Introduction-to-Character-Settings)
+
+If you have some feedback or suggestions, please [open an issue](https://github.com/elanthia-online/dr-scripts/issues). 
+
+[We're on Discord.](https://discord.gg/uxZWxuX)
+
+We look forward to hearing from you!

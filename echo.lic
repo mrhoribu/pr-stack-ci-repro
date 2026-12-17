@@ -1,0 +1,22 @@
+=begin
+  Documentation: https://elanthipedia.play.net/Lich_script_repository#echo
+=end
+
+echo_action = proc do |server_string|
+  open('echo_log_room.txt', 'a') do |f|
+    f.puts(server_string)
+  end
+  server_string
+end
+
+DownstreamHook.remove('echo_action')
+DownstreamHook.add('echo_action', echo_action)
+
+before_dying do
+  DownstreamHook.remove('echo_action')
+end
+
+until script.gets.nil?
+  # Keep script alive while game is connected
+  # so that we continue to receive and parse data.
+end

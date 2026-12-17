@@ -1,0 +1,128 @@
+=begin
+  Gets crafting tools from, or stores them with, a crafting society clerk.
+
+  Handles the forging, outfitting, engineering, alchemy and enchanting toolsets,
+  plus custom sets defined under custom_clerk_tools in your yaml.
+=end
+
+class Clerk
+  # Toolset names match workorders.lic's discipline names. Each maps to the
+  # crafting data area whose clerk holds the tools, and the settings naming the
+  # tools and the belt they live on. tools is the discipline's own <name>_tools
+  # setting; tools_fallback is the setting the disciplines shared before the
+  # per-discipline rename, still what most existing yamls set.
+  TOOLSETS = {
+    'blacksmithing'  => { tools: :blacksmithing_tools,  tools_fallback: :forging_tools,     area: 'blacksmithing', belt: :forging_belt },
+    'weaponsmithing' => { tools: :weaponsmithing_tools, tools_fallback: :forging_tools,     area: 'blacksmithing', belt: :forging_belt },
+    'armorsmithing'  => { tools: :armorsmithing_tools,  tools_fallback: :forging_tools,     area: 'blacksmithing', belt: :forging_belt },
+    'tailoring'      => { tools: :tailoring_tools,      tools_fallback: :outfitting_tools,  area: 'tailoring',     belt: :outfitting_belt },
+    'shaping'        => { tools: :shaping_tools,        tools_fallback: :engineering_tools, area: 'shaping',       belt: :engineering_belt },
+    # carving_belt/tinkering_belt (#1420) override engineering_belt when set, matching
+    # carve.lic/carve-bead.lic/carve-lockpicks.lic/tinker.lic/bolts.lic's own fallback.
+    'carving'        => { tools: :carving_tools,        area: 'carving',       belt: :engineering_belt, belt_override: :carving_belt },
+    # Tinkering has no crafting data area of its own; the Engineering society
+    # clerk that holds shaping tools holds tinkering tools too.
+    'tinkering'      => { tools: :tinkering_tools,      area: 'shaping',       belt: :engineering_belt, belt_override: :tinkering_belt },
+    'remedies'       => { tools: :remedies_tools,       tools_fallback: :alchemy_tools,     area: 'remedies',      belt: :alchemy_belt },
+    'artificing'     => { tools: :artificing_tools,     tools_fallback: :enchanting_tools,  area: 'artificing',    belt: :enchanting_belt }
+  }.freeze
+
+  # Core discipline names this script accepted before the rename. Each maps to
+  # the variant it already used, so existing calls behave exactly as they did.
+  LEGACY_TOOLSETS = {
+    'forging'     => 'blacksmithing',
+    'outfitting'  => 'tailoring',
+    'engineering' => 'shaping',
+    'alchemy'     => 'remedies',
+    'enchanting'  => 'artificing'
+  }.freeze
+
+  TOOLSET_NAMES = (TOOLSETS.keys + LEGACY_TOOLSETS.keys).freeze
+
+  TOOLSET_REGEX = /^(?:#{TOOLSET_NAMES.join('|')}|custom=\w+)$/i.freeze
+
+  def initialize
+    arg_definitions = [
+      [
+        { name: 'toolset', regex: TOOLSET_REGEX, description: "What set <#{TOOLSET_NAMES.join(' ')} custom={set}> of tools to use." },
+        { name: 'action', options: %w[get store], description: 'Whether to get tools, or store them with the clerk' }
+      ]
+    ]
+    args = parse_args(arg_definitions)
+    action = args.action
+
+    if args.toolset.include?('=')
+      custom_toolset = args.toolset.split('=')[1].to_s
+    else
+      custom_toolset = nil
+    end
+
+    settings = get_settings
+    hometown = settings.force_crafting_town || settings.hometown
+    @bag = settings.crafting_container
+    @bag_items = settings.crafting_items_in_container
+
+    crafting_data = get_data('crafting')
+
+    if !custom_toolset.nil?
+      if !settings.custom_clerk_tools.include?(custom_toolset)
+        echo "Could not find custom toolset labeled #{custom_toolset}"
+        exit
+      end
+
+      tools = settings.custom_clerk_tools[custom_toolset][:tool_list]
+      area = settings.custom_clerk_tools[custom_toolset][:area]
+      @belt = nil
+    else
+      toolset = TOOLSETS[LEGACY_TOOLSETS.fetch(args.toolset, args.toolset)]
+      # Whichever setting matches the name the caller actually typed wins;
+      # the other name is only a fallback if the requested one is unset.
+      preferred_setting, fallback_setting = LEGACY_TOOLSETS.key?(args.toolset) ? [toolset[:tools_fallback], toolset[:tools]] : [toolset[:tools], toolset[:tools_fallback]]
+      tools = settings.send(preferred_setting) || (fallback_setting && settings.send(fallback_setting))
+      area = toolset[:area]
+      @belt = (toolset[:belt_override] && settings.send(toolset[:belt_override])) || settings.send(toolset[:belt])
+
+      if tools.nil? || tools.empty?
+        echo "No tools configured for #{args.toolset}, set #{preferred_setting} in your yaml"
+        exit
+      end
+    end
+
+    roomnumber = crafting_data[area][hometown]['repair-room']
+    repairnpc = crafting_data[area][hometown]['repair-npc']
+
+    if action == 'store'
+      store_tools(tools, roomnumber)
+    elsif action == 'get'
+      get_tools(tools, roomnumber, repairnpc)
+    else
+      echo 'Unknown action'
+    end
+  end
+
+  def get_tools(tools, roomnumber, repairnpc)
+    DRCT.walk_to(roomnumber)
+    tools.each do |tool|
+      case DRC.bput("ask #{repairnpc} for #{tool}", 'Ah, yes, we have one of your tools like that', 'Ah, yes, we have several of your tools like that', "It doesn't look like we have anything like that")
+      when 'Ah, yes, we have one of your tools like that'
+        DRCC.stow_crafting_item(tool, @bag, @belt)
+      when 'Ah, yes, we have several of your tools like that'
+        # #Sack
+      end
+    end
+  end
+
+  def store_tools(tools, roomnumber)
+    echo roomnumber
+    DRCT.walk_to(roomnumber)
+    tools.each do |tool|
+      DRCC.get_crafting_item(tool, @bag, @bag_items, @belt)
+      case DRC.bput("put #{tool} on counter", 'Feel free to come back for your item any time', "You don't have enough space in your storage")
+      when "You don't have enough space in your storage"
+        DRCC.stow_crafting_item(tool, @bag, @belt)
+      end
+    end
+  end
+end
+
+Clerk.new

@@ -1,0 +1,2719 @@
+---
+# What a repairer (Rangu, a society clerk, Catrox and the like) answers when
+# handed a tool with GIVE <name>, read by the scripts that leave tools for
+# repair (workorders, taskmaster), each reading them all. Each entry is a
+# pattern as DRC.bput takes one: a regular expression, matched without regard
+# to case, and the scripts match them the same way. A copy of
+# this file in data/custom replaces this one whole: any of these it lacks (one
+# from before they were added), or has as the wrong kind of value, is taken
+# from this shipped file, and the scripts say once which. offered, declined,
+# ticket_handed and ticket_not_taken must be non-empty lists of patterns, the
+# rest one pattern each; a pattern must be a non-empty string that makes a
+# valid regular expression.
+repair_replies:
+  # The quote, cost included: "That will cost 4,447 Kronars to repair.  Just
+  # give it to me again if you want, and I'll have it ready in 2 roisaen."
+  # Leth Deriel's Verrys words it "...and it would cost 243909 Kronars to do
+  # so.  If you agree, give it to me again." (log of 2026-12-11). Matched
+  # only when the cost and the prompt share one line (as seen so far). The
+  # match starts at the cost: workorders reads the price as its first number.
+  quote: &repair_quote 'cost [\d,]+ \w+ to (?:repair|do so).*give it to me again'
+  # The quote's prompt alone, should the line ever split from the cost. Most
+  # repairers say "Just give it to me again"; Fang Cove's says "If you
+  # agree, give it to me again" (crossing-repair and mining-buddy match both).
+  prompt: &repair_prompt give it to me again
+  # The answers to the first give known so far: the quote (or its bare
+  # prompt), or why the tool is not taken. Another answer is waited out
+  # (bput's 15 s) and the tool put away; workorders says so for each answer
+  # neither declined nor a quote or its prompt (a refusal, no answer at
+  # all), and puts a declined tool away quietly. The town repairers' no-wear
+  # reply ("Lucky for you!  That isn't damaged!", Fang Cove's Osmandikar)
+  # and their wrong-material refusal ("I don't work on those here") are the
+  # ones crossing-repair's REPAIR_REPLIES hold. DRC.bput tries them in this order and
+  # hands back what the first one to match matched, so the quote must stay
+  # ahead of the prompt: then the cost comes back with it (workorders reads
+  # the price).
+  offered:
+    - "I don't repair those here"
+    - "I don't work on those here"
+    - What is it
+    - "There isn't a scratch on that"
+    - "Lucky for you!  That isn't damaged!"
+    - *repair_quote
+    - *repair_prompt
+    - I will not
+    - "I can't fix those.  They only have so many uses and then you must buy another."
+  # Answers that mean the tool needs no repair or can't have one: it is put
+  # away.
+  # A refusal of the tool itself ("I don't repair those here", "I don't work
+  # on those here") is not one of these.
+  declined:
+    - scratch
+    - "isn't damaged"
+    - I will not
+    - They only have so many uses
+  # The second give, which takes the coin and hands over a repair ticket
+  # ("You hand Rangu 240 Kronars and he gives you back a repair ticket.").
+  # taskmaster takes it only on a line starting "You hand", the game's own,
+  # and keeps its note of the tool on any other answer.
+  ticket: repair ticket
+  # The answer to the second give when the coin carried is short: Catrox's
+  # and Granzer's "You will need more coin if I am to be repairing that!"
+  # (log of 2026-12-09), Verrys' "Sorry, sir, but you don't have the coin
+  # for that." (log of 2026-12-11).
+  need_coin: "more coin|you don't have the coin for that"
+  # LOOK AT MY TICKET, which reads a ticket stowed in a container too: "Looking
+  # at the Granzer ticket you see it is for a small demonscale shield ...  You
+  # recall that your shield should be ready by now." A ticket not ready yet
+  # starts the same way and ends "... should be ready any moment now."
+  # (Cithrin, Catrox, 2026-11-20 07:59:19). ready tells a ready ticket from
+  # one that is not. not_ready, despite its name, must match the start of
+  # EVERY ticket look, ready ones too ("Looking at the"): taskmaster reads
+  # each ticket by it, from the start of the line, and takes the item from
+  # what it matched; a pattern for the not-ready wording alone would make
+  # taskmaster read no ticket at all.
+  ready: should be ready by now
+  not_ready: Looking at the
+  # GIVE <name> with a ticket in hand: the tool comes back ("You hand Catrox
+  # your ticket and are handed back a large purpleheart bowl edged with
+  # ivory.", Kurtus, 2026-11-18 23:15:27; crossing-repair's turn_in_ticket also takes
+  # "takes your ticket") ...
+  ticket_handed:
+    - ^You hand
+    - takes your ticket
+  # ... or it does not: the tool is not done yet (the three replies
+  # crossing-repair's turn_in_ticket waits on), or nobody there takes the ticket ("What
+  # is it you're trying to give?", workorders' NPC_NOT_FOUND_PATTERN). Another
+  # answer (a clerk handed another clerk's ticket, whose words no script has
+  # yet) is waited out and read as not taken too.
+  ticket_not_taken:
+    - almost done
+    - "isn't gonna be done"
+    - not ready yet
+    - ^What is it
+stock:
+  bronze:
+    stock-volume: 5
+    stock-number: 11
+    stock-name: bronze
+    stock-value: 562
+  bronze50:
+    stock-volume: 50
+    stock-number: 1
+    stock-name: bronze
+    stock-value: 6250
+  bronze100:
+    stock-volume: 100
+    stock-number: 2
+    stock-name: bronze
+    stock-value: 11875
+  bronze200:
+    stock-volume: 200
+    stock-number: 3
+    stock-name: bronze
+    stock-value: 23125
+  steel:
+    stock-volume: 10
+    stock-number: 9
+    stock-name: steel
+    stock-value: 2000
+  steel50:
+    stock-volume: 50
+    stock-number: 13
+    stock-name: steel
+    stock-value: 11875
+  steel100:
+    stock-volume: 100
+    stock-number: 14
+    stock-name: steel
+    stock-value: 23125
+  steel200:
+    stock-volume: 200
+    stock-number: 15
+    stock-name: steel
+    stock-value: 45625
+  iron50:
+    stock-volume: 50
+    stock-number: 7
+    stock-name: iron
+    stock-value: 7187
+  iron100:
+    stock-volume: 100
+    stock-number: 8
+    stock-name: iron
+    stock-value: 13750
+  iron200:
+    stock-volume: 200
+    stock-number: 9
+    stock-name: iron
+    stock-value: 26975
+  tin50:
+    stock-volume: 50
+    stock-number: 16
+    stock-name: tin
+    stock-value: 3125
+  tin100:
+    stock-volume: 100
+    stock-number: 17
+    stock-name: tin
+    stock-value: 5625
+  coal:
+    stock-volume: 10
+    stock-number: 2
+    stock-name: coal
+    stock-value: 212
+  coal50:
+    stock-volume: 50
+    stock-number: 4
+    stock-name: coal
+    stock-value: 2187
+  coal100:
+    stock-volume: 100
+    stock-number: 5
+    stock-name: coal
+    stock-value: 3750
+  linen:
+    stock-volume: 10
+    stock-number: 7
+    stock-name: linen
+    stock-value: 750
+  burlap:
+    stock-volume: 10
+    stock-number: 8
+    stock-name: burlap
+    stock-value: 437
+  wool:
+    stock-volume: 10
+    stock-number: 9
+    stock-name: wool
+    stock-value: 656
+  silk:
+    stock-volume: 10
+    stock-number: 10
+    stock-name: silk
+    stock-value: 1125
+  yarn:
+    stock-volume: 100
+    stock-number: 13
+    stock-name: wool
+    stock-value: 625
+  thread:
+    stock-volume: 100
+    stock-number: 6
+    stock-name: cotton
+    stock-value: 971
+  rat:
+    stock-volume: 10
+    stock-number: 14
+    stock-name: rat-pelt
+    stock-value: 125
+  cougar:
+    stock-volume: 10
+    stock-number: 15
+    stock-name: cougar-pelt
+    stock-value: 875
+  alabaster:
+    stock-volume: 3
+    stock-number: 1
+    stock-name: alabaster
+    stock-value: 218
+  granite:
+    stock-volume: 3
+    stock-number: 3
+    stock-name: granite
+    stock-value: 312
+  marble:
+    stock-volume: 3
+    stock-number: 5
+    stock-name: marble
+    stock-value: 312
+  deer:
+    stock-volume: 10
+    stock-number: 7
+    stock-name: deer
+    stock-value: 125
+  wolf:
+    stock-volume: 10
+    stock-number: 8
+    stock-name: wolf
+    stock-value: 200
+  pine:
+    stock-volume: 5
+    stock-number: 9
+    stock-name: pine
+    stock-value: 625
+  maple:
+    stock-volume: 5
+    stock-number: 10
+    stock-name: maple
+    stock-value: 500
+  balsa:
+    stock-volume: 10
+    stock-number: 11
+    stock-name: balsa
+    stock-value: 562
+  water:
+    stock-volume: 10
+    stock-number: 1
+    stock-name: water
+    stock-value: 62
+  alcohol:
+    stock-volume: 10
+    stock-number: 2
+    stock-name: alcohol
+    stock-value: 81
+  nemoih:
+    stock-volume: 25
+    stock-number: 3
+    stock-name: nemoih
+    stock-value: 250
+  plovik:
+    stock-volume: 25
+    stock-number: 4
+    stock-name: plovik
+    stock-value: 312
+  jadice:
+    stock-volume: 25
+    stock-number: 5
+    stock-name: jadice
+    stock-value: 375
+  nilos:
+    stock-volume: 25
+    stock-number: 6
+    stock-name: nilos
+    stock-value: 437
+  georin:
+    stock-volume: 25
+    stock-number: 7
+    stock-name: georin
+    stock-value: 437
+  riolur:
+    stock-volume: 25
+    stock-number: 8
+    stock-name: riolur
+    stock-value: 562
+  junliar:
+    stock-volume: 25
+    stock-number: 9
+    stock-name: junliar
+    stock-value: 531
+  aevaes:
+    stock-volume: 25
+    stock-number: 10
+    stock-name: aevaes
+    stock-value: 537
+  genich stem:
+    stock-volume: 25
+    stock-number: 11
+    stock-name: genich stem
+    stock-value: 650
+  ojhenik:
+    stock-volume: 25
+    stock-number: 12
+    stock-name: ojhenik
+    stock-value: 1000
+  red flowers:
+    stock-volume: 25
+    stock-number: 13
+    stock-name: red flowers
+    stock-value: 343
+  ithor root:
+    stock-volume: 4
+    stock-number: 14
+    stock-name: ithor root
+    stock-value: 100
+  qun pollen:
+    stock-volume: 4
+    stock-number: 15
+    stock-name: qun pollen
+    stock-value: 106
+  induction sigil-scroll:
+    stock-volume: 1
+    stock-number: 1
+    stock-name: induction sigil-scroll
+    stock-value: 625
+  abolition sigil-scroll:
+    stock-volume: 1
+    stock-number: 2
+    stock-name: abolition sigil-scroll
+    stock-value: 625
+  congruence sigil-scroll:
+    stock-volume: 1
+    stock-number: 3
+    stock-name: congruence sigil-scroll
+    stock-value: 312
+  permutation sigil-scroll:
+    stock-volume: 1
+    stock-number: 4
+    stock-name: permutation sigil-scroll
+    stock-value: 625
+  rarefaction sigil-scroll:
+    stock-volume: 1
+    stock-number: 5
+    stock-name: rarefaction sigil-scroll
+    stock-value: 1500
+  nurture sigil-scroll:
+    stock-volume: 1
+    stock-number: 6
+    stock-name: nurture sigil-scroll
+    stock-value: 1175
+  metamorphosis sigil-scroll:
+    stock-volume: 1
+    stock-number: 7
+    stock-name: metamorphosis sigil-scroll
+    stock-value: 1575
+  evolution sigil-scroll:
+    stock-volume: 1
+    stock-number: 8
+    stock-name: evolution sigil-scroll
+    stock-value: 2650
+  paradox sigil-scroll:
+    stock-volume: 1
+    stock-number: 9
+    stock-name: paradox sigil-scroll
+    stock-value: 1175
+  decay sigil-scroll:
+    stock-volume: 1
+    stock-number: 10
+    stock-name: decay sigil-scroll
+    stock-value: 1575
+  ascension sigil-scroll:
+    stock-volume: 1
+    stock-number: 11
+    stock-name: ascension sigil-scroll
+    stock-value: 2650
+  integration sigil-scroll:
+    stock-volume: 1
+    stock-number: 12
+    stock-name: integration sigil-scroll
+    stock-value: 1175
+  unity sigil-scroll:
+    stock-volume: 1
+    stock-number: 13
+    stock-name: unity sigil-scroll
+    stock-value: 2275
+  clarification sigil-scroll:
+    stock-volume: 1
+    stock-number: 14
+    stock-name: clarification sigil-scroll
+    stock-value: 2650
+  antipode sigil-scroll:
+    stock-volume: 1
+    stock-number: 15
+    stock-name: antipode sigil-scroll
+    stock-value: 1575
+  bone totem:
+    stock-volume: 1
+    stock-number: 16
+    stock-name: bone totem
+    stock-value: 125
+  small backing:
+    stock-value: 150
+  large backing:
+    stock-value: 312
+  small padding:
+    stock-value: 62
+  long pole:
+    stock-value: 125
+  short pole:
+    stock-value: 100
+  long cord:
+    stock-value: 150
+  short cord:
+    stock-value: 150
+  large padding:
+    stock-value: 150
+  hilt:
+    stock-value: 125
+  haft:
+    stock-value: 125
+  leather shield handle:
+    stock-value: 125
+  shield handle:
+    stock-value: 212
+  bow string:
+    stock-value: 150
+  bone backer:
+    stock-value: 100
+  leather strip:
+    stock-value: 625
+  arrow flights:
+    stock-value: 62
+  bolt flights:
+    stock-value: 62
+  backing:
+    stock-value: 125
+  rod:
+    stock-value: 312
+  bead:
+    stock-value: 187
+  runestone:
+    stock-value: 187
+  sphere:
+    stock-value: 150
+  wand:
+    stock-value: 125
+
+blacksmithing:
+  Crossing: &zoluren_blacksmithing
+    npc: Yalda
+    npc_last_name: Yalda
+    npc-rooms:
+      - 8771
+      - 8772
+      - 8775
+      - 8776
+      - 8777
+      - 8778
+      - 8773
+      - 8779
+      - 8774
+      - 19030
+      - 17118
+    anvils:
+      - 8909
+      - 8910
+      - 8911
+      - 8777
+      - 8778
+      # - 760  # do not add back in - removed because it is outside the forging society and prone to getting stolen from
+      - 19_252
+      - 19_211
+      - 50_270
+      - 19_267
+    crucibles:
+      - 8774
+      - 19_030
+      - 8773
+      - 8777
+      - 8779
+    grindstones:
+      - 8909
+      - 8910
+      - 8911
+      - 50_270
+      - 19_267
+      - 19_261
+      - 19_252
+      - 19_255
+    private_forge: 16936
+    logbook: forging
+    pattern-book: blacksmithing
+    finisher: oil
+    finisher-full: flask of oil
+    finisher-room: 8776
+    finisher-number: 6
+    wire-brush-number: 10
+    repair-room: 8776
+    repair-npc: clerk
+    stock-volume: 5
+    stock-room: 8775
+    bingots-room: 17118
+    trash-room: 8773
+    idle-room: 8775
+  Leth Deriel:
+    << : *zoluren_blacksmithing
+  Volcano:
+    npc: Borneas
+    npc_last_name: Borneas
+    npc-rooms:
+      - 19_252
+      - 19_249
+      - 19_255
+      - 19_243
+      - 19_246
+      - 9005
+      - 19_258
+      - 19_211
+      - 19_261
+      - 19_264
+      - 50_270
+      - 19_267
+    anvils:
+      - 19_252
+      - 19_211
+      - 19_267
+      - 50_270
+    crucibles:
+      - 19_249
+      - 19_255
+      - 19_258
+      - 19_261
+      - 19_264
+    grindstones:
+      - 19_261
+      - 19_255
+      - 19_267
+      - 50_270
+      - 19_252
+    logbook: forging
+    pattern-book: blacksmithing
+    finisher: oil
+    finisher-full: flask of oil
+    finisher-room: 19246
+    finisher-number: 6
+    wire-brush-number: 10
+    repair-room: 19246
+    repair-npc: clerk
+    stock-volume: 5
+    stock-room: 19243
+    bingots-room: 17118 # crossing
+    trash-room: 19264
+    idle-room: 19246
+    private_forge: 52505
+  Muspar'i:
+    npc: Master
+    npc_last_name: Master
+    npc-rooms:
+     - 11260
+     - 11261
+     - 11263
+     - 11264
+     - 11262
+     - 11265
+     - 11266
+     - 11267
+     - 14348
+    anvils:
+     - 14349
+     - 51656
+     - 51658
+    crucibles:
+     - 14350
+     - 51655
+     - 51657
+    grindstones:
+     - 14349
+     - 51656
+     - 51658
+    logbook: forging
+    pattern-book: blacksmithing
+    finisher: oil
+    finisher-full: flask of oil
+    finisher-room: 11263
+    finisher-number: 6
+    wire-brush-number: 10
+    repair-room: 11267
+    repair-npc: Rokumru
+    stock-volume: 5
+    stock-room: 11264
+    bingots-room: # left intentionally blank until bingots are added here
+    trash-room: 14350
+    idle-room: 11260
+    part-room: 11263
+  Riverhaven: &theren_blacksmithing
+    npc: Fereldrin
+    npc_last_name: Fereldrin
+    npc-rooms:
+      - 8785
+      - 8783
+      - 8784
+      - 8786
+    anvils:
+      - 8791
+      - 9341
+      - 8789
+      - 8788
+      - 9343
+      - 371
+      - 362
+    crucibles:
+      - 9342
+      - 8787
+      - 9340
+      - 8790
+      - 8792
+    grindstones:
+      - 8791
+      - 9341
+      - 8789
+      - 9343
+      - 8788
+      - 371
+      - 362
+    logbook: forging
+    pattern-book: blacksmithing
+    finisher: oil
+    finisher-full: flask of oil
+    finisher-room: 8784
+    finisher-number: 6
+    wire-brush-number: 10
+    repair-room: 8783
+    repair-npc: clerk
+    stock-volume: 5
+    stock-room: 8785
+    bingots-room: 51685
+    trash-room: 8787
+    idle-room: 8785
+  Langenfirth:
+    << : *theren_blacksmithing
+  Therenborough:
+    << : *theren_blacksmithing
+  Shard:
+    npc: Serric
+    npc_last_name: Serric
+    npc-rooms:
+      - 4417
+      - 4433
+      - 4418
+      - 4431
+      - 8013
+      - 4436
+      - 8014
+      - 4435
+      - 4434
+      - 4432
+      - 17119
+    stock-volume: 5
+    stock-room: 4434
+    bingots-room: 17119
+    trash-room: 9611
+    repair-room: 8013
+    repair-npc: clerk
+    idle-room: 4418
+    logbook: forging
+    pattern-book: blacksmithing
+    finisher: oil
+    finisher-full: flask of oil
+    finisher-room: 4436
+    finisher-number: 6
+    wire-brush-number: 10
+    crucibles:
+      - 9611
+      - 9613
+      - 9615
+      - 9617
+      - 16410
+      - 16411
+      - 16412
+    grindstones:
+      - 9612
+      - 9614
+      - 9616
+      - 9618
+      - 16406
+      - 16407
+      - 16408
+    anvils:
+      - 9612
+      - 9614
+      - 9616
+      - 9618
+      - 16406
+      - 16407
+      - 16408
+    private_forge: 51058
+  Shadow's Reach:
+    npc: Serric
+    npc_last_name: Serric
+    npc-rooms:
+      - 4417
+      - 4433
+      - 4418
+      - 4431
+      - 8013
+      - 4436
+      - 8014
+      - 4435
+      - 4434
+      - 4432
+    anvils:
+      - 16406
+      - 16407
+      - 16408
+    grindstones:
+      - 16406
+      - 16407
+      - 16408
+    crucibles:
+      - 16410
+      - 16411
+      - 16412
+    logbook: forging
+    pattern-book: blacksmithing
+    finisher: oil
+    finisher-full: flask of oil
+    finisher-room: 16409
+    finisher-number: 6
+    wire-brush-number: 10
+    repair-room: 16409
+    repair-npc: clerk
+    stock-room: 16405
+    bingots-room: 51499
+    trash-room: 16412
+    idle-room: 16405
+    private_forge: 52506
+  Ratha:
+    npc: Grimbly
+    npc_last_name: Grimbly
+    npc-rooms:
+      - 10760
+      - 10758
+      - 10759
+      - 10755
+      - 10756
+      - 10757
+      - 10767
+      - 10766
+      - 10761
+      - 10765
+      - 10761
+      - 10763
+      - 10764
+      - 11100
+      - 10762
+    anvils:
+      - 10759
+      - 10760
+      - 11100
+    crucibles:
+      - 10767
+      - 10766
+      - 10757
+    grindstones:
+      - 10762
+      - 10763
+      - 10764
+    logbook: forging
+    pattern-book: blacksmithing
+    finisher: oil
+    finisher-full: flask of oil
+    finisher-room: 10755
+    finisher-number: 6
+    wire-brush-number: 10
+    repair-room: 10755
+    repair-npc: clerk
+    stock-room: 10758
+    bingots-room: # left intentionally blank until bingots are added here
+    trash-room: 10767
+    idle-room: 10765
+  Aesry:
+    npc: Master
+    npc_last_name: Master
+    npc-rooms:
+      - 17692
+      - 17688
+      - 17689
+      - 17693
+      - 17694
+    anvils:
+      - 17691
+      - 17700
+      - 17696
+      - 17698
+    crucibles:
+      - 17690
+      - 17697
+    grindstones:
+      - 17691
+      - 17700
+      - 17696
+      - 17698
+    logbook: forging
+    pattern-book: blacksmithing
+    finisher: oil
+    finisher-full: flask of oil
+    finisher-room: 17692
+    finisher-number: 6
+    wire-brush-number: 10
+    repair-room: 17692
+    repair-npc: clerk
+    stock-room: 17694
+    bingots-room: # left intentionally blank until bingots are added here
+    trash-room: 17690
+    idle-room: 17689
+    private_forge: 17699
+  Hibarnhvidar: &forfedhdar_blacksmithing
+    npc: Juln
+    npc_last_name: Juln
+    npc-rooms:
+      - 8890
+      - 8891
+      - 8889
+      - 8888
+      - 8887
+      - 8886
+      - 8895
+      - 8896
+      - 8897
+      - 8898
+      - 8892
+      - 8893
+      - 8894
+      - 51659
+    anvils:
+      - 8891
+      - 8891
+      - 8889
+      - 8888
+    crucibles:
+      - 8895
+      - 8896
+      - 8897
+      - 8898
+    grindstones:
+      - 8890
+      - 8891
+    logbook: forging
+    pattern-book: blacksmithing
+    finisher: oil
+    finisher-full: flask of oil
+    finisher-room: 8892
+    finisher-number: 6
+    wire-brush-number: 10
+    repair-room: 8887
+    repair-npc: clerk
+    stock-room: 8894
+    bingots-room: 51659
+    trash-room: 8895
+    idle-room: 8893
+    private_forge: 51128
+  Fang Cove:
+    npc: Phahoe
+    npc_last_name: Phahoe
+    npc-rooms:
+      - 9129
+      - 14877
+      - 9130
+      - 9131
+      - 9132
+      - 17120
+      - 9133
+      - 9134
+      - 9135
+      - 9136
+    anvils:
+      - 15350
+      - 16132
+      - 16134
+    crucibles:
+      - 14881
+      - 14882
+      - 16131
+    grindstones:
+      - 15350
+      - 16132
+      - 16134
+    logbook: forging
+    pattern-book: blacksmithing
+    finisher: oil
+    finisher-full: flask of oil
+    finisher-room: 14793
+    finisher-number: 6
+    wire-brush-number: 10
+    repair-room: 9143
+    repair-npc: clerk
+    stock-room: 9132
+    bingots-room: 17120
+    trash-room: 14881
+    idle-room: 9136
+    private_forge: 51171
+  Mer'Kresh:
+    npc: Kapric
+    npc_last_name: Kapric
+    npc-rooms:
+      - 8811
+      - 8810
+      - 8812
+      - 8809
+      - 8808
+    anvils:
+      - 8814
+      - 8816
+      - 8818
+      - 8820
+      - 8822
+    crucibles:
+      - 8813
+      - 8815
+      - 8817
+      - 8819
+      - 8821
+    grindstones:
+      - 8814
+      - 8816
+      - 8818
+      - 8820
+      - 8822
+    logbook: forging
+    pattern-book: blacksmithing
+    finisher: oil
+    finisher-full: flask of oil
+    finisher-room: 8810
+    finisher-number: 6
+    wire-brush-number: 10
+    repair-room: 11807
+    repair-npc: Diwitt
+    stock-room: 8811
+    bingots-room: 51684
+    trash-room: 8813
+    idle-room: 8808
+  Boar Clan:
+    << : *forfedhdar_blacksmithing
+tailoring:
+  Crossing: &zoluren_tailoring
+    npc: Milline
+    npc_last_name: Milline
+    npc-rooms:
+    - 16657
+    - 16656
+    - 16659
+    - 16665
+    - 16668
+    - 16667
+    - 16661
+    - 16663
+    sewing-rooms:
+    - 19037
+    - 19036
+    - 16670
+    # - 19_063
+    - 19064
+    - 19065
+    spinning-rooms:
+    - 16670
+    - 19036
+    - 19037
+    loom-rooms:
+    - 14886
+    - 19064
+    - 19065
+    logbook: outfitting
+    repair-room: 16659
+    repair-npc: clerk
+    stock-room: 16667
+    tool-room: 16668
+    pattern-book: tailoring
+    idle-room: 16661
+  Leth Deriel:
+    << : *zoluren_tailoring
+  Riverhaven: &theren_tailoring
+    npc: Hagim
+    npc_last_name: Hagim
+    npc-rooms:
+    - 9719
+    - 9720
+    - 9718
+    - 9715
+    - 9717
+    - 9716
+    - 9714
+    sewing-rooms:
+    - 14974
+    - 14977
+    - 14978
+    spinning-rooms:
+    - 9721
+    - 14975
+    - 14976
+    loom-rooms:
+    - 14974
+    - 14977
+    - 14978
+    logbook: outfitting
+    repair-room: 9719
+    repair-npc: clerk
+    stock-room: 9716
+    tool-room: 9717
+    pattern-book: tailoring
+    idle-room: 9720
+  Langenfirth:
+    << : *theren_tailoring
+  Therenborough:
+    << : *theren_tailoring
+  Shard:
+    npc: Jakke
+    npc_last_name: Jakke
+    npc-rooms:
+    - 10938
+    - 10936
+    - 19333
+    - 10935
+    - 10939
+    - 10940
+    - 10937
+    sewing-rooms:
+    - 10941
+    - 10942
+    - 10943
+    spinning-rooms:
+    - 10944
+    - 10945
+    - 10946
+    loom-rooms:
+    - 10941
+    - 10942
+    - 10943
+    logbook: outfitting
+    repair-room: 10935
+    repair-npc: clerk
+    stock-room: 10939
+    tool-room: 10938
+    pattern-book: tailoring
+    idle-room: 19333
+  Ratha:
+    npc: Master
+    npc_last_name: Master
+    npc-rooms:
+    - 10745
+    - 10744
+    - 10750
+    - 10749
+    - 10747
+    - 10751
+    - 10746
+    - 10748
+    sewing-rooms:
+    - 10751
+    spinning-rooms:
+    - 11098
+    loom-rooms:
+    - 11099
+    logbook: outfitting
+    repair-room: 10744
+    repair-npc: clerk
+    stock-room: 10746
+    tool-room: 10749
+    pattern-book: tailoring
+    idle-room: 10744
+  Fang Cove:
+    npc: Varcenti
+    npc_last_name: Varcenti
+    npc-rooms:
+    - 9121
+    - 9122
+    - 9123
+    - 9124
+    - 9125
+    - 9126
+    - 9127
+    sewing-rooms:
+    - 15014
+    - 14880
+    spinning-rooms:
+    - 9128
+    - 14879
+    loom-rooms:
+    - 14880
+    - 15014
+    logbook: outfitting
+    repair-room: 9143
+    repair-npc: clerk
+    stock-room: 9125
+    tool-room: 9124
+    pattern-book: tailoring
+    idle-room: 9127
+  Muspar'i:
+    npc: Master
+    npc_last_name: Master
+    npc-rooms:
+    - 11255
+    - 11254
+    - 11256
+    - 11251
+    - 11252
+    - 11253
+    - 11249
+    - 11250
+    - 11259
+    sewing-rooms:
+    - 11257 #Only one due to the other rooms having identical descriptions.
+    spinning-rooms:
+    - 11258
+    loom-rooms:
+    - 11257
+    - 11258
+    logbook: outfitting
+    repair-room: 11254
+    repair-npc: Mhhrval
+    stock-room: 11252
+    tool-room: 11253
+    pattern-book: tailoring
+    idle-room: 11251
+  Hibarnhvidar: &forfedhdar_tailoring
+    npc: Master
+    npc_last_name: Master
+    npc-rooms:
+    - 17132
+    - 17133
+    - 17134
+    - 17135
+    - 17136
+    - 17137
+    - 17138
+    - 17139
+    - 17140
+    sewing-rooms:
+    - 17133
+    - 17138
+    - 17139
+    - 17140
+    spinning-rooms:
+    - 17138
+    - 17139
+    loom-rooms:
+    - 17133
+    - 17140
+    logbook: outfitting
+    repair-room: 17136
+    repair-npc: clerk
+    stock-room: 17134
+    tool-room: 17136
+    pattern-book: tailoring
+    idle-room: 17132
+    private_forge: 51128
+  Boar Clan:
+    << : *forfedhdar_tailoring
+shaping:
+  Crossing: &zoluren_shaping
+    npc: Talia
+    npc_last_name: Volmogen
+    npc-rooms:
+    - 8867
+    - 8864
+    - 8865
+    - 8868
+    - 19209
+    shaping-rooms:
+    - 9056
+    - 9057
+    - 9058
+    logbook: engineering
+    repair-room: 19209
+    repair-npc: Rangu
+    stock-room: 8864
+    pattern-book: shaping
+    part-room: 8864
+    tool-room: 8865
+    clamps-number: 12
+    glue-number: 13
+    stain-number: 14
+    idle-room: 8867
+  Fang Cove:
+    npc: Brogir
+    npc_last_name: Brogir
+    npc-rooms:
+    - 9120
+    - 9119
+    - 9118
+    - 9117
+    - 9115
+    shaping-rooms:
+    - 9116
+    - 14878
+    logbook: engineering
+    repair-room: 9143
+    repair-npc: clerk
+    stock-room: 9118
+    pattern-book: shaping
+    part-room: 9118
+    tool-room: 9119
+    clamps-number: 12
+    glue-number: 13
+    stain-number: 14
+    idle-room: 9119
+  Leth Deriel:
+    << : *zoluren_shaping
+  Riverhaven: &theren_shaping
+    npc: Paarupensteen
+    npc_last_name: Paarupensteen
+    npc-rooms:
+    - 8853
+    - 8854
+    shaping-rooms:
+    - 9109
+    - 9110
+    - 14973
+    logbook: engineering
+    repair-room: 8856
+    repair-npc: Valomenica
+    stock-room: 8858
+    pattern-book: shaping
+    part-room: 8857
+    tool-room: 8857
+    clamps-number: 12
+    glue-number: 13
+    stain-number: 14
+    idle-room:
+  Langenfirth:
+    << : *theren_shaping
+  Therenborough:
+    << : *theren_shaping
+  Ratha:
+    npc: Master
+    npc_last_name: Master
+    npc-rooms:
+    - 10733
+    - 10734
+    - 10735
+    - 10736
+    - 10737
+    - 10738
+    - 10739
+    logbook: engineering
+    repair-room: 10734
+    repair-npc: Glarstan
+    stock-room: 10738
+    pattern-book: shaping
+    part-room: 10737
+    tool-room: 10737
+    clamps-number: 12
+    glue-number: 13
+    stain-number: 14
+    idle-room:
+  Shard:
+    npc: Master
+    npc_last_name: Master
+    npc-rooms:
+    - 9574
+    - 9575
+    - 9576
+    - 9577
+    - 9578
+    - 9579
+    - 9580
+    logbook: engineering
+    repair-room: 9575
+    repair-npc: clerk
+    stock-room: 19306
+    pattern-book: shaping
+    part-room: 19306
+    tool-room: 9574
+    clamps-number: 12
+    glue-number: 13
+    stain-number: 14
+    idle-room:
+    shaping-rooms:
+    - 9577
+    - 9578
+    - 9579
+    - 9580
+  Muspar'i:
+    npc: Master
+    npc_last_name: Master
+    npc-rooms:
+    - 11269
+    - 11268
+    - 11270
+    - 11271
+    - 11272
+    - 11276
+    - 12414
+    - 11273
+    - 11274
+    - 11275
+    shaping-rooms:
+    - 11273
+    - 11274
+    - 11275
+    logbook: engineering
+    repair-room: 11269
+    repair-npc: Sizlldan
+    stock-room: 11272
+    pattern-book: shaping
+    part-room: 11272
+    tool-room: 11276
+    clamps-number: 12
+    glue-number: 13
+    stain-number: 14
+    idle-room: 11268
+  Hibarnhvidar: &forfedhdar_shaping
+    npc: Master
+    npc_last_name: Master
+    npc-rooms:
+    - 17150
+    - 17151
+    - 17152
+    - 17153
+    - 17154
+    - 17155
+    - 17156
+    - 17157
+    shaping-rooms:
+    - 17155
+    - 17156
+    - 17157
+    logbook: engineering
+    repair-room: 17153
+    repair-npc: clerk
+    stock-room: 17152
+    pattern-book: shaping
+    part-room: 17152
+    tool-room: 17154
+    clamps-number: 12
+    glue-number: 13
+    stain-number: 14
+    idle-room: 17152
+  Boar Clan:
+    << : *forfedhdar_shaping
+carving:
+  Crossing: &zoluren_carving
+    npc: Talia
+    npc_last_name: Volmogen
+    npc-rooms:
+    - 8867
+    - 8864
+    - 8865
+    - 8868
+    - 19209
+    logbook: engineering
+    polish: polish
+    polish-room: 8865
+    polish-number: 4
+    repair-room: 19209
+    repair-npc: Rangu
+    stock-room: 8864
+    pattern-book: carving
+  Leth Deriel:
+    << : *zoluren_carving
+  Riverhaven: &theren_carving
+    npc: Paarupensteen
+    npc_last_name: Paarupensteen
+    npc-rooms:
+    - 8853
+    - 8854
+    logbook: engineering
+    polish: polish
+    polish-room: 8857
+    polish-number: 4
+    repair-room: 8856
+    repair-npc: Valomenica
+    stock-room: 8858
+    pattern-book: carving
+  Langenfirth:
+    << : *theren_carving
+  Therenborough:
+    << : *theren_carving
+  Shard:
+    npc: Master
+    npc_last_name: Master
+    npc-rooms:
+    - 9574
+    - 9575
+    - 9576
+    - 9577
+    - 9578
+    - 9579
+    - 9580
+    logbook: engineering
+    polish: polish
+    polish-room: 9574
+    polish-number: 4
+    repair-room: 9575
+    repair-npc: clerk
+    stock-room: 19306
+    pattern-book: carving
+    part-room: 19306
+    idle-room:
+    shaping-rooms:
+    - 9577
+    - 9578
+    - 9579
+    - 9580
+  Muspar'i:
+    npc: Master
+    npc_last_name: Master
+    npc-rooms:
+    - 11269
+    - 11268
+    - 11270
+    - 11271
+    - 11272
+    - 11276
+    - 12414
+    - 11273
+    - 11274
+    - 11275
+    logbook: engineering
+    repair-room: 11269
+    repair-npc: Sizlldan
+    polish: polish
+    polish-room: 11276
+    polish-number: 4
+    stock-room: 11272
+    pattern-book: carving
+    part-room: 11272
+  Hibarnhvidar: &forfedhdar_carving
+    npc: Master
+    npc_last_name: Master
+    npc-rooms:
+    - 17150
+    - 17151
+    - 17152
+    - 17153
+    - 17154
+    - 17155
+    - 17156
+    - 17157
+    logbook: engineering
+    polish: polish
+    polish-room: 17154
+    polish-number: 4
+    repair-room: 17153
+    repair-npc: clerk
+    stock-room: 17152
+    pattern-book: carving
+  Boar Clan:
+    << : *forfedhdar_carving
+  Fang Cove:
+    npc: Brogir
+    npc_last_name: Brogir
+    npc-rooms:
+    - 9120
+    - 9119
+    - 9118
+    - 9117
+    - 9115
+    shaping-rooms:
+    - 9116
+    - 14878
+    logbook: engineering
+    polish: polish
+    polish-room: 9119
+    polish-number: 4
+    repair-room: 9143
+    repair-npc: clerk
+    stock-room: 9118
+    pattern-book: carving
+    part-room: 9118
+    idle-room: 9118
+remedies:
+  Crossing: &zoluren_remedies
+    npc: Lanshado
+    npc_last_name: Lanshado
+    npc-rooms:
+    - 8859
+    - 8860
+    - 8861
+    - 8862
+    - 8863
+    logbook: alchemy
+    repair-room: 8860
+    repair-npc: clerk
+    stock-room: 8862
+    stock-number: 1
+    stock-name: water
+    stock-volume: 10
+    stock-number-a: 2
+    stock-name-a: alcohol
+    stock-volume-a: 10
+    pattern-book: remed
+    catalyst: coal nugget
+    catalyst-room: 8775
+    catalyst_number: 2
+    catalyst_volume: 10
+    press-grinder-rooms:
+    - 8860
+    - 8862
+    idle-room: 8859
+  Leth Deriel:
+    << : *zoluren_remedies
+  Riverhaven: &theren_remedies
+    npc: Carmifex
+    npc_last_name: Carmifex
+    npc-rooms:
+    - 19038
+    - 19039
+    - 19041
+    - 19055
+    - 19043
+    - 19059
+    - 19045
+    - 19047
+    - 19049
+    - 19051
+    - 19053
+    logbook: alchemy
+    repair-room: 19039
+    repair-npc: clerk
+    stock-room: 19041
+    stock-number: 1
+    stock-name: water
+    stock-volume: 10
+    stock-number-a: 2
+    stock-name-a: alcohol
+    stock-volume-a: 10
+    pattern-book: remed
+    catalyst: coal nugget
+    catalyst-room: 8785
+    catalyst_number: 2
+    catalyst_volume: 10
+    press-grinder-rooms:
+    - 19047
+    - 19055
+    - 19059
+    - 19051
+    - 19049
+    idle-room: 19041
+  Langenfirth:
+    << : *theren_remedies
+  Therenborough:
+    << : *theren_remedies
+  Shard:
+    npc: Benzia
+    npc_last_name: Benzia
+    npc-rooms:
+    - 19291
+    - 19288
+    - 19285
+    logbook: alchemy
+    repair-room: 8013 # Forging Society
+    repair-npc: clerk
+    stock-room: 19288
+    stock-number: 1
+    stock-name: water
+    stock-volume: 10
+    stock-number-a: 2
+    stock-name-a: alcohol
+    stock-volume-a: 10
+    pattern-book: remed
+    catalyst: coal nugget
+    catalyst-room: 4434 # Forging Society
+    catalyst_number: 2
+    catalyst_volume: 10
+    press-grinder-rooms:
+      - 19374
+    idle-room: 19288
+  Muspar'i:
+    npc: Master
+    npc_last_name: Master
+    npc-rooms:
+    - 12653
+    - 12656
+    - 12658
+    - 12654
+    - 12655
+    - 14347
+    logbook: alchemy
+    repair-room: 12653
+    repair-npc: clerk
+    stock-room: 12654
+    stock-number: 1
+    stock-name: water
+    stock-volume: 10
+    stock-number-a: 2
+    stock-name-a: alcohol
+    stock-volume-a: 10
+    pattern-book: remed
+    catalyst: coal nugget
+    catalyst-room: 11264
+    catalyst_number: 2
+    catalyst_volume: 10
+    press-grinder-rooms:
+    - 12659
+    idle-room: 12655
+  Ratha:
+    npc: Master
+    npc_last_name: Master
+    npc-rooms:
+    - 12372
+    - 12371
+    - 12375
+    logbook: alchemy
+    repair-room: 12371
+    repair-npc: clerk
+    stock-room: 12372
+    stock-number: 1
+    stock-name: water
+    stock-volume: 10
+    stock-number-a: 2
+    stock-name-a: alcohol
+    stock-volume-a: 10
+    pattern-book: remed
+    catalyst: coal nugget
+    catalyst-room: 10758
+    catalyst_number: 2
+    catalyst_volume: 10
+    press-grinder-rooms:
+    - 12380
+    idle-room: 12379
+  Hibarnhvidar: &forfedhdar_remedies
+    npc: Thynik
+    npc_last_name: Thynik
+    npc-rooms:
+    - 17141
+    - 17142
+    - 17143
+    - 17144
+    - 17145
+    - 17146
+    - 17147
+    - 17148
+    - 17149
+    logbook: alchemy
+    repair-room: 17143
+    repair-npc: clerk
+    stock-room: 17143
+    stock-number: 1
+    stock-name: water
+    stock-volume: 10
+    stock-number-a: 2
+    stock-name-a: alcohol
+    stock-volume-a: 10
+    pattern-book: remed
+    catalyst: coal nugget
+    catalyst-room: 8894
+    catalyst_number: 2
+    catalyst_volume: 10
+    press-grinder-rooms:
+    - 17145
+    - 17147
+    - 17148
+    idle-room: 17149
+  Boar Clan:
+    << : *forfedhdar_remedies
+  Fang Cove:
+    npc: Swetyne
+    npc_last_name: Swetyne
+    npc-rooms:
+    - 9137
+    - 9138
+    - 9139
+    - 9140
+    - 9141
+    - 9142
+    logbook: alchemy
+    repair-room: 9143
+    repair-npc: clerk
+    stock-room: 9141
+    stock-number: 1
+    stock-name: water
+    stock-volume: 10
+    stock-number-a: 2
+    stock-name-a: alcohol
+    stock-volume-a: 10
+    pattern-book: remed
+    catalyst: coal nugget
+    catalyst-room: 9132
+    catalyst_number: 2
+    catalyst_volume: 10
+    press-grinder-rooms:
+    - 9137
+    - 9138
+    idle-room:
+artificing:
+  Crossing:
+    npc: Trainer
+    npc_last_name: Trainer
+    npc-rooms:
+    - 14751
+    - 14752
+    - 14753
+    - 14754
+    - 14755
+    - 14756
+    logbook: enchanting
+    stock-room: 14753
+    brazier-rooms:
+    - 14757
+    - 14758
+    - 14759
+    - 14760
+    tool-room: 14754
+    fount: 3
+    sigil-book: 5
+    blank-scrolls: 8
+    repair-room: 19209
+    repair-npc: Rangu
+    idle-room: 14752
+  Riverhaven:
+    npc: Trainer
+    npc_last_name: Trainer
+    npc-rooms:
+    - 14768
+    - 14761
+    - 14762
+    - 14763
+    - 14765
+    - 14766
+    logbook: enchanting
+    stock-room: 14769
+    brazier-rooms:
+    - 14980
+    - 14767
+    - 14981
+    - 14982
+    - 14983
+    - 14984
+    - 14985
+    tool-room: 14770
+    fount: 3
+    sigil-book: 5
+    blank-scrolls: 8
+    repair-room: 8737
+    repair-npc: Unspiek
+    trash-room: 14767
+    idle-room: 14770
+  Shard:
+    npc: Trainer
+    npc_last_name: Trainer
+    npc-rooms:
+    - 14972
+    logbook: enchanting
+    stock-room: 14773
+    brazier-rooms:
+    - 14777
+    - 14778
+    - 14779
+    - 14780
+    - 14781
+    - 14782
+    tool-room: 14772
+    fount: 3
+    sigil-book: 5
+    blank-scrolls: 8
+    repair-room: 9575
+    repair-npc: clerk
+    trash-room: 14777
+    idle-room: 14773
+  Fang Cove:
+    npc: Trainer
+    npc_last_name: Trainer
+    npc-rooms:
+    - 9114
+    - 14788
+    - 14787
+    - 14786
+    - 14785
+    - 14784
+    - 14783
+    logbook: enchanting
+    stock-room: 14784
+    brazier-rooms:
+    - 14791
+    - 14792
+    - 14789
+    - 14790
+    tool-room: 14785
+    fount: 3
+    repair-room: 9143
+    repair-npc: clerk
+    trash-room: 14792
+    idle-room: 14788
+  Hibarnhvidar: &forfedhdar_artificing
+    npc: Trainer
+    npc_last_name: Trainer
+    npc-rooms:
+    - 15519
+    - 15520
+    - 15521
+    - 15522
+    - 15523
+    - 15524
+    logbook: enchanting
+    stock-room: 15523
+    brazier-rooms:
+    - 15526
+    - 15525
+    - 15527
+    - 15528
+    tool-room: 15522
+    fount: 3
+    sigil-book: 5
+    blank-scrolls: 8
+    repair-room: 8887
+    repair-npc: clerk
+    idle-room: 15520
+  Boar Clan:
+    << : *forfedhdar_artificing
+  Ratha:
+    npc: Trainer
+    npc_last_name: Trainer
+    npc-rooms:
+    - 16967
+    - 16966
+    - 16968
+    - 16969
+    - 16970
+    - 16971
+    logbook: enchanting
+    stock-room: 16971
+    brazier-rooms:
+    - 16973
+    - 16974
+    - 16975
+    - 16976
+    tool-room: 16970
+    fount: 3
+    sigil-book: 5
+    blank-scrolls: 8
+    repair-room: 10755
+    repair-npc: clerk
+    idle-room: 16972
+  Muspar'i:
+    npc: Trainer
+    npc_last_name: Trainer
+    npc-rooms:
+      - 51146
+      - 51147
+      - 51148
+      - 51149
+      - 51150
+    logbook: enchanting
+    stock-room: 51149
+    brazier-rooms:
+      - 51151
+      - 51152
+      - 51153
+      - 51154
+    tool-room: 51155
+    fount: 3
+    sigil-book: 5
+    blank-scrolls: 8
+    repair-room: 11124
+    repair-npc: Fekoeti
+    trash-room: 11124
+    idle-room: 51149
+deeds:
+  Crossing: &zoluren_deeds
+    room: 8775
+    small_number: 13
+    medium_number: 14
+    large_number: 15
+  Leth Deriel:
+    << : *zoluren_deeds
+  Riverhaven: &theren_deeds
+    room: 8781
+    small_number: 1
+    medium_number: 2
+    large_number: 3
+  Langenfirth:
+    << : *theren_deeds
+  Therenborough:
+    << : *theren_deeds
+  Shard: &shard_deeds
+    room: 4433
+    small_number: 1
+    medium_number: 2
+    large_number: 3
+  Shadow's Reach:
+    << : *shard_deeds
+  Mer'Kresh:
+    room: 8811
+    small_number: 14
+    medium_number: 15
+    large_number: 16
+  Muspar'i:
+    room: 11268
+    small_number: 1
+    medium_number: 2
+    large_number: 3
+  Ratha:
+    room: 10758
+    small_number: 14
+    medium_number: 15
+    large_number: 16
+  Hibarnhvidar:
+    room: 8894
+    small_number: 14
+    medium_number: 15
+    large_number: 16
+  Boar Clan:
+    room: 8894 #Hibarnhvidar
+    small_number: 14
+    medium_number: 15
+    large_number: 16
+  Fang Cove:
+    room: 9135
+    small_number: 1
+    medium_number: 2
+    large_number: 3
+recipe_parts:
+  small backing:
+    Crossing:
+      part-room: 8776
+      part-number:
+    Leth Deriel:
+      part-room: 8776
+      part-number:
+    Mer'Kresh:
+      part-room: 8810
+      part-number:
+    Muspar'i:
+      part-room: 11263
+      part-number:
+    Ratha:
+      part-room: 10755
+      part-number:
+    Shard:
+      part-room: 4436
+      part-number:
+    Shadow's Reach:
+      part-room: 16409
+      part-number:
+    Boar Clan:
+      part-room: 8892 # Hibarnhvidar
+      part-number:
+    Hibarnhvidar:
+      part-room: 8892
+      part-number:
+    Fang Cove:
+      part-room: 14793
+      part-number:
+    Riverhaven:
+      part-room: 8784
+      part-number:
+    Langenfirth:
+      part-room: 8784
+      part-number:
+    Therenborough:
+      part-room: 8784
+      part-number:
+    Volcano:
+      part-room: 19246
+      part-number:
+    Aesry:
+      part-room: 17692
+      part-number:
+  large backing:
+    Crossing:
+      part-room: 8776
+      part-number:
+    Leth Deriel:
+      part-room: 8776
+      part-number:
+    Mer'Kresh:
+      part-room: 8810
+      part-number:
+    Muspar'i:
+      part-room: 11263
+      part-number:
+    Ratha:
+      part-room: 10755
+      part-number:
+    Shard:
+      part-room: 4436
+      part-number:
+    Shadow's Reach:
+      part-room: 16409
+      part-number:
+    Boar Clan:
+      part-room: 8892 # Hibarnhvidar
+      part-number:
+    Hibarnhvidar:
+      part-room: 8892
+      part-number:
+    Fang Cove:
+      part-room: 14793
+      part-number:
+    Riverhaven:
+      part-room: 8784
+      part-number:
+    Langenfirth:
+      part-room: 8784
+      part-number:
+    Therenborough:
+      part-room: 8784
+      part-number:
+    Volcano:
+      part-room: 19246
+      part-number:
+    Aesry:
+      part-room: 17692
+      part-number:
+  small padding:
+    Crossing:
+      part-room: 16667
+      part-number: 11
+    Leth Deriel:
+      part-room: 16667
+      part-number: 11
+    Riverhaven:
+      part-room: 9716
+      part-number: 11
+    Langenfirth:
+      part-room: 9716
+      part-number: 11
+    Therenborough:
+      part-room: 9716
+      part-number: 11
+    Shard:
+      part-room: 10939
+      part-number: 11
+    Shadow's Reach:
+      part-room: 16409
+      part-number:
+    Mer'Kresh:
+      part-room: 8810
+      part-number:
+    Muspar'i:
+      part-room: 11263
+      part-number:
+    Ratha:
+      part-room: 10755
+      part-number:
+    Boar Clan:
+      part-room: 8892 # Hibarnhvidar
+      part-number:
+    Hibarnhvidar:
+      part-room: 8892
+      part-number:
+    Fang Cove:
+      part-room: 14793
+      part-number:
+    Volcano:
+      part-room: 19246
+      part-number:
+    Aesry:
+      part-room: 17692
+      part-number:
+  long pole:
+    Crossing:
+      part-room: 8776
+      part-number:
+    Leth Deriel:
+      part-room: 8776
+      part-number:
+    Riverhaven:
+      part-room: 8784
+      part-number:
+    Langenfirth:
+      part-room: 8784
+      part-number:
+    Therenborough:
+      part-room: 8784
+      part-number:
+    Shard:
+      part-room: 4436
+      part-number:
+    Shadow's Reach:
+      part-room: 16409
+      part-number:
+    Mer'Kresh:
+      part-room: 8810
+      part-number:
+    Muspar'i:
+      part-room: 11263
+      part-number:
+    Ratha:
+      part-room: 10755
+      part-number:
+    Hibarnhvidar:
+      part-room: 8892
+      part-number:
+    Boar Clan:
+      part-room: 8892 # Hibarnhvidar
+      part-number:
+    Fang Cove:
+      part-room: 14793
+      part-number:
+    Volcano:
+      part-room: 19246
+      part-number:
+    Aesry:
+      part-room: 17692
+      part-number:
+  short pole:
+    Crossing:
+      part-room: 8776
+      part-number:
+    Leth Deriel:
+      part-room: 8776
+      part-number:
+    Riverhaven:
+      part-room: 8784
+      part-number:
+    Langenfirth:
+      part-room: 8784
+      part-number:
+    Therenborough:
+      part-room: 8784
+      part-number:
+    Shard:
+      part-room: 4436
+      part-number:
+    Shadow's Reach:
+      part-room: 16409
+      part-number:
+    Mer'Kresh:
+      part-room: 8810
+      part-number:
+    Muspar'i:
+      part-room: 11263
+      part-number:
+    Ratha:
+      part-room: 10755
+      part-number:
+    Hibarnhvidar:
+      part-room: 8892
+      part-number:
+    Boar Clan:
+      part-room: 8892 # Hibarnhvidar
+      part-number:
+    Fang Cove:
+      part-room: 14793
+      part-number:
+    Volcano:
+      part-room: 19246
+      part-number:
+    Aesry:
+      part-room: 17692
+      part-number:
+  long cord:
+    Crossing:
+      part-room: 8776
+      part-number:
+    Leth Deriel:
+      part-room: 8776
+      part-number:
+    Riverhaven:
+      part-room: 8784
+      part-number:
+    Langenfirth:
+      part-room: 8784
+      part-number:
+    Therenborough:
+      part-room: 8784
+      part-number:
+    Shard:
+      part-room: 10939
+      part-number: 17
+    Shadow's Reach:
+      part-room: 16409
+      part-number:
+    Mer'Kresh:
+      part-room: 8810
+      part-number:
+    Muspar'i:
+      part-room: 11263
+      part-number:
+    Ratha:
+      part-room: 10755
+      part-number:
+    Boar Clan:
+      part-room: 8892 # Hibarnhvidar
+      part-number:
+    Hibarnhvidar:
+      part-room: 8892
+      part-number:
+    Fang Cove:
+      part-room: 14793
+      part-number:
+    Volcano:
+      part-room: 19246
+      part-number:
+    Aesry:
+      part-room: 17692
+      part-number:
+  short cord:
+    Crossing:
+      part-room: 8776
+      part-number:
+    Leth Deriel:
+      part-room: 8776
+      part-number:
+    Riverhaven:
+      part-room: 8784
+      part-number:
+    Langenfirth:
+      part-room: 8784
+      part-number:
+    Therenborough:
+      part-room: 8784
+      part-number:
+    Mer'Kresh:
+      part-room: 8810
+      part-number:
+    Muspar'i:
+      part-room: 11263
+      part-number:
+    Ratha:
+      part-room: 10755
+      part-number:
+    Shard:
+      part-room: 4436
+      part-number:
+    Shadow's Reach:
+      part-room: 16409
+      part-number:
+    Boar Clan:
+      part-room: 8892 # Hibarnhvidar
+      part-number:
+    Hibarnhvidar:
+      part-room: 8892
+      part-number:
+    Fang Cove:
+      part-room: 14793
+      part-number:
+    Volcano:
+      part-room: 19246
+      part-number:
+    Aesry:
+      part-room: 17692
+      part-number:
+  large padding:
+    Crossing:
+      part-room: 8776
+      part-number:
+    Leth Deriel:
+      part-room: 8776
+      part-number:
+    Riverhaven: &therengia_large_padding
+      part-room: 9716
+      part-number: 12
+    Langenfirth:
+      << : *therengia_large_padding
+    Therenborough:
+      << : *therengia_large_padding
+    Shard:
+      part-room: 10939
+      part-number: 12
+    Shadow's Reach:
+      part-room: 16409
+      part-number:
+    Mer'Kresh:
+      part-room: 8810
+      part-number:
+    Muspar'i:
+      part-room: 11263
+      part-number:
+    Ratha:
+      part-room: 10755
+      part-number:
+    Boar Clan:
+      part-room: 8892 # Hibarnhvidar
+      part-number:
+    Hibarnhvidar:
+      part-room: 8892
+      part-number:
+    Fang Cove:
+      part-room: 14793
+      part-number:
+    Volcano:
+      part-room: 19246
+      part-number:
+    Aesry:
+      part-room: 17692
+      part-number:
+  hilt:
+    Crossing:
+      part-room: 8776
+      part-number:
+    Leth Deriel:
+      part-room: 8776
+      part-number:
+    Riverhaven:
+      part-room: 8784
+      part-number:
+    Langenfirth:
+      part-room: 8784
+      part-number:
+    Therenborough:
+      part-room: 8784
+      part-number:
+    Shard:
+      part-room: 4436
+      part-number:
+    Shadow's Reach:
+      part-room: 16409
+      part-number:
+    Mer'Kresh:
+      part-room: 8810
+      part-number:
+    Muspar'i:
+      part-room: 11263
+      part-number:
+    Ratha:
+      part-room: 10755
+      part-number:
+    Hibarnhvidar:
+      part-room: 8892
+      part-number:
+    Boar Clan:
+      part-room: 8892 # Hibarnhvidar
+      part-number:
+    Fang Cove:
+      part-room: 14793
+      part-number:
+    Volcano:
+      part-room: 19246
+      part-number:
+    Aesry:
+      part-room: 17692
+      part-number:
+  haft:
+    Crossing:
+      part-room: 8776
+      part-number:
+    Leth Deriel:
+      part-room: 8776
+      part-number:
+    Riverhaven:
+      part-room: 8784
+      part-number:
+    Langenfirth:
+      part-room: 8784
+      part-number:
+    Therenborough:
+      part-room: 8784
+      part-number:
+    Shard:
+      part-room: 4436
+      part-number:
+    Shadow's Reach:
+      part-room: 16409
+      part-number:
+    Mer'Kresh:
+      part-room: 8810
+      part-number:
+    Muspar'i:
+      part-room: 11263
+      part-number:
+    Ratha:
+      part-room: 10755
+      part-number:
+    Hibarnhvidar:
+      part-room: 8892
+      part-number:
+    Boar Clan:
+      part-room: 8892 # Hibarnhvidar
+      part-number:
+    Fang Cove:
+      part-room: 14793
+      part-number:
+    Volcano:
+      part-room: 19246
+      part-number:
+    Aesry:
+      part-room: 17692
+      part-number:
+  leather shield handle:
+    Crossing:
+      part-room: 16667
+      part-number: 16
+    Fang Cove:
+      part-room: 9118
+      part-number:
+    Shard:
+      part-room: 10939
+      part-number: 16
+    Hibarnhvidar:
+      part-room: 17134
+      part-number: 16
+    Boar Clan:
+      part-room: 17134 # Hibarnhvidar
+      part-number: 16
+  shield handle:
+    Crossing:
+      part-room: 8776
+      part-number:
+    Leth Deriel:
+      part-room: 8776
+      part-number:
+    Riverhaven:
+      part-room: 8784
+      part-number:
+    Langenfirth:
+      part-room: 8784
+      part-number:
+    Therenborough:
+      part-room: 8784
+      part-number:
+    Shard:
+      part-room: 4436
+      part-number:
+    Shadow's Reach:
+      part-room: 16409
+      part-number:
+    Mer'Kresh:
+      part-room: 8810
+      part-number:
+    Muspar'i:
+      part-room: 11263
+      part-number:
+    Ratha:
+      part-room: 10746
+      part-number: 16
+    Hibarnhvidar:
+      part-room: 8892
+      part-number:
+    Boar Clan:
+      part-room: 8892  # Hibarnhvidar
+      part-number: 16
+    Fang Cove:
+      part-room: 14793
+      part-number:
+    Volcano:
+      part-room: 19246
+      part-number:
+    Aesry:
+      part-room: 17692
+      part-number:
+  thread:
+    Crossing:
+      part-room: 16667
+      part-number: 6
+    Leth Deriel:
+      part-room: 16667
+      part-number: 6
+    Riverhaven:
+      part-room: 9716
+      part-number: 6
+    Langenfirth:
+      part-room: 9716
+      part-number: 6
+    Therenborough:
+      part-room: 9716
+      part-number: 6
+    Muspar'i:
+      part-room: 11252
+      part-number: 6
+    Ratha:
+      part-room: 10746
+      part-number: 6
+    Shard:
+      part-room: 10939
+      part-number: 6
+    Boar Clan:
+      part-room: 17134 # Hibarnhvidar
+      part-number: 6
+    Hibarnhvidar:
+      part-room: 17134
+      part-number: 6
+    Fang Cove:
+      part-room: 9125
+      part-number: 6
+  pins:
+    Crossing:
+      part-room:  16668
+      part-number: 5
+    Leth Deriel:
+      part-room:  16668
+      part-number: 5
+    Riverhaven:
+      part-room: 9717
+      part-number: 5
+    Langenfirth:
+      part-room: 9717
+      part-number: 5
+    Therenborough:
+      part-room: 9717
+      part-number: 5
+    Muspar'i:
+      part-room: 11253
+      part-number: 5
+    Ratha:
+      part-room: 10749
+      part-number: 5
+    Shard:
+      part-room: 10938
+      part-number: 5
+    Boar Clan:
+      part-room: 17136 # Hibarnhvidar
+      part-number: 5
+    Hibarnhvidar:
+      part-room: 17136
+      part-number: 5
+    Fang Cove:
+      part-room: 9124
+      part-number: 5
+  bow string:
+    Crossing:
+      part-room: 8864
+      part-number:
+    Leth Deriel:
+      part-room: 8864
+      part-number:
+    Riverhaven:
+      part-room: 9110
+      part-number:
+    Langenfirth:
+      part-room: 9110
+      part-number:
+    Therenborough:
+      part-room: 9110
+      part-number:
+    Muspar'i:
+      part-room: 11272
+      part-number:
+    Ratha:
+      part-room: 10738
+      part-number:
+    Shard:
+      part-room: 4436
+      part-number:
+    Boar Clan:
+      part-room: 17152 # Hibarnhvidar
+      part-number:
+    Hibarnhvidar:
+      part-room: 17152
+      part-number:
+    Fang Cove:
+      part-room: 9118
+      part-number:
+  bone backer:
+    Crossing:
+      part-room: 8864
+      part-number:
+    Leth Deriel:
+      part-room: 8864
+      part-number:
+    Riverhaven:
+      part-room: 9110
+      part-number:
+    Langenfirth:
+      part-room: 9110
+      part-number:
+    Therenborough:
+      part-room: 9110
+      part-number:
+    Shard:
+      part-room: 19306
+      part-number:
+    Muspar'i:
+      part-room: 11272
+      part-number:
+    Ratha:
+      part-room: 10738
+      part-number:
+    Hibarnhvidar:
+      part-room: 17152
+      part-number:
+    Boar Clan:
+      part-room: 17152 # Hibarnhvidar
+      part-number:
+    Fang Cove:
+      part-room: 9118
+      part-number:
+  leather strip:
+    Crossing:
+      part-room: 8864
+      part-number:
+    Leth Deriel:
+      part-room: 8864
+      part-number:
+    Riverhaven:
+      part-room: 9110
+      part-number:
+    Langenfirth:
+      part-room: 9110
+      part-number:
+    Therenborough:
+      part-room: 9110
+      part-number:
+    Shard:
+      part-room: 19306
+      part-number:
+    Shadow's Reach:
+      part-room: 16409
+      part-number:
+    Muspar'i:
+      part-room: 11263
+      part-number:
+    Ratha:
+      part-room: 10738
+      part-number:
+    Hibarnhvidar:
+      part-room: 17152
+      part-number:
+    Boar Clan:
+      part-room: 17152 # Hibarnhvidar
+      part-number:
+    Fang Cove:
+      part-room: 14793
+      part-number:
+    Mer'Kresh:
+      part-room: 8810
+      part-number:
+    Volcano:
+      part-room: 19246
+      part-number:
+    Aesry:
+      part-room: 17692
+      part-number:
+  backing:
+    Crossing:
+      part-room: 14753
+      part-number:
+    Shard:
+      part-room: 14773
+      part-number:
+    Hibarnhvidar:
+      part-room: 15523
+      part-number:
+    Boar Clan:
+      part-room: 15523 # Hibarnhvidar
+      part-number:
+    Fang Cove:
+      part-room: 14784
+      part-number:
+  rod:
+    Crossing:
+      part-room: 14753
+      part-number:
+    Shard:
+      part-room: 14773
+      part-number:
+    Hibarnhvidar:
+      part-room: 15523
+      part-number:
+    Boar Clan:
+      part-room: 15523 # Hibarnhvidar
+      part-number:
+    Fang Cove:
+      part-room: 14784
+      part-number:
+  bead:
+    Crossing:
+      part-room: 14753
+      part-number:
+    Shard:
+      part-room: 14773
+      part-number:
+    Hibarnhvidar:
+      part-room: 15523
+      part-number:
+    Boar Clan:
+      part-room: 15523 # Hibarnhvidar
+      part-number:
+    Fang Cove:
+      part-room: 14784
+      part-number:
+  runestone:
+    Crossing:
+      part-room: 14753
+      part-number:
+    Shard:
+      part-room: 14773
+      part-number:
+    Hibarnhvidar:
+      part-room: 15523
+      part-number:
+    Boar Clan:
+      part-room: 15523 # Hibarnhvidar
+      part-number:
+    Fang Cove:
+      part-room: 14784
+      part-number:
+  sphere:
+    Crossing:
+      part-room: 14753
+      part-number:
+    Shard:
+      part-room: 14773
+      part-number:
+    Hibarnhvidar:
+      part-room: 15523
+      part-number:
+    Boar Clan:
+      part-room: 15523 # Hibarnhvidar
+      part-number:
+    Fang Cove:
+      part-room: 14784
+      part-number:
+  wand:
+    Crossing:
+      part-room: 14753
+      part-number:
+    Shard:
+      part-room: 14773
+      part-number:
+    Hibarnhvidar:
+      part-room: 15523
+      part-number:
+    Boar Clan:
+      part-room: 15523 # Hibarnhvidar
+      part-number:
+    Fang Cove:
+      part-room: 14784
+      part-number:
